@@ -145,9 +145,9 @@ async fn main() -> Result<()> {
                 std::collections::HashMap::new();
             // issue 1309: per-camera reachability state, so the pump logs ONE line per reachability
             // transition + a periodic heartbeat (replacing the per-poll `relay unreachable` spam).
-            let mut refused_relays = std::collections::HashSet::new();
             let mut reach_state: std::collections::HashMap<String, bool> =
                 std::collections::HashMap::new();
+            let mut refused_relays = std::collections::HashSet::new();
             // issue 808: per-camera preview liveness, so a feed that stops (or comes back) is
             // logged ONCE per transition.
             let mut preview_state: std::collections::HashMap<String, bool> =

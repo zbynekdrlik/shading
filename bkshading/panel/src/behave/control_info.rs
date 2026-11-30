@@ -207,6 +207,29 @@ mod tests {
         }
     }
 
+    /// shading#39: the badge and the popup pick their text through `info_of`.
+    #[test]
+    fn a_refused_relay_port_changes_the_text_only_of_an_unreachable_camera() {
+        let view = |control: &str, refused: bool| -> CameraView {
+            serde_json::from_value(serde_json::json!({
+                "id": "cam4", "label": "Cam 4", "transport": "sbc-relay", "hasPreview": false,
+                "reachable": false, "grabFps": null, "fpsSync": "unknown", "state": null,
+                "control": control, "relayRefused": refused,
+            }))
+            .unwrap()
+        };
+        let badge = |control, refused| info_of(&view(control, refused)).map(|i| i.badge);
+        assert_eq!(
+            badge("relay-unreachable", true),
+            Some("⚠ Na Orange nebeží relay")
+        );
+        assert_eq!(
+            badge("relay-unreachable", false),
+            Some("⚠ Orange nie je online")
+        );
+        assert_eq!(badge("ok", true), None);
+    }
+
     #[test]
     fn the_old_relay_cause_names_its_version() {
         let i = info(ControlStatus::RelayTooOld).unwrap();

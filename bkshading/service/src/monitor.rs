@@ -109,7 +109,16 @@ pub fn refusal_transitions(
                 v.id
             ));
         } else if !v.relay_refused && prev.remove(&v.id) {
-            lines.push(format!("relay {} no longer refuses the connection", v.id));
+            // The end of a refusal is a recovery only when the relay answers; a timeout, or an
+            // expired registration (nothing is dialled), ends it too.
+            lines.push(if v.reachable {
+                format!("relay {} answers again after refusing", v.id)
+            } else {
+                format!(
+                    "relay {}: refusal no longer observed (still unreachable: timeout or no address to dial)",
+                    v.id
+                )
+            });
         }
     }
     prev.retain(|id| views.iter().any(|v| &v.id == id));
