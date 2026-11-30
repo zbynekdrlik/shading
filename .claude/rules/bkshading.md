@@ -229,7 +229,9 @@ knowing a part:
   and reports `rest-off` — before 0.2.6 such a camera stayed "online" with every value empty. `OfflineReason` has
   `#[serde(other)] Unknown`, so a newer relay value never breaks an older service's parse.
 - **Service** (`proto/src/control.rs`, pure): `CameraView.control` = `control_status(state)`:
-  no answer = `relay-unreachable`; online = `ok` (even an old relay); offline + version below
+  no answer = `relay-unreachable`, but a REFUSED connection = `relay-not-running` (v0.2.17,
+  shading#39, set in `snapshot_timed` from `connection_refused`: the box is on, its relay is
+  stopped, e.g. cam2 in camera-box TEST mode); online = `ok` (even an old relay); offline + version below
   `MIN_REST_RELAY_VERSION` 0.2.0 = `relay-too-old` (pp-cam4 0.1.2); else the relay's reason, or
   `camera-offline` when it gives none (0.2.0-0.2.5).
 - **Panel** (`behave/control_info.rs`, one `<dialog id="control-info">`; the JS panel's

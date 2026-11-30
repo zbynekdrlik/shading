@@ -14,8 +14,8 @@ use tokio::sync::watch;
 use bkshading_proto::control::control_status;
 use bkshading_proto::mapping::fps_settable;
 use bkshading_proto::wire::{
-    resolve_grab, summarize_set_request, Aggregate, CameraView, FpsSync, RegistrationView,
-    RelayState, SetRequest,
+    resolve_grab, summarize_set_request, Aggregate, CameraView, ControlStatus, FpsSync,
+    RegistrationView, RelayState, SetRequest,
 };
 
 use bkshading_proto::wire::{NotAppliedReason, CAMERA_STATUS_HEADER, NOT_APPLIED_REASON_HEADER};
@@ -94,6 +94,28 @@ pub fn static_address(cam: &CameraConfig) -> Option<String> {
     } else {
         Some(cam.address.clone())
     }
+}
+
+/// One relay poll's outcome: its state, or whether its host refused the connection (shading#39).
+#[derive(Default)]
+struct Polled {
+    state: Option<RelayState>,
+    refused: bool,
+}
+
+/// Whether `e` is a refused TCP connection: the host is up and nothing listens on the relay port.
+/// A timeout, no route or an unresolved name says nothing about the host, so those are not it.
+fn connection_refused(e: &reqwest::Error) -> bool {
+    let mut cause = std::error::Error::source(e);
+    while let Some(err) = cause {
+        if let Some(io) = err.downcast_ref::<std::io::Error>() {
+            if io.kind() == std::io::ErrorKind::ConnectionRefused {
+                return true;
+            }
+        }
+        cause = err.source();
+    }
+    false
 }
 
 /// Issue 1431: whether the panel lists `cam` now. A venue camera always; a `visiting` camera
@@ -307,9 +329,12 @@ impl Aggregator {
         let cameras = listed
             .into_iter()
             .zip(states)
-            .map(|(cam, state)| {
+            .map(|(cam, polled)| {
                 let live = previews.is_live(&cam.id, now_ms, max_age_ms);
-                let mut view = camera_view(cam, state, live);
+                let mut view = camera_view(cam, polled.state, live);
+                if polled.refused {
+                    view.control = ControlStatus::RelayNotRunning;
+                }
                 view.registration = self.registry.view_for(&cam.address, now);
                 view
             })
@@ -322,28 +347,34 @@ impl Aggregator {
     }
 
     /// Reads one relay's `/api/state`, returning `None` if unreachable / malformed.
-    async fn poll_state(&self, cam: &CameraConfig) -> Option<RelayState> {
+    async fn poll_state(&self, cam: &CameraConfig) -> Polled {
         let Some(address) = self.registry.resolve_camera(
             &cam.address,
             cam.fallback_address.as_deref(),
             Instant::now(),
         ) else {
             tracing::debug!(id = %cam.id, address = %cam.address, "relay not registered (or stale)");
-            return None;
+            return Polled::default();
         };
         let url = format!("http://{address}/api/state");
         match self.client.get(&url).send().await {
-            Ok(resp) if resp.status().is_success() => resp.json::<RelayState>().await.ok(),
+            Ok(resp) if resp.status().is_success() => Polled {
+                state: resp.json::<RelayState>().await.ok(),
+                refused: false,
+            },
             Ok(resp) => {
                 // issue 1309: DEBUG, not WARN — the per-poll (~2 s) reachability state is logged
                 // ONCE per transition by `monitor::reach_transitions` in the pump; a per-poll WARN
                 // here is the 365 KB/run "relay unreachable" spam the ticket measured.
                 tracing::debug!(id = %cam.id, status = %resp.status(), "relay state non-200");
-                None
+                Polled::default()
             }
             Err(e) => {
                 tracing::debug!(id = %cam.id, error = %e, "relay unreachable");
-                None
+                Polled {
+                    state: None,
+                    refused: connection_refused(&e),
+                }
             }
         }
     }

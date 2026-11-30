@@ -445,6 +445,9 @@ pub enum ControlStatus {
     /// The service gets no answer from the relay: no fresh registration and the address or
     /// `fallback_address` does not answer (box or SBC off, network cable out, relay stopped).
     RelayUnreachable,
+    /// The relay's host refuses the connection: the box or SBC is on, its relay is not running
+    /// (shading#39; camera-box TEST mode stops the relay on purpose).
+    RelayNotRunning,
     /// The relay answers, the camera is offline, and the relay is older than the REST transport
     /// ([`crate::control::MIN_REST_RELAY_VERSION`]); pp-cam4 ran 0.1.2.
     RelayTooOld,

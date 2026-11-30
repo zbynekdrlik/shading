@@ -331,7 +331,9 @@ UseDomains=no
 
 - **`CameraView.control` (v0.2.6, shading#14, additive, `GET /api/cameras` and `/ws`).** Whether
   the panel can control the block: `ok`, `relay-unreachable` (no answer from the relay: no fresh
-  registration and the address / `fallback_address` does not answer), `relay-too-old` (the relay
+  registration and the address / `fallback_address` does not answer), `relay-not-running` (since
+  v0.2.17, shading#39, additive: the relay's host refuses the connection, so the box or Orange is
+  on but its relay is not running; before, `relay-unreachable`), `relay-too-old` (the relay
   answers, its camera is offline and its version is below 0.2.0, the REST transport; pp-cam4 ran
   0.1.2), `no-camera-link`, `camera-not-answering`, `rest-off` (the relay's `offlineReason`), or
   `camera-offline` (an offline relay that gives no reason). The panel shows a warning badge for
