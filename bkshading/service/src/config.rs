@@ -64,7 +64,8 @@ pub struct CameraConfig {
     #[serde(default)]
     pub fallback_address: Option<String>,
     /// Issue 1431: a camera of the OTHER venue (a joint event). Its block is left out of the panel
-    /// until its relay has announced itself once, so a normal event lists only the venue's own
+    /// until its relay, or the cambox with the camera's own id (shading#39), has announced itself
+    /// once, so a normal event lists only the venue's own
     /// cameras (owner 26.10.2026). Needs a `register:<id>` address.
     #[serde(default)]
     pub visiting: bool,

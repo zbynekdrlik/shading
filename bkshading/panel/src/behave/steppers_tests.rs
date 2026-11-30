@@ -14,6 +14,7 @@ pub(crate) fn cam() -> CameraView {
         has_preview: false,
         preview_live: false,
         reachable: true,
+        relay_refused: false,
         grab_fps: None,
         grab_fps_desync: false,
         fps_sync: FpsSync::Unknown,

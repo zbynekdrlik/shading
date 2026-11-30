@@ -703,6 +703,9 @@ const CONTROL_CASES = [
   { transport: "sbc-relay", control: "camera-offline", reachable: true, version: "0.2.8", badge: "Orange nemá USB-C do kamery", title: "Orange nevidí kameru", step: "USB-C kábel medzi Orange a kamerou" },
   { transport: "cambox-relay", control: "camera-not-answering", reachable: true, reason: "camera-not-answering", badge: "Kamera neodpovedá", title: "Kamera je pripojená, ale neodpovedá", step: "notebook pripojený USB-C káblom do kamery" },
   { transport: "cambox-relay", control: "rest-off", reachable: true, reason: "rest-off", badge: "Kamera nemá povolené riadenie", title: "Kamera nemá povolené riadenie", step: "notebook pripojený USB-C káblom do kamery" },
+  // shading#39: the device is on, only its relay is not running.
+  { transport: "cambox-relay", control: "relay-unreachable", relayRefused: true, reachable: false, state: null, badge: "V camboxe nebeží relay", title: "Cambox odpovedá, ale nebeží v ňom relay", step: "Počkaj minútu" },
+  { transport: "sbc-relay", control: "relay-unreachable", relayRefused: true, reachable: false, state: null, badge: "Na Orange nebeží relay", title: "Orange odpovedá, ale nebeží na ňom relay", step: "Počkaj minútu" },
 ];
 
 test("a camera that cannot be controlled shows a warning and a Slovak popup per cause, console clean (shading#14)", async ({ page }) => {
@@ -725,6 +728,7 @@ test("a camera that cannot be controlled shows a warning and a Slovak popup per 
         grabFpsDesync: false,
         fpsSync: "unknown",
         control: c.control,
+        relayRefused: c.relayRefused || false,
         state:
           c.state === null
             ? null

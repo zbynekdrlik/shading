@@ -241,3 +241,71 @@ async fn a_visiting_camera_appears_once_its_relay_registers_and_a_venue_camera_f
         Some(format!("127.0.0.1:{}", visiting_relay.port()))
     );
 }
+
+/// shading#39: a visiting camera controlled by its own Orange, next to its cambox (id `cam4`).
+const JOINT_ORANGE_CONFIG: &str = r#"
+[[camera]]
+id = "cam2"
+label = "Cam 2"
+transport = "cambox-relay"
+address = "register:cam2"
+
+[[camera]]
+id = "cam4"
+label = "Cam 4"
+transport = "sbc-relay"
+address = "register:cam4-shading"
+visiting = true
+"#;
+
+#[tokio::test]
+async fn a_visiting_camera_with_its_orange_off_is_listed_once_its_cambox_registers_39() {
+    use bkshading_proto::wire::ControlStatus;
+    let cambox_relay = fake_relay().await;
+    let orange_relay = fake_relay().await;
+    let cfg = Arc::new(ServiceConfig::from_toml_str(JOINT_ORANGE_CONFIG).unwrap());
+    let registry = RelayRegistry::new();
+    let agg = Arc::new(Aggregator::with_registry("test", registry.clone()).unwrap());
+    let svc = service(registry.clone(), cfg.clone(), agg.clone()).await;
+    let target = bkshading_relay::register::parse_register_url(&format!(
+        "http://127.0.0.1:{}/api/relays/register",
+        svc.port()
+    ))
+    .unwrap();
+
+    // A normal event: neither the Orange nor the cambox of the other venue's camera is here.
+    let normal = agg.snapshot(&cfg, &PreviewStore::new()).await;
+    let ids: Vec<&str> = normal.cameras.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(ids, ["cam2"], "the other venue's camera is not listed");
+
+    // Joint event, the Orange is off: the cambox says the camera is here, so its block is listed
+    // and says the Orange is offline. The cambox never controls it, though its relay is online.
+    let status = bkshading_relay::register::announce_once(&target, "cam4", cambox_relay.port())
+        .await
+        .unwrap();
+    assert_eq!(status, 200);
+    let orange_off = agg.snapshot(&cfg, &PreviewStore::new()).await;
+    let ids: Vec<&str> = orange_off.cameras.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(ids, ["cam2", "cam4"], "the cambox's registration lists it");
+    let cam4 = &orange_off.cameras[1];
+    assert!(!cam4.reachable, "the cambox relay is not polled for it");
+    assert_eq!(cam4.control, ControlStatus::RelayUnreachable);
+    assert!(
+        cam4.registration.is_none(),
+        "only the Orange's registration is shown"
+    );
+
+    // The Orange comes on: it is driven through the Orange.
+    let status =
+        bkshading_relay::register::announce_once(&target, "cam4-shading", orange_relay.port())
+            .await
+            .unwrap();
+    assert_eq!(status, 200);
+    let orange_on = agg.snapshot(&cfg, &PreviewStore::new()).await;
+    let cam4 = &orange_on.cameras[1];
+    assert_eq!(cam4.control, ControlStatus::Ok);
+    assert_eq!(
+        cam4.registration.as_ref().map(|r| r.address.clone()),
+        Some(format!("127.0.0.1:{}", orange_relay.port()))
+    );
+}

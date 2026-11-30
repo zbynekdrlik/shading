@@ -45,8 +45,8 @@ the camera's USB-C CDC-NCM link (since v0.2.0, shading#6; before that over USB-P
   alone cannot add a camera: the seed lists the venue cameras first as `address = "register:camN"` +
   `fallback_address = <the literal relay>` (used while no fresh registration exists: an older relay
   binary, a relay that has not announced yet), then the other venue's cameras with `visiting = true`.
-  A visiting block is left out of the panel (and not polled) until its relay has announced itself once
-  (`aggregator::camera_listed`), and stays (red, stale) after, so a normal event still shows only the
+  A visiting block is left out of the panel (and not polled) until its relay, or since v0.2.17 the
+  cambox with its id, has announced itself once (`aggregator::camera_listed`), and stays (red, stale) after, so a normal event still shows only the
   venue's cameras (the 26.10. ruling). A visiting block must name `register:<id>` (refused at load).
   A handheld override (`N=sbc-relay@...`) is written as before, no fallback. Live boxes keep their
   hand-made `bkshading.toml` until it is re-seeded by hand (the seed is written only when absent).
@@ -55,10 +55,15 @@ the camera's USB-C CDC-NCM link (since v0.2.0, shading#6; before that over USB-P
   - **Registration is unauthenticated** (the issue-808 design), so with register-first any LAN host that
     POSTs `id=camN` redirects that camera's polls and writes until the real relay announces again. The
     rig LAN is the trust boundary, as it already was for the handheld.
-  - **A visiting camera's block is its cambox relay**, never the other venue's handheld override: the ONE
-    travelling `handheld-1` already drives a home block on each strih, and naming it twice would list the
-    visiting block at every normal event. At a joint event the handheld drives the home block the strih in
-    use names for it.
+  - **A visiting camera controlled by an Orange names the Orange (owner 30.11.2026, shading#39):** on
+    strih-snv, visiting cam1 and cam4 are `sbc-relay` `register:cam1-shading` / `register:cam4-shading`;
+    cam6 and cam7 stay on `register:camN`. Each Orange has its own id (its hostname), so the old
+    "always the cambox relay" rule (one travelling `handheld-1`) is gone. With `register:camN` the
+    panel polls the cambox, which has no camera on USB, and shows `no-camera-link` while the Orange
+    works. Since v0.2.17 the block is listed once the Orange OR the cambox with the camera's id
+    (`camN`) has registered since the service start, so with the Orange off it stays and says
+    "Orange nie je online" (the cambox is presence only, never the control path). Before v0.2.17 it
+    vanished, so strih-snv ran `visiting = false` for cam1/cam4 at the 30.11. joint event.
   - **Preview workers run for every declared camera**, visiting ones included (they start from the static
     list at boot); an absent NDI source only backs off, as for any offline camera.
 - **Relay transport = the Blackmagic REST API (shading#6, owner 9.11.2026: "preco chces ostavat
@@ -227,6 +232,15 @@ knowing a part:
   no answer = `relay-unreachable`; online = `ok` (even an old relay); offline + version below
   `MIN_REST_RELAY_VERSION` 0.2.0 = `relay-too-old` (pp-cam4 0.1.2); else the relay's reason, or
   `camera-offline` when it gives none (0.2.0-0.2.5).
+- **Never add a `ControlStatus` value (shading#39, PR 40 review).** It has no serde fallback, so a
+  page still open from the older release drops the WHOLE push and all its cameras freeze (it
+  reconnects after a service restart but does not reload). New detail = a new `CameraView` field
+  with `#[serde(default)]`. `relayRefused` (v0.2.17): the relay port REFUSED the connection
+  (`aggregator::connection_refused`; e.g. cam2 in camera-box TEST mode), panel `info_of` ->
+  "V camboxe nebeží relay" / "Na Orange nebeží relay". Seen only with an address to dial: without a
+  `fallback_address` that is ~35 s after the last announcement, so the offline texts keep "alebo na
+  ňom nebeží relay". Never dial the expired address (DHCP may have reused it). Linux only. A new
+  view field the write push sets must also be copied in `merge_fresher`.
 - **Panel** (`behave/control_info.rs`, one `<dialog id="control-info">`; the JS panel's
   `CONTROL_INFO` until v0.2.10): the warning `data-role="control-warn"` is an overlay OUTSIDE
   `.panes`, because a disabled card's panes get `pointer-events: none`. The Slovak texts live only in the panel (the wire carries enums). An open

@@ -74,6 +74,7 @@ pub fn camera_view(
         has_preview,
         preview_live: has_preview && preview_live,
         reachable: state.is_some(),
+        relay_refused: false,
         grab_fps: resolution.effective,
         grab_fps_desync: resolution.desync,
         fps_sync,
@@ -96,9 +97,34 @@ pub fn static_address(cam: &CameraConfig) -> Option<String> {
     }
 }
 
+/// One relay poll's outcome: its state, or whether its host refused the connection (shading#39).
+#[derive(Default)]
+struct Polled {
+    state: Option<RelayState>,
+    refused: bool,
+}
+
+/// Whether `e` is a refused TCP connection: nothing listens on the relay port (a rejecting
+/// firewall looks the same). A timeout, no route or an unresolved name is not a refusal. Checked
+/// on Linux, where the strih boxes run; not measured on Windows, where a refused connect may
+/// outlast the 1.5 s poll timeout (it then reads as a plain unreachable).
+fn connection_refused(e: &reqwest::Error) -> bool {
+    let mut cause = std::error::Error::source(e);
+    while let Some(err) = cause {
+        if let Some(io) = err.downcast_ref::<std::io::Error>() {
+            if io.kind() == std::io::ErrorKind::ConnectionRefused {
+                return true;
+            }
+        }
+        cause = err.source();
+    }
+    false
+}
+
 /// Issue 1431: whether the panel lists `cam` now. A venue camera always; a `visiting` camera
-/// (the other venue's, a joint event) only once its relay has announced itself (`registration`
-/// is `Some`, stale or fresh), so a normal event shows only the venue's own cameras.
+/// (the other venue's, a joint event) only once its relay, or the cambox with its id (shading#39),
+/// has announced itself (`registration` is `Some`, stale or fresh), so a normal event shows only
+/// the venue's own cameras.
 pub fn camera_listed(cam: &CameraConfig, registration: Option<&RegistrationView>) -> bool {
     !cam.visiting || registration.is_some()
 }
@@ -158,6 +184,7 @@ pub fn merge_fresher(
             tracing::debug!(id = %view.id, "pump snapshot older than the last write: kept the confirmed relay state");
             view.state = fresher.state.clone();
             view.reachable = fresher.reachable;
+            view.relay_refused = fresher.relay_refused;
             view.grab_fps = fresher.grab_fps;
             view.grab_fps_desync = fresher.grab_fps_desync;
             view.fps_sync = fresher.fps_sync;
@@ -201,10 +228,13 @@ impl Aggregator {
         version: impl Into<String>,
         registry: RelayRegistry,
     ) -> anyhow::Result<Self> {
+        // The relays are on the rig LAN: never through a proxy, which would answer in their place.
         let client = reqwest::Client::builder()
+            .no_proxy()
             .timeout(Duration::from_millis(1500))
             .build()?;
         let write_client = reqwest::Client::builder()
+            .no_proxy()
             .connect_timeout(Duration::from_millis(1000))
             .timeout(Duration::from_millis(10_000))
             .build()?;
@@ -279,16 +309,19 @@ impl Aggregator {
         let polled_from = Instant::now();
         // issue 1431: a visiting camera (the other venue's) is listed, and polled, only once its
         // relay has announced itself here; a normal event lists only the venue's own cameras.
+        // shading#39: the cambox with the camera's own id (`camN`) counts too, so a camera on an
+        // Orange stays listed while its Orange is off. Presence only: control and the shown
+        // registration come from the relay in `address`, never from that cambox.
         let listed: Vec<&CameraConfig> = cfg
             .cameras
             .iter()
             .filter(|cam| {
-                camera_listed(
-                    cam,
-                    self.registry
-                        .view_for(&cam.address, Instant::now())
-                        .as_ref(),
-                )
+                let now = Instant::now();
+                let present = self
+                    .registry
+                    .view_for(&cam.address, now)
+                    .or_else(|| self.registry.status(&cam.id, now));
+                camera_listed(cam, present.as_ref())
             })
             .collect();
         // Poll every relay CONCURRENTLY: /api/cameras latency is bounded by the SLOWEST relay
@@ -303,9 +336,10 @@ impl Aggregator {
         let cameras = listed
             .into_iter()
             .zip(states)
-            .map(|(cam, state)| {
+            .map(|(cam, polled)| {
                 let live = previews.is_live(&cam.id, now_ms, max_age_ms);
-                let mut view = camera_view(cam, state, live);
+                let mut view = camera_view(cam, polled.state, live);
+                view.relay_refused = polled.refused;
                 view.registration = self.registry.view_for(&cam.address, now);
                 view
             })
@@ -318,28 +352,34 @@ impl Aggregator {
     }
 
     /// Reads one relay's `/api/state`, returning `None` if unreachable / malformed.
-    async fn poll_state(&self, cam: &CameraConfig) -> Option<RelayState> {
+    async fn poll_state(&self, cam: &CameraConfig) -> Polled {
         let Some(address) = self.registry.resolve_camera(
             &cam.address,
             cam.fallback_address.as_deref(),
             Instant::now(),
         ) else {
             tracing::debug!(id = %cam.id, address = %cam.address, "relay not registered (or stale)");
-            return None;
+            return Polled::default();
         };
         let url = format!("http://{address}/api/state");
         match self.client.get(&url).send().await {
-            Ok(resp) if resp.status().is_success() => resp.json::<RelayState>().await.ok(),
+            Ok(resp) if resp.status().is_success() => Polled {
+                state: resp.json::<RelayState>().await.ok(),
+                refused: false,
+            },
             Ok(resp) => {
                 // issue 1309: DEBUG, not WARN — the per-poll (~2 s) reachability state is logged
                 // ONCE per transition by `monitor::reach_transitions` in the pump; a per-poll WARN
                 // here is the 365 KB/run "relay unreachable" spam the ticket measured.
                 tracing::debug!(id = %cam.id, status = %resp.status(), "relay state non-200");
-                None
+                Polled::default()
             }
             Err(e) => {
                 tracing::debug!(id = %cam.id, error = %e, "relay unreachable");
-                None
+                Polled {
+                    state: None,
+                    refused: connection_refused(&e),
+                }
             }
         }
     }

@@ -70,14 +70,33 @@ async fn the_aggregator_reports_each_relay_case_14() {
     let previews = PreviewStore::default();
     let agg = Aggregator::new("0.2.6-test").unwrap();
 
-    // Nothing listens at the relay's address.
+    // The host is on but refuses the relay port: its relay is not running (shading#39; a stopped
+    // relay on a running cambox used to read as "the cambox is not online").
     let dead = {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         l.local_addr().unwrap().to_string()
     };
     let snap = agg.snapshot(&config(&dead), &previews).await;
-    assert_eq!(snap.cameras[0].control, ControlStatus::RelayUnreachable);
+    // `control` keeps a value every released panel knows: an open 0.2.16 page drops the WHOLE
+    // push on an unknown one. The refusal is its own additive field.
+    let json = serde_json::to_value(&snap.cameras[0]).unwrap();
+    assert_eq!(json["control"], "relay-unreachable", "{json}");
+    assert_eq!(json["relayRefused"], true, "{json}");
     assert!(!snap.cameras[0].reachable);
+
+    // No fresh registration and no fallback: nothing to dial, so still unreachable.
+    let snap = agg.snapshot(&config("register:cam7"), &previews).await;
+    assert_eq!(snap.cameras[0].control, ControlStatus::RelayUnreachable);
+    let json = serde_json::to_value(&snap.cameras[0]).unwrap();
+    assert_eq!(json["relayRefused"], false, "{json}");
+
+    // A name that does not resolve says nothing about the box either.
+    let snap = agg
+        .snapshot(&config("no-such-box.invalid:8771"), &previews)
+        .await;
+    assert_eq!(snap.cameras[0].control, ControlStatus::RelayUnreachable);
+    let json = serde_json::to_value(&snap.cameras[0]).unwrap();
+    assert_eq!(json["relayRefused"], false, "{json}");
 
     // pp-cam4: a 0.1.2 relay (no offlineReason, gphoto2 era) with its camera offline.
     let old = fake_relay(
@@ -102,4 +121,79 @@ async fn the_aggregator_reports_each_relay_case_14() {
     .await;
     let snap = agg.snapshot(&config(&no_link), &previews).await;
     assert_eq!(snap.cameras[0].control, ControlStatus::NoCameraLink);
+}
+
+#[test]
+fn a_refused_relay_port_is_logged_once_per_change_with_its_address_39() {
+    use bkshading::monitor::refusal_transitions;
+    let cfg = config("10.77.9.62:8771");
+    let mut view = camera_view(&cfg.cameras[0], None, false);
+    let mut prev = std::collections::HashSet::new();
+    assert!(refusal_transitions(&mut prev, std::slice::from_ref(&view)).is_empty());
+    view.relay_refused = true;
+    let lines = refusal_transitions(&mut prev, std::slice::from_ref(&view));
+    assert_eq!(lines.len(), 1);
+    assert!(lines[0].contains("cam7") && lines[0].contains("10.77.9.62:8771"));
+    assert!(refusal_transitions(&mut prev, std::slice::from_ref(&view)).is_empty());
+    // Still unreachable (a timeout, or the registration expired and nothing is dialled): the log
+    // must not read like a recovery.
+    view.relay_refused = false;
+    assert_eq!(
+        refusal_transitions(&mut prev, std::slice::from_ref(&view)),
+        ["relay cam7: refusal no longer observed (still unreachable: timeout or no address to dial)"]
+    );
+    // Refused again, then it really answers.
+    view.relay_refused = true;
+    assert_eq!(
+        refusal_transitions(&mut prev, std::slice::from_ref(&view)).len(),
+        1
+    );
+    view.relay_refused = false;
+    view.reachable = true;
+    assert_eq!(
+        refusal_transitions(&mut prev, std::slice::from_ref(&view)),
+        ["relay cam7 answers again after refusing"]
+    );
+}
+
+#[test]
+fn the_refusal_log_names_the_fresh_registered_address_39() {
+    use bkshading_proto::wire::RegistrationView;
+    let cfg = config("register:cam7");
+    let mut view = camera_view(&cfg.cameras[0], None, false);
+    view.relay_refused = true;
+    view.registration = Some(RegistrationView {
+        relay_id: "cam7".into(),
+        address: "10.77.9.165:8771".into(),
+        age_s: 5,
+        announcing_s: 60,
+        fresh: true,
+    });
+    let lines = bkshading::monitor::refusal_transitions(
+        &mut std::collections::HashSet::new(),
+        std::slice::from_ref(&view),
+    );
+    assert!(lines[0].contains("10.77.9.165:8771"), "{lines:?}");
+}
+
+#[test]
+fn a_refused_poll_older_than_a_write_does_not_mark_the_confirmed_view_refused_39() {
+    use bkshading::aggregator::merge_fresher;
+    use bkshading_proto::wire::Aggregate;
+    use std::time::{Duration, Instant};
+    let cfg = config("127.0.0.1:1");
+    let mut online = RelayState::offline("0.2.17");
+    online.online = true;
+    let agg = |v| Aggregate {
+        version: "test".into(),
+        cameras: vec![v],
+    };
+    let current = agg(camera_view(&cfg.cameras[0], Some(online), false));
+    let mut refused = camera_view(&cfg.cameras[0], None, false);
+    refused.relay_refused = true;
+    let polled_from = Instant::now();
+    let written = [("cam7".to_string(), polled_from + Duration::from_millis(5))].into();
+    let merged = merge_fresher(&current, agg(refused), polled_from, &written);
+    assert_eq!(merged.cameras[0].control, ControlStatus::Ok);
+    assert!(!merged.cameras[0].relay_refused);
 }

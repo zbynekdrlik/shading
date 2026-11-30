@@ -337,6 +337,12 @@ UseDomains=no
   `camera-offline` (an offline relay that gives no reason). The panel shows a warning badge for
   anything but `ok`; tapping it opens a Slovak popup with the cause and the step to take.
 
+- **`CameraView.relayRefused` (v0.2.17, shading#39, additive, bool).** `true` when the relay's
+  address refused the connection: something answers there, but no relay listens (a rejecting
+  firewall looks the same). `control` stays `relay-unreachable`, and its set of values does not
+  change. It is only known while there is an address to dial: a fresh registration (about 35 s
+  after the last announcement), a fixed address or a `fallback_address`. Otherwise `false`. Not measured on
+  Windows, where a refused connect may outlast the poll timeout and read as `false`.
 - **`CameraView.address` (v0.2.11, shading#28, additive).** The address the service dials while
   the camera has no fresh registration: the config `address`, or a `register:<id>` camera's
   `fallback_address`; `null` when there is none. The panel's status line shows

@@ -87,6 +87,44 @@ pub fn reach_transitions(prev: &mut ReachState, views: &[CameraView]) -> Vec<Str
     lines
 }
 
+/// Refused-relay TRANSITION tracker (shading#39), next to [`reach_transitions`]: ONE line when a
+/// camera's relay port starts or stops refusing the connection (a refusal = something answers at
+/// that address, but no relay listens), with the address. `prev` holds the refused camera ids.
+pub fn refusal_transitions(
+    prev: &mut std::collections::HashSet<String>,
+    views: &[CameraView],
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    for v in views {
+        if v.relay_refused && prev.insert(v.id.clone()) {
+            let address = v
+                .registration
+                .as_ref()
+                .filter(|r| r.fresh)
+                .map(|r| r.address.as_str())
+                .or(v.address.as_deref())
+                .unwrap_or("?");
+            lines.push(format!(
+                "relay {} refused the connection at {address} (relay not running?)",
+                v.id
+            ));
+        } else if !v.relay_refused && prev.remove(&v.id) {
+            // The end of a refusal is a recovery only when the relay answers; a timeout, or an
+            // expired registration (nothing is dialled), ends it too.
+            lines.push(if v.reachable {
+                format!("relay {} answers again after refusing", v.id)
+            } else {
+                format!(
+                    "relay {}: refusal no longer observed (still unreachable: timeout or no address to dial)",
+                    v.id
+                )
+            });
+        }
+    }
+    prev.retain(|id| views.iter().any(|v| &v.id == id));
+    lines
+}
+
 /// Per-camera preview liveness, tracked across pump cycles (issue 808): `true` == the last
 /// snapshot had a fresh preview frame for this camera.
 type PreviewState = HashMap<String, bool>;

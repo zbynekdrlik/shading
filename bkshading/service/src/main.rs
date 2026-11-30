@@ -147,6 +147,7 @@ async fn main() -> Result<()> {
             // transition + a periodic heartbeat (replacing the per-poll `relay unreachable` spam).
             let mut reach_state: std::collections::HashMap<String, bool> =
                 std::collections::HashMap::new();
+            let mut refused_relays = std::collections::HashSet::new();
             // issue 808: per-camera preview liveness, so a feed that stops (or comes back) is
             // logged ONCE per transition.
             let mut preview_state: std::collections::HashMap<String, bool> =
@@ -170,6 +171,12 @@ async fn main() -> Result<()> {
                 // issue 1309: relay reachability — one info line per transition, plus a heartbeat.
                 for line in
                     bkshading::monitor::reach_transitions(&mut reach_state, &snapshot.cameras)
+                {
+                    tracing::info!("{line}");
+                }
+                // shading#39: one info line when a relay port starts or stops refusing.
+                for line in
+                    bkshading::monitor::refusal_transitions(&mut refused_relays, &snapshot.cameras)
                 {
                     tracing::info!("{line}");
                 }
