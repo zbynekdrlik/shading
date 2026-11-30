@@ -55,10 +55,12 @@ the camera's USB-C CDC-NCM link (since v0.2.0, shading#6; before that over USB-P
   - **Registration is unauthenticated** (the issue-808 design), so with register-first any LAN host that
     POSTs `id=camN` redirects that camera's polls and writes until the real relay announces again. The
     rig LAN is the trust boundary, as it already was for the handheld.
-  - **A visiting camera's block is its cambox relay**, never the other venue's handheld override: the ONE
-    travelling `handheld-1` already drives a home block on each strih, and naming it twice would list the
-    visiting block at every normal event. At a joint event the handheld drives the home block the strih in
-    use names for it.
+  - **A visiting camera controlled by an Orange names the Orange (owner 30.11.2026, shading#39):** on
+    strih-snv, visiting cam1 and cam4 are `sbc-relay` `register:cam1-shading` / `register:cam4-shading`;
+    cam6 and cam7 stay on `register:camN`. Each Orange has its own id (its hostname), so the old
+    "always the cambox relay" rule (one travelling `handheld-1`) is gone. With `register:camN` the
+    panel polls the cambox, which has no camera on USB, and shows `no-camera-link` while the Orange
+    works. The block is hidden until its Orange registers after a service start.
   - **Preview workers run for every declared camera**, visiting ones included (they start from the static
     list at boot); an absent NDI source only backs off, as for any offline camera.
 - **Relay transport = the Blackmagic REST API (shading#6, owner 9.11.2026: "preco chces ostavat
