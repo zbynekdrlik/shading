@@ -70,14 +70,28 @@ async fn the_aggregator_reports_each_relay_case_14() {
     let previews = PreviewStore::default();
     let agg = Aggregator::new("0.2.6-test").unwrap();
 
-    // Nothing listens at the relay's address.
+    // The host is on but refuses the relay port: its relay is not running (shading#39; a stopped
+    // relay on a running cambox used to read as "the cambox is not online").
     let dead = {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         l.local_addr().unwrap().to_string()
     };
     let snap = agg.snapshot(&config(&dead), &previews).await;
-    assert_eq!(snap.cameras[0].control, ControlStatus::RelayUnreachable);
+    assert_eq!(
+        serde_json::to_value(snap.cameras[0].control).unwrap(),
+        "relay-not-running"
+    );
     assert!(!snap.cameras[0].reachable);
+
+    // No fresh registration and no fallback: nothing to dial, so still unreachable.
+    let snap = agg.snapshot(&config("register:cam7"), &previews).await;
+    assert_eq!(snap.cameras[0].control, ControlStatus::RelayUnreachable);
+
+    // A name that does not resolve says nothing about the box either.
+    let snap = agg
+        .snapshot(&config("no-such-box.invalid:8771"), &previews)
+        .await;
+    assert_eq!(snap.cameras[0].control, ControlStatus::RelayUnreachable);
 
     // pp-cam4: a 0.1.2 relay (no offlineReason, gphoto2 era) with its camera offline.
     let old = fake_relay(
