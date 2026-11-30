@@ -60,7 +60,10 @@ the camera's USB-C CDC-NCM link (since v0.2.0, shading#6; before that over USB-P
     cam6 and cam7 stay on `register:camN`. Each Orange has its own id (its hostname), so the old
     "always the cambox relay" rule (one travelling `handheld-1`) is gone. With `register:camN` the
     panel polls the cambox, which has no camera on USB, and shows `no-camera-link` while the Orange
-    works. The block is hidden until its Orange registers after a service start.
+    works. Since v0.2.17 the block is listed once the Orange OR the cambox with the camera's id
+    (`camN`) has registered since the service start, so with the Orange off it stays and says
+    "Orange nie je online" (the cambox is presence only, never the control path). Before v0.2.17 it
+    vanished, so strih-snv ran `visiting = false` for cam1/cam4 at the 30.11. joint event.
   - **Preview workers run for every declared camera**, visiting ones included (they start from the static
     list at boot); an absent NDI source only backs off, as for any offline camera.
 - **Relay transport = the Blackmagic REST API (shading#6, owner 9.11.2026: "preco chces ostavat

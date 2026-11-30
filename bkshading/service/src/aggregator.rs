@@ -97,8 +97,9 @@ pub fn static_address(cam: &CameraConfig) -> Option<String> {
 }
 
 /// Issue 1431: whether the panel lists `cam` now. A venue camera always; a `visiting` camera
-/// (the other venue's, a joint event) only once its relay has announced itself (`registration`
-/// is `Some`, stale or fresh), so a normal event shows only the venue's own cameras.
+/// (the other venue's, a joint event) only once its relay, or the cambox with its id (shading#39),
+/// has announced itself (`registration` is `Some`, stale or fresh), so a normal event shows only
+/// the venue's own cameras.
 pub fn camera_listed(cam: &CameraConfig, registration: Option<&RegistrationView>) -> bool {
     !cam.visiting || registration.is_some()
 }
@@ -279,16 +280,19 @@ impl Aggregator {
         let polled_from = Instant::now();
         // issue 1431: a visiting camera (the other venue's) is listed, and polled, only once its
         // relay has announced itself here; a normal event lists only the venue's own cameras.
+        // shading#39: the cambox with the camera's own id (`camN`) counts too, so a camera on an
+        // Orange stays listed while its Orange is off. Presence only: control and the shown
+        // registration come from the relay in `address`, never from that cambox.
         let listed: Vec<&CameraConfig> = cfg
             .cameras
             .iter()
             .filter(|cam| {
-                camera_listed(
-                    cam,
-                    self.registry
-                        .view_for(&cam.address, Instant::now())
-                        .as_ref(),
-                )
+                let now = Instant::now();
+                let present = self
+                    .registry
+                    .view_for(&cam.address, now)
+                    .or_else(|| self.registry.status(&cam.id, now));
+                camera_listed(cam, present.as_ref())
             })
             .collect();
         // Poll every relay CONCURRENTLY: /api/cameras latency is bounded by the SLOWEST relay
