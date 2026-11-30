@@ -372,6 +372,12 @@ pub struct CameraView {
     pub preview_live: bool,
     /// The camera's relay was reachable this cycle.
     pub reachable: bool,
+    /// The relay's address REFUSED the connection this cycle (shading#39, additive): something
+    /// answers there, but no relay listens (`control` stays `relay-unreachable`). Known only while
+    /// the service has an address to dial: a fresh registration, a fixed address or a
+    /// `fallback_address`. `#[serde(default)]`: an older service's view reads as `false`.
+    #[serde(default)]
+    pub relay_refused: bool,
     /// The EFFECTIVE grab-mode fps this camera is compared against (issue 809) — the box's live
     /// reported capture rate when the relay reports one ([`resolve_grab`] DERIVES it from the
     /// actual capture mode), else the static per-camera config value. `None` when neither is
@@ -436,6 +442,10 @@ pub enum Tally {
 }
 
 /// Whether a camera block can be controlled, and why not (shading#14). Wire: kebab-case.
+///
+/// NEVER add a value: a panel page still open from an older release cannot parse it and drops the
+/// WHOLE push, so every camera on that page freezes (shading#39). Add a field to [`CameraView`],
+/// like `relay_refused`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ControlStatus {
@@ -445,9 +455,6 @@ pub enum ControlStatus {
     /// The service gets no answer from the relay: no fresh registration and the address or
     /// `fallback_address` does not answer (box or SBC off, network cable out, relay stopped).
     RelayUnreachable,
-    /// The relay's host refuses the connection: the box or SBC is on, its relay is not running
-    /// (shading#39; camera-box TEST mode stops the relay on purpose).
-    RelayNotRunning,
     /// The relay answers, the camera is offline, and the relay is older than the REST transport
     /// ([`crate::control::MIN_REST_RELAY_VERSION`]); pp-cam4 ran 0.1.2.
     RelayTooOld,

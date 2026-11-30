@@ -122,3 +122,22 @@ async fn the_aggregator_reports_each_relay_case_14() {
     let snap = agg.snapshot(&config(&no_link), &previews).await;
     assert_eq!(snap.cameras[0].control, ControlStatus::NoCameraLink);
 }
+
+#[test]
+fn a_refused_relay_port_is_logged_once_per_change_with_its_address_39() {
+    use bkshading::monitor::refusal_transitions;
+    let cfg = config("10.77.9.62:8771");
+    let mut view = camera_view(&cfg.cameras[0], None, false);
+    let mut prev = std::collections::HashSet::new();
+    assert!(refusal_transitions(&mut prev, std::slice::from_ref(&view)).is_empty());
+    view.relay_refused = true;
+    let lines = refusal_transitions(&mut prev, std::slice::from_ref(&view));
+    assert_eq!(lines.len(), 1);
+    assert!(lines[0].contains("cam7") && lines[0].contains("10.77.9.62:8771"));
+    assert!(refusal_transitions(&mut prev, std::slice::from_ref(&view)).is_empty());
+    view.relay_refused = false;
+    assert_eq!(
+        refusal_transitions(&mut prev, std::slice::from_ref(&view)),
+        ["relay cam7 no longer refuses the connection"]
+    );
+}

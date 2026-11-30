@@ -14,8 +14,8 @@ use tokio::sync::watch;
 use bkshading_proto::control::control_status;
 use bkshading_proto::mapping::fps_settable;
 use bkshading_proto::wire::{
-    resolve_grab, summarize_set_request, Aggregate, CameraView, ControlStatus, FpsSync,
-    RegistrationView, RelayState, SetRequest,
+    resolve_grab, summarize_set_request, Aggregate, CameraView, FpsSync, RegistrationView,
+    RelayState, SetRequest,
 };
 
 use bkshading_proto::wire::{NotAppliedReason, CAMERA_STATUS_HEADER, NOT_APPLIED_REASON_HEADER};
@@ -74,6 +74,7 @@ pub fn camera_view(
         has_preview,
         preview_live: has_preview && preview_live,
         reachable: state.is_some(),
+        relay_refused: false,
         grab_fps: resolution.effective,
         grab_fps_desync: resolution.desync,
         fps_sync,
@@ -103,8 +104,10 @@ struct Polled {
     refused: bool,
 }
 
-/// Whether `e` is a refused TCP connection: the host is up and nothing listens on the relay port.
-/// A timeout, no route or an unresolved name says nothing about the host, so those are not it.
+/// Whether `e` is a refused TCP connection: nothing listens on the relay port (a rejecting
+/// firewall looks the same). A timeout, no route or an unresolved name is not a refusal. Checked
+/// on Linux, where the strih boxes run; not measured on Windows, where a refused connect may
+/// outlast the 1.5 s poll timeout (it then reads as a plain unreachable).
 fn connection_refused(e: &reqwest::Error) -> bool {
     let mut cause = std::error::Error::source(e);
     while let Some(err) = cause {
@@ -181,6 +184,7 @@ pub fn merge_fresher(
             tracing::debug!(id = %view.id, "pump snapshot older than the last write: kept the confirmed relay state");
             view.state = fresher.state.clone();
             view.reachable = fresher.reachable;
+            view.relay_refused = fresher.relay_refused;
             view.grab_fps = fresher.grab_fps;
             view.grab_fps_desync = fresher.grab_fps_desync;
             view.fps_sync = fresher.fps_sync;
@@ -224,10 +228,13 @@ impl Aggregator {
         version: impl Into<String>,
         registry: RelayRegistry,
     ) -> anyhow::Result<Self> {
+        // The relays are on the rig LAN: never through a proxy, which would answer in their place.
         let client = reqwest::Client::builder()
+            .no_proxy()
             .timeout(Duration::from_millis(1500))
             .build()?;
         let write_client = reqwest::Client::builder()
+            .no_proxy()
             .connect_timeout(Duration::from_millis(1000))
             .timeout(Duration::from_millis(10_000))
             .build()?;
@@ -332,9 +339,7 @@ impl Aggregator {
             .map(|(cam, polled)| {
                 let live = previews.is_live(&cam.id, now_ms, max_age_ms);
                 let mut view = camera_view(cam, polled.state, live);
-                if polled.refused {
-                    view.control = ControlStatus::RelayNotRunning;
-                }
+                view.relay_refused = polled.refused;
                 view.registration = self.registry.view_for(&cam.address, now);
                 view
             })

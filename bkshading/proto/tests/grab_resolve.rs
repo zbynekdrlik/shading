@@ -158,6 +158,7 @@ fn camera_view_carries_grab_fps_desync_camel_case() {
         has_preview: true,
         preview_live: false,
         reachable: true,
+        relay_refused: false,
         grab_fps: Some(50),
         grab_fps_desync: true,
         fps_sync: FpsSync::Mismatch,

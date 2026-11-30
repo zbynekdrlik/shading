@@ -45,8 +45,8 @@ the camera's USB-C CDC-NCM link (since v0.2.0, shading#6; before that over USB-P
   alone cannot add a camera: the seed lists the venue cameras first as `address = "register:camN"` +
   `fallback_address = <the literal relay>` (used while no fresh registration exists: an older relay
   binary, a relay that has not announced yet), then the other venue's cameras with `visiting = true`.
-  A visiting block is left out of the panel (and not polled) until its relay has announced itself once
-  (`aggregator::camera_listed`), and stays (red, stale) after, so a normal event still shows only the
+  A visiting block is left out of the panel (and not polled) until its relay, or since v0.2.17 the
+  cambox with its id, has announced itself once (`aggregator::camera_listed`), and stays (red, stale) after, so a normal event still shows only the
   venue's cameras (the 26.10. ruling). A visiting block must name `register:<id>` (refused at load).
   A handheld override (`N=sbc-relay@...`) is written as before, no fallback. Live boxes keep their
   hand-made `bkshading.toml` until it is re-seeded by hand (the seed is written only when absent).
@@ -229,11 +229,18 @@ knowing a part:
   and reports `rest-off` — before 0.2.6 such a camera stayed "online" with every value empty. `OfflineReason` has
   `#[serde(other)] Unknown`, so a newer relay value never breaks an older service's parse.
 - **Service** (`proto/src/control.rs`, pure): `CameraView.control` = `control_status(state)`:
-  no answer = `relay-unreachable`, but a REFUSED connection = `relay-not-running` (v0.2.17,
-  shading#39, set in `snapshot_timed` from `connection_refused`: the box is on, its relay is
-  stopped, e.g. cam2 in camera-box TEST mode); online = `ok` (even an old relay); offline + version below
+  no answer = `relay-unreachable`; online = `ok` (even an old relay); offline + version below
   `MIN_REST_RELAY_VERSION` 0.2.0 = `relay-too-old` (pp-cam4 0.1.2); else the relay's reason, or
   `camera-offline` when it gives none (0.2.0-0.2.5).
+- **Never add a `ControlStatus` value (shading#39, PR 40 review).** It has no serde fallback, so a
+  page still open from the older release drops the WHOLE push and all its cameras freeze (it
+  reconnects after a service restart but does not reload). New detail = a new `CameraView` field
+  with `#[serde(default)]`. `relayRefused` (v0.2.17): the relay port REFUSED the connection
+  (`aggregator::connection_refused`; e.g. cam2 in camera-box TEST mode), panel `info_of` ->
+  "V camboxe nebeží relay" / "Na Orange nebeží relay". Seen only with an address to dial: without a
+  `fallback_address` that is ~35 s after the last announcement, so the offline texts keep "alebo na
+  ňom nebeží relay". Never dial the expired address (DHCP may have reused it). Linux only. A new
+  view field the write push sets must also be copied in `merge_fresher`.
 - **Panel** (`behave/control_info.rs`, one `<dialog id="control-info">`; the JS panel's
   `CONTROL_INFO` until v0.2.10): the warning `data-role="control-warn"` is an overlay OUTSIDE
   `.panes`, because a disabled card's panes get `pointer-events: none`. The Slovak texts live only in the panel (the wire carries enums). An open

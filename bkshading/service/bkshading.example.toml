@@ -8,7 +8,7 @@
 # Issue 1431: a cambox relay registers itself as camN with the strih behind strih.lan, so the seed writes
 # a venue camera as `address = "register:camN"` + `fallback_address = "<its literal relay>"` (used while no
 # fresh registration exists), and a camera of the other venue as `address = "register:camN"` +
-# `visiting = true` (listed only once its relay registered, at a joint event). This example keeps the
+# `visiting = true` (listed only once its relay or its cambox camN registered, at a joint event). This example keeps the
 # literal addresses, which still work.
 
 # Web panel bind address (the operator opens http://strih.lan:8770/).

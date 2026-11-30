@@ -14,6 +14,7 @@ fn view(preview_live: bool) -> CameraView {
         has_preview: true,
         preview_live,
         reachable: true,
+        relay_refused: false,
         grab_fps: None,
         grab_fps_desync: false,
         fps_sync: FpsSync::Unknown,

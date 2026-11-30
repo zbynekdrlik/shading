@@ -2,7 +2,7 @@
 //! block's warning badge and the popup, in plain Slovak. The wire carries only the status
 //! (`CameraView.control`); the texts live here only (ported verbatim from the JS panel).
 
-use bkshading_proto::wire::{ControlStatus, Transport};
+use bkshading_proto::wire::{CameraView, ControlStatus, Transport};
 
 /// One status's texts. `cause` may hold `{version}` (the relay's version).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -14,9 +14,8 @@ pub struct Info {
 }
 
 /// Every status that shows a warning (all but `Ok`).
-pub const ALL_NOT_OK: [ControlStatus; 7] = [
+pub const ALL_NOT_OK: [ControlStatus; 6] = [
     ControlStatus::RelayUnreachable,
-    ControlStatus::RelayNotRunning,
     ControlStatus::RelayTooOld,
     ControlStatus::NoCameraLink,
     ControlStatus::CameraNotAnswering,
@@ -32,7 +31,7 @@ const NOT_ANSWERING_STEP: &str = "Počkaj chvíľu, kým sa kamera zapne. Ak to 
 const ORANGE_OFFLINE: Info = Info {
     badge: "⚠ Orange nie je online",
     title: "Orange pri kamere nie je online",
-    cause: "Panel sa nespojí s Orange (malý počítač na kamere, cez ktorý panel kameru ovláda). Orange je vypnutý alebo nie je v sieti.",
+    cause: "Panel sa nespojí s Orange (malý počítač na kamere, cez ktorý panel kameru ovláda). Orange je vypnutý, nie je v sieti, alebo na ňom nebeží relay.",
     step: "Zapni Orange pri kamere a skontroluj, či je v sieti. Ak je zapnutý, reštartuj ho.",
 };
 const ORANGE_NO_CAMERA: Info = Info {
@@ -44,19 +43,19 @@ const ORANGE_NO_CAMERA: Info = Info {
 const CAMBOX_OFFLINE: Info = Info {
     badge: "⚠ Cambox nie je online",
     title: "Cambox pri kamere nie je online",
-    cause: "Panel sa nespojí s camboxom (počítač pri kamere, cez ktorý panel kameru ovláda). Cambox je vypnutý alebo nie je v sieti.",
+    cause: "Panel sa nespojí s camboxom (počítač pri kamere, cez ktorý panel kameru ovláda). Cambox je vypnutý, nie je v sieti, alebo na ňom nebeží relay.",
     step: "Skontroluj, či je cambox zapnutý a pripojený do siete. Ak je zapnutý, reštartuj ho.",
 };
 const CAMBOX_NO_RELAY: Info = Info {
     badge: "⚠ V camboxe nebeží relay",
-    title: "Cambox je zapnutý, ale nebeží v ňom relay",
-    cause: "Cambox je v sieti, ale nebeží v ňom relay (program, cez ktorý panel kameru ovláda). V testovacom režime býva vypnutý zámerne.",
-    step: "Povedz technikovi, nech zapne relay v tomto camboxe. Cambox nereštartuj, nemusí to pomôcť.",
+    title: "Cambox odpovedá, ale nebeží v ňom relay",
+    cause: "Cambox odpovedá v sieti, ale nebeží v ňom relay (program, cez ktorý panel kameru ovláda). Možno sa ešte zapína; v testovacom režime býva relay vypnutý zámerne.",
+    step: "Počkaj minútu. Ak to nepomôže, povedz technikovi, nech zapne relay v tomto camboxe.",
 };
 const ORANGE_NO_RELAY: Info = Info {
     badge: "⚠ Na Orange nebeží relay",
-    title: "Orange je zapnutý, ale nebeží na ňom relay",
-    cause: "Orange je v sieti, ale nebeží na ňom relay (program, cez ktorý panel kameru ovláda). Možno sa ešte zapína.",
+    title: "Orange odpovedá, ale nebeží na ňom relay",
+    cause: "Orange odpovedá v sieti, ale nebeží na ňom relay (program, cez ktorý panel kameru ovláda). Možno sa ešte zapína.",
     step: "Počkaj minútu. Ak to nepomôže, reštartuj Orange. Ak ani potom, povedz to technikovi.",
 };
 const CAMBOX_NO_CAMERA: Info = Info {
@@ -76,8 +75,6 @@ pub fn info_for(status: ControlStatus, transport: Transport) -> Option<Info> {
         ControlStatus::Ok => return None,
         ControlStatus::RelayUnreachable if orange => ORANGE_OFFLINE,
         ControlStatus::RelayUnreachable => CAMBOX_OFFLINE,
-        ControlStatus::RelayNotRunning if orange => ORANGE_NO_RELAY,
-        ControlStatus::RelayNotRunning => CAMBOX_NO_RELAY,
         // A relay without a reason (CameraOffline) is in practice the missing USB-C link.
         ControlStatus::NoCameraLink | ControlStatus::CameraOffline if orange => ORANGE_NO_CAMERA,
         ControlStatus::NoCameraLink | ControlStatus::CameraOffline => CAMBOX_NO_CAMERA,
@@ -100,6 +97,24 @@ pub fn info_for(status: ControlStatus, transport: Transport) -> Option<Info> {
             step: PERMISSION_STEP,
         },
     })
+}
+
+/// [`info_for`] for a whole camera view: a refused relay port (shading#39) names the stopped relay
+/// instead of an offline device.
+pub fn info_of(cam: &CameraView) -> Option<Info> {
+    if cam.control == ControlStatus::RelayUnreachable && cam.relay_refused {
+        return Some(no_relay(cam.transport));
+    }
+    info_for(cam.control, cam.transport)
+}
+
+/// The texts for a device that answers while its relay does not run.
+fn no_relay(transport: Transport) -> Info {
+    if transport == Transport::SbcRelay {
+        ORANGE_NO_RELAY
+    } else {
+        CAMBOX_NO_RELAY
+    }
 }
 
 /// [`info_for`] for a cambox camera (the default transport).
@@ -160,11 +175,11 @@ mod tests {
         );
         // shading#39: a running device whose relay is stopped is not called offline.
         assert_eq!(
-            cambox(ControlStatus::RelayNotRunning).badge,
+            no_relay(Transport::CamboxRelay).badge,
             "⚠ V camboxe nebeží relay"
         );
         assert_eq!(
-            orange(ControlStatus::RelayNotRunning).badge,
+            no_relay(Transport::SbcRelay).badge,
             "⚠ Na Orange nebeží relay"
         );
         assert_eq!(
@@ -183,10 +198,10 @@ mod tests {
             Transport::CamboxRelay,
             Transport::EthernetRest,
         ] {
-            for s in ALL_NOT_OK {
-                let i = info_for(s, t).unwrap();
+            let every = ALL_NOT_OK.map(|s| info_for(s, t).unwrap());
+            for i in every.into_iter().chain([no_relay(t)]) {
                 for text in [i.badge, i.title, i.cause, i.step] {
-                    assert!(!text.contains("Web media manager"), "{s:?} {t:?}: {text}");
+                    assert!(!text.contains("Web media manager"), "{t:?}: {text}");
                 }
             }
         }

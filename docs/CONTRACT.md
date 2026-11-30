@@ -331,14 +331,17 @@ UseDomains=no
 
 - **`CameraView.control` (v0.2.6, shading#14, additive, `GET /api/cameras` and `/ws`).** Whether
   the panel can control the block: `ok`, `relay-unreachable` (no answer from the relay: no fresh
-  registration and the address / `fallback_address` does not answer), `relay-not-running` (since
-  v0.2.17, shading#39, additive: the relay's host refuses the connection, so the box or Orange is
-  on but its relay is not running; before, `relay-unreachable`), `relay-too-old` (the relay
+  registration and the address / `fallback_address` does not answer), `relay-too-old` (the relay
   answers, its camera is offline and its version is below 0.2.0, the REST transport; pp-cam4 ran
   0.1.2), `no-camera-link`, `camera-not-answering`, `rest-off` (the relay's `offlineReason`), or
   `camera-offline` (an offline relay that gives no reason). The panel shows a warning badge for
   anything but `ok`; tapping it opens a Slovak popup with the cause and the step to take.
 
+- **`CameraView.relayRefused` (v0.2.17, shading#39, additive, bool).** `true` when the relay's
+  address refused the connection: something answers there, but no relay listens (a rejecting
+  firewall looks the same). `control` stays `relay-unreachable`, and its set of values does not
+  change. It is only known while there is an address to dial: a fresh registration (about 35 s
+  after the last announcement), a fixed address or a `fallback_address`. Otherwise `false`.
 - **`CameraView.address` (v0.2.11, shading#28, additive).** The address the service dials while
   the camera has no fresh registration: the config `address`, or a `register:<id>` camera's
   `fallback_address`; `null` when there is none. The panel's status line shows
