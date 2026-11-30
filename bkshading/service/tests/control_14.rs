@@ -135,9 +135,65 @@ fn a_refused_relay_port_is_logged_once_per_change_with_its_address_39() {
     assert_eq!(lines.len(), 1);
     assert!(lines[0].contains("cam7") && lines[0].contains("10.77.9.62:8771"));
     assert!(refusal_transitions(&mut prev, std::slice::from_ref(&view)).is_empty());
+    // Still unreachable (a timeout, or the registration expired and nothing is dialled): the log
+    // must not read like a recovery.
     view.relay_refused = false;
     assert_eq!(
         refusal_transitions(&mut prev, std::slice::from_ref(&view)),
-        ["relay cam7 no longer refuses the connection"]
+        ["relay cam7: refusal no longer observed (still unreachable: timeout or no address to dial)"]
     );
+    // Refused again, then it really answers.
+    view.relay_refused = true;
+    assert_eq!(
+        refusal_transitions(&mut prev, std::slice::from_ref(&view)).len(),
+        1
+    );
+    view.relay_refused = false;
+    view.reachable = true;
+    assert_eq!(
+        refusal_transitions(&mut prev, std::slice::from_ref(&view)),
+        ["relay cam7 answers again after refusing"]
+    );
+}
+
+#[test]
+fn the_refusal_log_names_the_fresh_registered_address_39() {
+    use bkshading_proto::wire::RegistrationView;
+    let cfg = config("register:cam7");
+    let mut view = camera_view(&cfg.cameras[0], None, false);
+    view.relay_refused = true;
+    view.registration = Some(RegistrationView {
+        relay_id: "cam7".into(),
+        address: "10.77.9.165:8771".into(),
+        age_s: 5,
+        announcing_s: 60,
+        fresh: true,
+    });
+    let lines = bkshading::monitor::refusal_transitions(
+        &mut std::collections::HashSet::new(),
+        std::slice::from_ref(&view),
+    );
+    assert!(lines[0].contains("10.77.9.165:8771"), "{lines:?}");
+}
+
+#[test]
+fn a_refused_poll_older_than_a_write_does_not_mark_the_confirmed_view_refused_39() {
+    use bkshading::aggregator::merge_fresher;
+    use bkshading_proto::wire::Aggregate;
+    use std::time::{Duration, Instant};
+    let cfg = config("127.0.0.1:1");
+    let mut online = RelayState::offline("0.2.17");
+    online.online = true;
+    let agg = |v| Aggregate {
+        version: "test".into(),
+        cameras: vec![v],
+    };
+    let current = agg(camera_view(&cfg.cameras[0], Some(online), false));
+    let mut refused = camera_view(&cfg.cameras[0], None, false);
+    refused.relay_refused = true;
+    let polled_from = Instant::now();
+    let written = [("cam7".to_string(), polled_from + Duration::from_millis(5))].into();
+    let merged = merge_fresher(&current, agg(refused), polled_from, &written);
+    assert_eq!(merged.cameras[0].control, ControlStatus::Ok);
+    assert!(!merged.cameras[0].relay_refused);
 }
