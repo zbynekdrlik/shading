@@ -121,12 +121,27 @@ pub fn Header() -> impl IntoView {
         .collect_view();
 
     let menu_open = RwSignal::new(false);
+    let tls_line = move || {
+        store
+            .tls
+            .with(|t| t.as_ref().map(crate::behave::tls::tls_line))
+    };
 
     view! {
         <header class="bar">
             <h1 class="title">"Shading"</h1>
             <span class="ver" id="app-version" data-role="version" data-testid="version">
                 {crate::version_text()}
+            </span>
+            // shading#41: the service's HTTPS, one Slovak line, only with `[tls]` on the service.
+            <span
+                class="tls"
+                class:bad=move || tls_line().is_some_and(|l| l.bad)
+                data-role="tls"
+                hidden=move || tls_line().is_none()
+                title=move || tls_line().map(|l| l.title).unwrap_or_default()
+            >
+                {move || tls_line().map(|l| l.text).unwrap_or_default()}
             </span>
             <span class="conn" class:bad=move || !store.connected() data-role="conn" id="conn-status">
                 {move || if store.connected() { "spojené" } else { "odpojené" }}

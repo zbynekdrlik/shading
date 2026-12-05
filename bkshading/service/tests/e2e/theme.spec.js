@@ -612,3 +612,37 @@ test("the PGM/PVW tally follows the push: red border + tint + PGM badge, green P
   expect(await geometry(page)).toEqual(before);
   gate.assertClean();
 });
+
+test("the service's HTTPS line follows Aggregate.tls and is absent without it (shading#41)", async ({ page }) => {
+  const gate = consoleGate(page);
+  await openWith(page, 2);
+  const line = page.locator('[data-role="tls"]');
+  // No `tls` in the push (a service without [tls]): no line.
+  await expect(line).toBeHidden();
+  // A served certificate: its end as a Slovak date, not a warning, the name in the tooltip.
+  const served = { name: "shading.example.org", serving: true, notAfter: 1804032000, lastAttempt: null, lastError: null };
+  await pushState(page, { ...cams(2), tls: served });
+  await expect(line).toBeVisible();
+  await expect(line).toHaveText("HTTPS platí do 3. 3. 2027");
+  await expect(line).not.toHaveClass(/\bbad\b/);
+  await expect(line).toHaveAttribute("title", "HTTPS platí do 3. 3. 2027 — shading.example.org");
+  // A failing renewal: still served, a warning, the service's reason in the tooltip.
+  await pushState(page, { ...cams(2), tls: { ...served, lastError: "ACME order: rateLimited" } });
+  await expect(line).toHaveText("HTTPS platí do 3. 3. 2027, obnova zlyháva");
+  await expect(line).toHaveClass(/\bbad\b/);
+  await expect(line).toHaveAttribute("title", "HTTPS platí do 3. 3. 2027, obnova zlyháva — shading.example.org: ACME order: rateLimited");
+  // The longest line never pushes the page sideways, down to where the bar drops it (1000 px).
+  for (const w of [1920, 1366, 1280, 1100, 1001, 1000]) {
+    await page.setViewportSize({ width: w, height: 900 });
+    const sideways = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
+    expect(sideways, `the bar scrolls sideways at ${w} px`).toBe(false);
+  }
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  // Nothing served (a taken port, no certificate yet).
+  await pushState(page, { ...cams(2), tls: { ...served, serving: false, notAfter: null, lastError: "the HTTPS port 0.0.0.0:443 cannot be bound" } });
+  await expect(line).toHaveText("HTTPS nebeží");
+  // [tls] removed again: the line goes.
+  await pushState(page, cams(2));
+  await expect(line).toBeHidden();
+  gate.assertClean();
+});

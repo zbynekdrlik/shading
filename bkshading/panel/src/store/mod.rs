@@ -9,7 +9,7 @@ pub mod net;
 use std::time::Duration;
 
 use bkshading_proto::layout::{hidden_count, LayoutDoc};
-use bkshading_proto::wire::{Aggregate, CameraView, ServerMsg};
+use bkshading_proto::wire::{Aggregate, CameraView, ServerMsg, TlsStatus};
 use leptos::prelude::*;
 
 use crate::behave::arrange_drag::{Arrange, Note, NoteTimer, NOTE_MS};
@@ -42,6 +42,8 @@ pub struct Store {
     pub card_layout: RwSignal<CardLayout>,
     /// The colour mode for the room (shading#24), remembered per device.
     pub theme_mode: RwSignal<ThemeMode>,
+    /// The service's HTTPS state (shading#41), `None` without `[tls]`.
+    pub tls: RwSignal<Option<TlsStatus>>,
 }
 
 impl Store {
@@ -61,6 +63,7 @@ impl Store {
             info_for: RwSignal::new(None),
             card_layout: RwSignal::new(CardLayout::default()),
             theme_mode: RwSignal::new(ThemeMode::default()),
+            tls: RwSignal::new(None),
         }
     }
 
@@ -121,6 +124,9 @@ impl Store {
     fn apply_state(&self, agg: Aggregate) {
         if self.cameras.with_untracked(|c| *c != agg.cameras) {
             self.cameras.set(agg.cameras);
+        }
+        if self.tls.with_untracked(|t| *t != agg.tls) {
+            self.tls.set(agg.tls);
         }
         if !self.heard.get_untracked() {
             self.heard.set(true);

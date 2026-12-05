@@ -76,6 +76,8 @@ button { font: inherit; color: inherit; }
 }
 .bar .title { font-size: 21px; margin: 0; font-weight: 700; }
 .ver { color: var(--dim); font-size: 15px; }
+.tls { color: var(--dim); font-size: 15px; white-space: nowrap; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.tls.bad { color: var(--bad-text); }
 .conn { color: var(--ok); font-size: 15px; font-weight: 600; }
 .conn::before { content: "● "; }
 .conn.bad { color: var(--bad-text); }
@@ -347,11 +349,11 @@ dialog.info button {
 @media (max-width: 1000px) {
     .bar { gap: 6px; padding: 12px 10px; }
     .bar .title { font-size: 18px; }
-    .ver { display: none; }
+    .ver, .tls { display: none; }
     .seg button { padding: 0 8px; font-size: 15px; }
 }
 @media (max-width: 700px) {
-    .ver, .note { display: none; }
+    .ver, .tls, .note { display: none; }
     .burger { display: inline-block; }
     .menu {
         display: none; position: absolute; top: 100%; right: 8px; z-index: 10;
