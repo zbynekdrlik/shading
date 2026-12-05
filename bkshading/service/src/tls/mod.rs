@@ -189,6 +189,12 @@ pub fn replace_file(path: &Path, data: &[u8], private: bool) -> io::Result<()> {
     #[cfg(not(unix))]
     let _ = private;
     let written = options.open(&tmp).and_then(|mut file| {
+        // `mode` applies only to a NEW file: a leftover temporary file keeps its own mode.
+        #[cfg(unix)]
+        if private {
+            use std::os::unix::fs::PermissionsExt as _;
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
         file.write_all(data)?;
         file.sync_all()
     });
@@ -335,6 +341,8 @@ struct Inner {
 pub struct TlsState {
     name: String,
     inner: Mutex<Inner>,
+    /// The bound listener (`start` attaches it), for the status and the stop.
+    listener: Mutex<Option<Arc<Https>>>,
 }
 
 impl TlsState {
@@ -343,6 +351,7 @@ impl TlsState {
         Self {
             name: name.to_string(),
             inner: Mutex::default(),
+            listener: Mutex::default(),
         }
     }
 
@@ -398,18 +407,36 @@ impl TlsState {
     /// HTTPS is not as it should be (a taken port first, then the ACME client's failure, then an
     /// unusable stored certificate).
     pub fn status(&self) -> TlsStatus {
+        // A server task that ended (an accept IO error) serves nothing, whatever the certificate.
+        let server_down = self.https().is_some_and(|https| !https.serving());
         let inner = self.inner();
+        let down = (inner.cert.is_some() && server_down)
+            .then(|| "the HTTPS server stopped (see the service log)".to_string());
         TlsStatus {
             name: self.name.clone(),
-            serving: inner.cert.is_some() && inner.bind_error.is_none(),
+            serving: inner.cert.is_some() && inner.bind_error.is_none() && !server_down,
             not_after: inner.cert.as_ref().map(|c| c.not_after),
             last_attempt: inner.last_attempt,
             last_error: inner
                 .bind_error
                 .clone()
+                .or(down)
                 .or_else(|| inner.acme_error.clone())
                 .or_else(|| inner.cert_error.clone()),
         }
+    }
+
+    /// Attaches the bound listener.
+    pub fn attach(&self, https: Arc<Https>) {
+        *self.listener.lock().unwrap_or_else(PoisonError::into_inner) = Some(https);
+    }
+
+    /// The bound listener, once there is one.
+    pub fn https(&self) -> Option<Arc<Https>> {
+        self.listener
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 }
 
@@ -424,10 +451,18 @@ pub fn serve(https: &Https, state: &TlsState, pem: &Pem) -> Result<(), String> {
 /// usable one (else it waits for the ACME client; plain HTTP serves meanwhile).
 pub fn serve_stored(https: &Https, state: &TlsState, data_dir: &Path, name: &str) {
     let outcome = match stored(&CertStore::new(data_dir), name) {
-        Stored::Serve(pem) => serve(https, state, &pem).err(),
-        Stored::Missing => Some(format!(
-            "no certificate for {name} yet: HTTPS starts with the first one (plain HTTP serves meanwhile)"
-        )),
+        Stored::Serve(pem) => {
+            if pem.info.not_after < now_secs() {
+                tracing::warn!(name, not_after = pem.info.not_after, "HTTPS: the stored certificate has expired: served until the ACME client replaces it");
+            }
+            serve(https, state, &pem).err()
+        }
+        // A normal first start, not an error: the status reads "starting" until the ACME client
+        // gets the first certificate (or fails, with its own reason).
+        Stored::Missing => {
+            tracing::info!(name, "HTTPS: no certificate yet: HTTPS starts with the first one (plain HTTP serves meanwhile)");
+            None
+        }
         Stored::Unusable(why) => Some(why),
     };
     if let Some(why) = outcome {
@@ -474,31 +509,28 @@ pub async fn bind_until_free(
 
 /// Starts the service's HTTPS for `[tls]` `cfg` next to the plain listener on `bind_ip`: one task
 /// binds the port (retried while taken), serves the stored certificate and then keeps it renewed
-/// by ACME for the service's life. The returned state is what `Aggregate.tls` shows; the listener
-/// is published into `slot` once bound (the stop reads it).
-pub fn start(
-    cfg: &TlsConfig,
-    app: axum::Router,
-    bind_ip: IpAddr,
-    slot: Arc<Mutex<Option<Arc<Https>>>>,
-) -> Arc<TlsState> {
-    let state = Arc::new(TlsState::new(&cfg.name));
+/// by ACME for the service's life. `state` (made with [`TlsState::new`], attached to the
+/// aggregator first, so the very first push carries it) is what `Aggregate.tls` shows; the
+/// listener is attached to it once bound (the stop reads it there).
+pub fn start(cfg: &TlsConfig, app: axum::Router, bind_ip: IpAddr, state: Arc<TlsState>) {
     let addr = https_addr(bind_ip, cfg);
     let cfg = cfg.clone();
-    let task_state = Arc::clone(&state);
+    let task_state = state;
     tracing::info!(name = %cfg.name, %addr, data_dir = %cfg.data_dir.display(), "HTTPS: starting");
     tokio::spawn(async move {
-        let listener = bind_until_free(addr, &task_state, BIND_RETRY).await;
-        let https = match Https::new(listener, app) {
-            Ok(https) => Arc::new(https),
-            Err(e) => {
-                let why = format!("the HTTPS listener: {e}");
-                tracing::error!("{why}");
-                task_state.set_bind_error(Some(why));
-                return;
+        let https = loop {
+            let listener = bind_until_free(addr, &task_state, BIND_RETRY).await;
+            match Https::new(listener, app.clone()) {
+                Ok(https) => break Arc::new(https),
+                Err(e) => {
+                    let why = format!("the HTTPS listener: {e}");
+                    tracing::error!(retry_s = BIND_RETRY.as_secs(), "{why}");
+                    task_state.set_bind_error(Some(why));
+                    tokio::time::sleep(BIND_RETRY).await;
+                }
             }
         };
-        *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&https));
+        task_state.attach(Arc::clone(&https));
         serve_stored(&https, &task_state, &cfg.data_dir, &cfg.name);
         match acme::Acme::new(&cfg) {
             Ok(acme) => acme::keep(acme, https, task_state).await,
@@ -508,7 +540,6 @@ pub fn start(
             }
         }
     });
-    state
 }
 
 #[cfg(test)]

@@ -274,7 +274,7 @@ async fn another_directory_or_a_corrupt_file_gets_a_new_account() {
 }
 
 #[test]
-fn an_https_directory_uses_the_verified_client() {
+fn an_https_directory_builds_its_client() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = config(
         dir.path(),

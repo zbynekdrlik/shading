@@ -237,6 +237,10 @@ fn a_tls_table_the_service_cannot_use_fails_check_config() {
             "name = \"a.example.org\"\ntoken_file = \"/t\"\npropagation_s = 601\n",
             "is over 600",
         ),
+        (
+            "name = \"a.example.org\"\ntoken_file = \"/t\"\nacme_directory = \"http://localhost:1@ca.example/dir\"\n",
+            "must be https://",
+        ),
         ("name = \"a.example.org\"\n", "token_file"),
         (
             "name = \"a.example.org\"\ntoken_file = \"/t\"\ntoken = \"secret\"\n",

@@ -383,9 +383,12 @@ UseDomains=no
     creates `tls/` inside; the key and the account are written mode 600); the token file owned by
     the service's user with mode **600** — any other mode, a missing file or a file that holds no
     token is refused (no ACME attempt, retried every 5 min, the reason in `tls.lastError`).
+  - The mode checks (token 600, key and account written 600) apply on Unix only. On Windows the
+    token file is not mode-checked and the default `data_dir` does not exist: set `data_dir` and
+    protect both with the folder's ACL (the strih boxes run Linux).
   - A taken or forbidden port costs HTTPS only (retried every 30 s, `tls.lastError` names it);
     plain HTTP is never affected. Without a usable stored certificate HTTPS starts with the first
-    one the ACME client gets.
+    one the ACME client gets (`tls.serving` false, `tls.lastError` null meanwhile: starting).
 - **`Aggregate.tls` (v0.2.18, shading#41, additive, `GET /api/cameras` and `/ws`).** Present only
   with `[tls]`: `{"name", "serving", "notAfter", "lastAttempt", "lastError"}` — the name, whether
   the HTTPS listener serves a certificate now, its end (Unix seconds, `null` before one), the ACME

@@ -1889,3 +1889,42 @@ reachable over USB-PTP.
 - **A JPEG fixture trips the staging secret scanner** (`block-sensitive-staging.sh` reads its bytes
   as a high-entropy blob), whether inlined as base64 or committed as a binary file. It is not a
   secret: stage it with `# airuleset:secret-ok <what it is>` on the `git add`.
+
+## The service's own HTTPS — `[tls]`, in-process ACME, `Aggregate.tls` (shading#41, v0.2.18)
+The airuleset #1414 standard (fohmixer-hub #17 ported): one name on LAN and internet; on the LAN
+the router CNAMEs it to the strih, which serves TLS itself. Code: `service/src/tls/{mod.rs (store,
+cert info, token file, TlsState, start), acme.rs (+ acme/double.rs, acme/tests.rs), cloudflare.rs}`
++ `service/src/https.rs` (listener). Contract: `docs/CONTRACT.md` "The service's own HTTPS".
+- **axum stays 0.7, so axum-server is 0.7.3** (`tls-rustls-no-provider`, ring). Its
+  `reload_from_config` is the hot swap; `Server::from_tcp(..).acceptor(RustlsAcceptor)` serves the
+  SAME `router(state)` (`ConnectInfo<SocketAddr>` works over TLS). Never pull `aws-lc-rs`
+  (instant-acme, rustls and axum-server all with default-features off + `ring`).
+- **Without `[tls]` nothing runs**: `Aggregate.tls` is `skip_serializing_if = None`, so
+  `/api/cameras` keeps `{cameras, version}` (pinned by `tests/tls_41.rs`). A new `Aggregate` field
+  breaks every struct literal in the tests: add `tls: None` after `version`.
+- **Token file = mode 600 exactly** (`tls::load_token`); missing/other mode/not token-shaped =
+  `TOKEN_REFUSED` prefix, no Cloudflare or CA call, retried every 5 min, warned once. The reason
+  never quotes the content. Key + `acme_account.json` are written owner-only via
+  `tls::replace_file` (tmp + rename, mode set at creation).
+- **A taken/forbidden port costs HTTPS only**: `bind_until_free` retries every 30 s with the reason
+  in `tls.lastError`; plain `:8770` is never touched. Port 443 as a user needs
+  `AmbientCapabilities=CAP_NET_BIND_SERVICE` (camera-box's unit).
+- **`tls.serving` = a certificate AND a live server task** (`Https::serving` checks
+  `JoinHandle::is_finished`; an ended task logs its error and the status says "the HTTPS server
+  stopped"). `main.rs` makes the `TlsState` and `agg.set_tls` BEFORE the first snapshot, so the
+  first `/ws` push already carries `tls`; `tls::start` attaches the listener to it once bound. No
+  stored certificate is a normal first start (no `lastError`: the panel's "HTTPS sa spúšťa").
+- **The ACME directory check parses the URL** (`config::acme_directory_allowed`): a prefix check let
+  `http://localhost:1@ca.example/` (userinfo) through to a non-loopback host.
+- **Tests never reach Let's Encrypt**: `acme/double.rs` (a JWS-checking RFC 8555 CA double) and
+  `cloudflare::double`; `[tls] acme_directory` accepts plain `http://` only on loopback. The
+  integration test spawns the real binary with a stored test cert (90 days = `Plan::Keep`, so no
+  ACME attempt) and an absent token.
+- **Panel**: `behave::tls::tls_line` (Slovak, tooltip = the line + the English reason). The line
+  shrinks with an ellipsis and hides <= 1000 px with `.ver`: an unshrinkable line scrolled the page
+  sideways at 1100 px (theme.spec.js checks 1920..1000).
+- **Commit-message gotcha:** the design-gate hook reads EVERY `#N` in a commit message as a ticket
+  of THIS repo — write foreign refs without the hash ("airuleset 1414"), or the commit is blocked.
+- **cargo deny** runs in CI (`deny` job, needed by `release`) from `deny.toml`; ignored advisories
+  are unmaintained-only, each with its reason. Run `cargo deny --locked check` before pushing a
+  dependency change.

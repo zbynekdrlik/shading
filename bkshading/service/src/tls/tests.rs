@@ -265,3 +265,48 @@ async fn a_taken_port_is_retried_and_named_in_the_status_until_it_is_free() {
     assert_eq!(listener.local_addr().unwrap(), addr);
     assert_eq!(state.status().last_error, None);
 }
+
+#[tokio::test]
+async fn a_server_that_ended_is_not_reported_serving() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = TlsState::new(NAME);
+    let https = Arc::new(Https::bind("127.0.0.1:0".parse().unwrap(), axum::Router::new()).unwrap());
+    state.attach(Arc::clone(&https));
+    // No stored certificate: a normal first start, no error ("starting" in the panel).
+    serve_stored(&https, &state, dir.path(), NAME);
+    let starting = state.status();
+    assert_eq!((starting.serving, starting.last_error), (false, None));
+    // A stored certificate is served.
+    let ca = TestCa::new();
+    let (chain, key) = ca.leaf(&[NAME], now_secs() - DAY, now_secs() + 90 * DAY);
+    CertStore::new(dir.path())
+        .save(&checked(chain, key, NAME).unwrap())
+        .unwrap();
+    serve_stored(&https, &state, dir.path(), NAME);
+    assert!(state.status().serving);
+    // The server task ends: no longer serving, and the status says why.
+    https.stop(Duration::from_millis(10));
+    assert!(https.stopped(Duration::from_secs(5)).await);
+    let down = state.status();
+    assert!(!down.serving);
+    assert_eq!(
+        down.last_error.as_deref(),
+        Some("the HTTPS server stopped (see the service log)")
+    );
+    assert_eq!(state.https().unwrap().addr(), https.addr());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_leftover_temporary_file_cannot_widen_the_key_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("key.pem");
+    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
+    std::fs::write(&tmp, "old").unwrap();
+    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644)).unwrap();
+    replace_file(&path, b"new", true).unwrap();
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+}

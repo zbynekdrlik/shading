@@ -60,8 +60,13 @@ impl Https {
     }
 
     /// Whether it serves (it has a certificate).
+    /// Whether it serves now: it has a certificate and its server task still runs (a server that
+    /// ended on an IO error serves nothing, whatever the certificate).
     pub fn serving(&self) -> bool {
         lock(&self.config).is_some()
+            && lock(&self.task)
+                .as_ref()
+                .is_some_and(|task| !task.is_finished())
     }
 
     /// Serves `pem`. A pair that does not go together is refused and changes nothing. The first
@@ -88,7 +93,17 @@ impl Https {
                     .clone()
                     .into_make_service_with_connect_info::<SocketAddr>(),
             );
-        *lock(&self.task) = Some(tokio::spawn(server));
+        let addr = self.addr;
+        *lock(&self.task) = Some(tokio::spawn(async move {
+            let ended = server.await;
+            match &ended {
+                Ok(()) => tracing::info!(%addr, "HTTPS server ended"),
+                Err(e) => {
+                    tracing::error!(%addr, error = %e, "the HTTPS server stopped on an error")
+                }
+            }
+            ended
+        }));
         *current = Some(rustls);
         tracing::info!(addr = %self.addr, names = ?pem.info.names, not_after = pem.info.not_after, "HTTPS server listening");
         Ok(())
@@ -124,16 +139,21 @@ impl Https {
     }
 }
 
+impl std::fmt::Debug for Https {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Https")
+            .field("addr", &self.addr)
+            .field("serving", &self.serving())
+            .finish_non_exhaustive()
+    }
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The listener `tls::start` published once bound, for the stop at the service's end.
-pub type HttpsSlot = Arc<Mutex<Option<Arc<Https>>>>;
-
-/// Stops the published listener, if any, and waits up to `bound` for it to end.
-pub async fn stop_slot(slot: &HttpsSlot, drain: Duration, bound: Duration) {
-    let https = lock(slot).clone();
+/// Stops `https`, if there is one (`tls::TlsState::https`), and waits up to `bound` for it to end.
+pub async fn stop_listener(https: Option<Arc<Https>>, drain: Duration, bound: Duration) {
     if let Some(https) = https {
         https.stop(drain);
         if !https.stopped(bound).await {
@@ -253,13 +273,14 @@ mod tests {
         tls.read_to_string(&mut answer).await.ok();
         assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
         assert!(answer.ends_with("127.0.0.1"), "{answer}");
-        let slot: HttpsSlot = Arc::new(Mutex::new(Some(Arc::new(https))));
-        stop_slot(&slot, Duration::from_millis(10), Duration::from_secs(5)).await;
-        stop_slot(
-            &Arc::new(Mutex::new(None)),
+        let https = Arc::new(https);
+        stop_listener(
+            Some(Arc::clone(&https)),
             Duration::from_millis(10),
-            Duration::from_secs(1),
+            Duration::from_secs(5),
         )
         .await;
+        assert!(!https.serving(), "an ended server serves nothing");
+        stop_listener(None, Duration::from_millis(10), Duration::from_secs(1)).await;
     }
 }

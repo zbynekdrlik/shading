@@ -61,6 +61,29 @@ fn default_propagation_s() -> u64 {
     20
 }
 
+/// Whether `directory` may be the ACME CA's: `https://`, or plain `http://` to a loopback host
+/// only (the tests' double), parsed as a URL, so `http://localhost:1@ca.example/` (a userinfo
+/// prefix in front of another host) is refused.
+pub fn acme_directory_allowed(directory: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(directory) else {
+        return false;
+    };
+    match url.scheme() {
+        "https" => url.host().is_some(),
+        "http" => {
+            let host = url.host_str().unwrap_or("");
+            let loopback = host.eq_ignore_ascii_case("localhost")
+                || host
+                    .trim_start_matches('[')
+                    .trim_end_matches(']')
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback());
+            loopback && url.username().is_empty() && url.password().is_none()
+        }
+        _ => false,
+    }
+}
+
 /// `[tls]` (shading#41): the name the service serves over HTTPS with a Let's Encrypt certificate
 /// it gets by DNS-01 through Cloudflare and renews itself.
 #[derive(Debug, Clone, Deserialize)]
@@ -109,10 +132,7 @@ impl TlsConfig {
             );
         }
         let directory = self.acme_directory.as_str();
-        let loopback = ["http://127.0.0.1:", "http://localhost:", "http://[::1]:"]
-            .iter()
-            .any(|p| directory.starts_with(p));
-        if !directory.starts_with("https://") && !loopback {
+        if !acme_directory_allowed(directory) {
             anyhow::bail!(
                 "[tls] acme_directory '{directory}' must be https:// (plain http only on loopback)"
             );
@@ -199,6 +219,36 @@ impl ServiceConfig {
             preview: PreviewConfig::default(),
             tally: TallyConfig::default(),
             tls: None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::acme_directory_allowed;
+
+    #[test]
+    fn plain_http_acme_is_allowed_on_loopback_only() {
+        for ok in [
+            "https://acme-v02.api.letsencrypt.org/directory",
+            "http://127.0.0.1:4001/directory",
+            "http://127.9.9.9:1/d",
+            "http://localhost:4001/directory",
+            "http://[::1]:4001/directory",
+        ] {
+            assert!(acme_directory_allowed(ok), "{ok}");
+        }
+        for bad in [
+            "http://ca.example/directory",
+            "http://localhost:1@ca.example/dir",
+            "http://127.0.0.1:1@ca.example/dir",
+            "http://user:pw@127.0.0.1:1/dir",
+            "http://10.0.0.1/dir",
+            "ftp://127.0.0.1/dir",
+            "not a url",
+            "",
+        ] {
+            assert!(!acme_directory_allowed(bad), "{bad}");
         }
     }
 }
