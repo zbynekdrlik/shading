@@ -1925,6 +1925,8 @@ cert info, token file, TlsState, start), acme.rs (+ acme/double.rs, acme/tests.r
   sideways at 1100 px (theme.spec.js checks 1920..1000).
 - **Commit-message gotcha:** the design-gate hook reads EVERY `#N` in a commit message as a ticket
   of THIS repo — write foreign refs without the hash ("airuleset 1414"), or the commit is blocked.
+- **PR-body gotcha:** a sentence like "this PR does not close #N" CLOSES #N at merge (GitHub
+  reads "close #N" whatever comes before it). For a partial ticket write "Part of #N" only.
 - **cargo deny** runs in CI (`deny` job, needed by `release`) from `deny.toml`; ignored advisories
   are unmaintained-only, each with its reason. Run `cargo deny --locked check` before pushing a
   dependency change.
