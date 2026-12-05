@@ -1,0 +1,44 @@
+# cargo-deny policy (shading#41: the HTTPS port brought new crypto dependencies, so the dependency
+# gate now runs in CI). `cargo deny check` must pass; an exception below names its reason.
+
+[graph]
+all-features = true
+
+[advisories]
+ignore = [
+    # paste: unmaintained (no vulnerability). Pulled by leptos 0.7 (the panel, shading#16); goes
+    # when the panel moves to a leptos release without it.
+    { id = "RUSTSEC-2024-0436", reason = "leptos 0.7 dependency of the panel, no vulnerability" },
+    # proc-macro-error2: unmaintained (no vulnerability). Build-time proc-macro of leptos 0.7.
+    { id = "RUSTSEC-2026-0173", reason = "leptos 0.7 build-time proc-macro, no vulnerability" },
+    # rustls-pemfile: unmaintained (no vulnerability; a thin wrapper over rustls-pki-types). Pulled
+    # by axum-server 0.7.3, the release for axum 0.7 (shading#41 design 7441224720: no axum 0.8
+    # upgrade in that ticket); goes with the axum 0.8 + axum-server 0.8 upgrade.
+    { id = "RUSTSEC-2025-0134", reason = "axum-server 0.7 dependency, no vulnerability" },
+]
+
+[licenses]
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "Unlicense",
+    "CDLA-Permissive-2.0",
+    "IJG",
+]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "allow"
+# The workspace crates depend on each other by path (never published).
+wildcards = "allow"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

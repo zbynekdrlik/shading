@@ -271,6 +271,21 @@ jobs:
       - name: Coverage
         run: cargo llvm-cov nextest --locked --workspace --exclude bkshading-panel --fail-under-lines ${{ vars.COVERAGE_THRESHOLD || '71' }}
 
+  # shading#41: the dependency gate (advisories, licenses, sources) by `deny.toml`. The HTTPS port
+  # brought the crypto stack (rustls, instant-acme, x509-parser); an advisory there must stop a
+  # release.
+  deny:
+    name: cargo deny
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install cargo-deny (prebuilt)
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny@0.20.2
+      - name: cargo deny check
+        run: cargo deny --locked check
+
   python-tests:
     name: Python tests
     # The version test reads `cargo metadata`, so this job carries the Rust toolchain.
@@ -293,7 +308,7 @@ jobs:
     name: Release v<version>
     # Only a push to main publishes. It needs every gate above, so a red gate never tags.
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [panel, bkshading, bkshading-windows, coverage, python-tests]
+    needs: [panel, bkshading, bkshading-windows, coverage, deny, python-tests]
     runs-on: ubuntu-latest
     permissions:
       contents: write

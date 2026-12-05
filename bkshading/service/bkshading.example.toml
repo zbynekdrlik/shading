@@ -98,3 +98,14 @@ transport = "cambox-relay"
 address = "cam7.lan:8771"
 ndi_preview = "CAM7 (usb)"
 grab_fps = 60
+
+# shading#41: the service's own HTTPS (the #1414 standard), optional. Without this table the
+# service serves plain HTTP on `bind` only. With it, the same panel and API also go over TLS on
+# `port`, with a Let's Encrypt certificate the service gets by DNS-01 through Cloudflare and renews
+# itself. The token file must be mode 600, owned by the service's user; port 443 needs
+# `AmbientCapabilities=CAP_NET_BIND_SERVICE` in the unit. See docs/CONTRACT.md.
+# [tls]
+# name = "shading.newlevel.media"
+# token_file = "/etc/bkshading/cloudflare-token"
+# port = 443
+# data_dir = "/var/lib/bkshading"
