@@ -45,6 +45,7 @@ fn agg(cam6_iso: i64, cam7_iso: i64) -> Aggregate {
     let cfg = ServiceConfig::from_toml_str(CONFIG).unwrap();
     Aggregate {
         version: "0.2.11".into(),
+        tls: None,
         cameras: vec![
             camera_view(&cfg.cameras[0], Some(state(cam6_iso)), false),
             camera_view(&cfg.cameras[1], Some(state(cam7_iso)), false),

@@ -258,6 +258,7 @@ async fn serve(layout: LayoutStore) -> SocketAddr {
     let agg = Arc::new(Aggregator::with_registry("test", registry.clone()).unwrap());
     let (live_tx, live_rx) = tokio::sync::watch::channel(Arc::new(Aggregate {
         version: "test".into(),
+        tls: None,
         cameras: vec![],
     }));
     let state = AppState {

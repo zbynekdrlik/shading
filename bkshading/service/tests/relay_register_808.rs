@@ -73,6 +73,7 @@ async fn service(
 ) -> SocketAddr {
     let (live_tx, live_rx) = tokio::sync::watch::channel(Arc::new(Aggregate {
         version: "test".into(),
+        tls: None,
         cameras: vec![],
     }));
     let state = AppState {

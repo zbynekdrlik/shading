@@ -8,7 +8,8 @@
 //! - `control_info`: why a camera cannot be controlled (shading#14), in Slovak;
 //! - `refusal`: why a write was not applied (shading#17), in Slovak;
 //! - `preview`: when a block fetches its NDI frame and what it shows meanwhile;
-//! - `arrange_drag` + `arrange_edit`: ARRANGE (shading#16).
+//! - `arrange_drag` + `arrange_edit`: ARRANGE (shading#16);
+//! - `tls`: the service's HTTPS line in the top bar (shading#41).
 
 pub mod arrange_drag;
 pub mod arrange_edit;
@@ -20,3 +21,4 @@ pub mod preview;
 pub mod refusal;
 pub mod slider;
 pub mod steppers;
+pub mod tls;

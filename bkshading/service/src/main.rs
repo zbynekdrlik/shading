@@ -98,6 +98,13 @@ async fn main() -> Result<()> {
     // issue 808: relays that announce themselves (a handheld SBC on venue WiFi).
     let registry = bkshading::registry::RelayRegistry::new();
     let agg = Arc::new(Aggregator::with_registry(VERSION, registry.clone())?);
+    // shading#41: the HTTPS state exists before the first snapshot, so every push (the first
+    // included) carries `tls`; its listener starts below, once the router exists.
+    let tls_state = config.tls.as_ref().map(|tls| {
+        let state = Arc::new(bkshading::tls::TlsState::new(&tls.name));
+        agg.set_tls(Arc::clone(&state));
+        state
+    });
 
     // Start one preview worker per camera that has an NDI preview source (M2). Returns the
     // shared store the `preview.jpg` HTTP handler reads. Cameras without a preview name get
@@ -228,13 +235,28 @@ async fn main() -> Result<()> {
         "bkshading service starting"
     );
     let listener = tokio::net::TcpListener::bind(addr).await?;
+    let app = router(state.clone());
+    // shading#41: with `[tls]`, the same router also over HTTPS on the `[tls]` port, its
+    // certificate kept by ACME. Without it nothing below runs and nothing changes.
+    match (&state.config.tls, &tls_state) {
+        (Some(tls), Some(tls_state)) => {
+            bkshading::tls::start(tls, app.clone(), addr.ip(), Arc::clone(tls_state));
+        }
+        _ => tracing::info!("HTTPS: off (no [tls] in the config)"),
+    }
     // ConnectInfo: the relay registration keeps the announcing peer's address (issue 808).
     axum::serve(
         listener,
-        router(state).into_make_service_with_connect_info::<SocketAddr>(),
+        app.into_make_service_with_connect_info::<SocketAddr>(),
     )
     .with_graceful_shutdown(shutdown_signal())
     .await?;
+    bkshading::https::stop_listener(
+        tls_state.as_ref().and_then(|tls| tls.https()),
+        std::time::Duration::from_secs(1),
+        std::time::Duration::from_secs(3),
+    )
+    .await;
     Ok(())
 }
 

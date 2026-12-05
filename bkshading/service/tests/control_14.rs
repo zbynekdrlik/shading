@@ -186,6 +186,7 @@ fn a_refused_poll_older_than_a_write_does_not_mark_the_confirmed_view_refused_39
     online.online = true;
     let agg = |v| Aggregate {
         version: "test".into(),
+        tls: None,
         cameras: vec![v],
     };
     let current = agg(camera_view(&cfg.cameras[0], Some(online), false));

@@ -359,6 +359,42 @@ UseDomains=no
   camera-box: the strih seed (`strih_bkshading_config_text`) adds this table on boxes that run
   `strih-tally.service`. `--check-config` loads it like any other table.
 
+- **The service's own HTTPS, config `[tls]` (v0.2.18, shading#41, optional, additive).** Without
+  `[tls]` nothing changes: no HTTPS listener, no ACME client, and `GET /api/cameras` / `/ws` carry
+  no `tls` key (the pre-0.2.18 shape byte for byte). With it, the service ALSO serves the same
+  router (panel, `/api/*`, `/ws`) over TLS on `port` (default 443) on the `bind` address, while
+  `bind` (`:8770`) keeps serving plain HTTP. The certificate is Let's Encrypt's, got by DNS-01
+  through the Cloudflare DNS API and renewed in the service (30 days before its end, hot-swapped,
+  no restart). Keys:
+  ```toml
+  [tls]
+  name = "shading.newlevel.media"      # required: the certificate's one DNS name
+  token_file = "/etc/bkshading/cloudflare-token"  # required: Zone > DNS > Edit on the zone
+  # port = 443                         # the HTTPS port
+  # data_dir = "/var/lib/bkshading"    # tls/cert.pem, tls/key.pem, acme_account.json
+  # email = "ops@example.org"          # the ACME account's contact (optional)
+  # acme_directory = "https://acme-v02.api.letsencrypt.org/directory"
+  # propagation_s = 20                 # wait for the TXT record (max 600)
+  ```
+  Unknown keys in `[tls]` are refused, as are a name without a dot, `port = 0`, a plain-http
+  `acme_directory` off loopback and `propagation_s` over 600 (`--check-config` reports them).
+  - **camera-box must provide:** the unit's `AmbientCapabilities=CAP_NET_BIND_SERVICE` (port 443
+    as a non-root user); `data_dir` existing and writable by the service's user (the service
+    creates `tls/` inside; the key and the account are written mode 600); the token file owned by
+    the service's user with mode **600** — any other mode, a missing file or a file that holds no
+    token is refused (no ACME attempt, retried every 5 min, the reason in `tls.lastError`).
+  - The mode checks (token 600, key and account written 600) apply on Unix only. On Windows the
+    token file is not mode-checked and the default `data_dir` does not exist: set `data_dir` and
+    protect both with the folder's ACL (the strih boxes run Linux).
+  - A taken or forbidden port costs HTTPS only (retried every 30 s, `tls.lastError` names it);
+    plain HTTP is never affected. Without a usable stored certificate HTTPS starts with the first
+    one the ACME client gets (`tls.serving` false, `tls.lastError` null meanwhile: starting).
+- **`Aggregate.tls` (v0.2.18, shading#41, additive, `GET /api/cameras` and `/ws`).** Present only
+  with `[tls]`: `{"name", "serving", "notAfter", "lastAttempt", "lastError"}` — the name, whether
+  the HTTPS listener serves a certificate now, its end (Unix seconds, `null` before one), the ACME
+  client's last attempt (Unix seconds, `null` before any) and the reason HTTPS is not right (a
+  taken port first, then the ACME client's failure, then an unusable stored certificate; `null`
+  when all is well). The panel shows it as one Slovak line in the top bar.
 - **A failed `PUT /api/cameras/<id>/params` names its reason (v0.2.14, shading#17, additive).**
   The answer stays `502 <text>`; it now carries the relay's `x-bkshading-reason` (and
   `x-bkshading-camera-status`) header, or `x-bkshading-reason: relay-unreachable` when the relay
