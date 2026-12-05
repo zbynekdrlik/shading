@@ -228,13 +228,30 @@ async fn main() -> Result<()> {
         "bkshading service starting"
     );
     let listener = tokio::net::TcpListener::bind(addr).await?;
+    let app = router(state.clone());
+    // shading#41: with `[tls]`, the same router also over HTTPS on the `[tls]` port, its
+    // certificate kept by ACME. Without it nothing below runs and nothing changes.
+    let https_slot: bkshading::https::HttpsSlot = Default::default();
+    match &state.config.tls {
+        Some(tls) => {
+            let tls_state = bkshading::tls::start(tls, app.clone(), addr.ip(), https_slot.clone());
+            state.agg.set_tls(tls_state);
+        }
+        None => tracing::info!("HTTPS: off (no [tls] in the config)"),
+    }
     // ConnectInfo: the relay registration keeps the announcing peer's address (issue 808).
     axum::serve(
         listener,
-        router(state).into_make_service_with_connect_info::<SocketAddr>(),
+        app.into_make_service_with_connect_info::<SocketAddr>(),
     )
     .with_graceful_shutdown(shutdown_signal())
     .await?;
+    bkshading::https::stop_slot(
+        &https_slot,
+        std::time::Duration::from_secs(1),
+        std::time::Duration::from_secs(3),
+    )
+    .await;
     Ok(())
 }
 

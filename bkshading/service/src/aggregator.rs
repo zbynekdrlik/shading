@@ -216,6 +216,9 @@ pub struct Aggregator {
     /// The latest tally from the strih tally service (shading#25), `None` while off / unknown.
     /// Every snapshot carries it, so the pump and `GET /api/cameras` never drop it.
     tally: Arc<Mutex<Option<TallyState>>>,
+    /// The service's HTTPS state (shading#41), `None` without `[tls]`: every snapshot carries
+    /// its status as `Aggregate.tls`.
+    tls: Arc<Mutex<Option<Arc<crate::tls::TlsState>>>>,
 }
 
 impl Aggregator {
@@ -245,6 +248,7 @@ impl Aggregator {
             registry,
             last_write_done: Arc::new(Mutex::new(HashMap::new())),
             tally: Arc::new(Mutex::new(None)),
+            tls: Arc::new(Mutex::new(None)),
         })
     }
 
@@ -264,6 +268,20 @@ impl Aggregator {
             let merged = merge_fresher(current, snapshot, polled_from, &self.last_writes());
             *current = Arc::new(apply_tally(&merged, self.tally().as_ref()));
         });
+    }
+
+    /// Attaches the service's HTTPS state (shading#41): every later snapshot reports it.
+    pub fn set_tls(&self, tls: Arc<crate::tls::TlsState>) {
+        *self.tls.lock().unwrap_or_else(|e| e.into_inner()) = Some(tls);
+    }
+
+    /// `Aggregate.tls` now: `None` without `[tls]`.
+    pub fn tls_status(&self) -> Option<bkshading_proto::wire::TlsStatus> {
+        self.tls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|tls| tls.status())
     }
 
     /// The tally every snapshot applies (shading#25).
@@ -347,6 +365,7 @@ impl Aggregator {
         let agg = Aggregate {
             version: self.version.clone(),
             cameras,
+            tls: self.tls_status(),
         };
         (apply_tally(&agg, self.tally().as_ref()), polled_from)
     }

@@ -568,6 +568,34 @@ pub struct Aggregate {
     /// The service's own version (shown in the panel header — version-on-dashboard).
     pub version: String,
     pub cameras: Vec<CameraView>,
+    /// The service's own HTTPS certificate (shading#41, the #1414 standard): present only when
+    /// the config has a `[tls]` table, absent from the JSON otherwise (an older reader ignores it,
+    /// a service without `[tls]` sends the pre-0.2.18 shape byte for byte).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls: Option<TlsStatus>,
+}
+
+/// The state of the service's HTTPS name (shading#41): which name, until when its served
+/// certificate is valid, and the ACME client's last attempt and failure. Additive; the panel shows
+/// it as one Slovak line.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TlsStatus {
+    /// The `[tls] name` (e.g. `shading.newlevel.media`).
+    pub name: String,
+    /// Whether the HTTPS listener serves a certificate now.
+    #[serde(default)]
+    pub serving: bool,
+    /// The served certificate's end of validity (Unix seconds); `None` while none is served.
+    #[serde(default)]
+    pub not_after: Option<i64>,
+    /// When the ACME client last tried to get a certificate (Unix seconds); `None` before any.
+    #[serde(default)]
+    pub last_attempt: Option<i64>,
+    /// Why the last attempt failed, or why HTTPS is not served (a taken port, a refused token
+    /// file, an unusable stored certificate); `None` when all is well.
+    #[serde(default)]
+    pub last_error: Option<String>,
 }
 
 /// A server -> client WebSocket message for the issue-808 live state push (`/ws`).

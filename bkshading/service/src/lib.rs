@@ -5,8 +5,10 @@
 pub mod aggregator;
 pub mod config;
 pub mod http;
+pub mod https;
 pub mod layout;
 pub mod monitor;
 pub mod preview;
 pub mod registry;
 pub mod tally;
+pub mod tls;

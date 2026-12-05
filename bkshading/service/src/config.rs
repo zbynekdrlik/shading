@@ -8,6 +8,8 @@
 use bkshading_proto::wire::Transport;
 use serde::Deserialize;
 
+use std::path::PathBuf;
+
 use crate::preview::PreviewConfig;
 use crate::tally::TallyConfig;
 
@@ -32,6 +34,91 @@ pub struct ServiceConfig {
     /// service's `/state`; absent or empty = no tally.
     #[serde(default)]
     pub tally: TallyConfig,
+    /// The service's own HTTPS (shading#41, the #1414 standard): the optional `[tls]` table.
+    /// Absent = no HTTPS listener, no ACME client, no `tls` in `/api/cameras` (today's behaviour).
+    #[serde(default)]
+    pub tls: Option<TlsConfig>,
+}
+
+/// The longest `[tls] propagation_s` (10 min): a longer wait means a misconfiguration.
+pub const MAX_PROPAGATION_S: u64 = 600;
+/// Let's Encrypt's production directory, the `[tls] acme_directory` default.
+pub const LETS_ENCRYPT: &str = "https://acme-v02.api.letsencrypt.org/directory";
+
+fn default_tls_port() -> u16 {
+    443
+}
+
+fn default_data_dir() -> PathBuf {
+    PathBuf::from("/var/lib/bkshading")
+}
+
+fn default_acme_directory() -> String {
+    LETS_ENCRYPT.to_string()
+}
+
+fn default_propagation_s() -> u64 {
+    20
+}
+
+/// `[tls]` (shading#41): the name the service serves over HTTPS with a Let's Encrypt certificate
+/// it gets by DNS-01 through Cloudflare and renews itself.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TlsConfig {
+    /// The DNS name (e.g. `shading.newlevel.media`); the certificate is for exactly this name.
+    pub name: String,
+    /// The Cloudflare API token file (Zone > DNS > Edit on the name's zone), mode 600, owned by
+    /// the service's user. Never in this config.
+    pub token_file: PathBuf,
+    /// The HTTPS port (443: the service needs `CAP_NET_BIND_SERVICE`).
+    #[serde(default = "default_tls_port")]
+    pub port: u16,
+    /// Where the certificate (`tls/cert.pem`, `tls/key.pem`) and the ACME account live.
+    #[serde(default = "default_data_dir")]
+    pub data_dir: PathBuf,
+    /// The ACME account's contact (optional).
+    #[serde(default)]
+    pub email: Option<String>,
+    /// The ACME CA's directory (Let's Encrypt production; plain `http://` only on loopback, for
+    /// the tests' double).
+    #[serde(default = "default_acme_directory")]
+    pub acme_directory: String,
+    /// The wait for the challenge record to reach Cloudflare's name servers (seconds).
+    #[serde(default = "default_propagation_s")]
+    pub propagation_s: u64,
+}
+
+impl TlsConfig {
+    /// Refuses a `[tls]` the service cannot use, at load (so `--check-config` catches it).
+    fn validate(&self) -> anyhow::Result<()> {
+        let name_ok = self.name.contains('.')
+            && self.name.split('.').all(|l| {
+                !l.is_empty() && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            });
+        if !name_ok {
+            anyhow::bail!("[tls] name '{}' is not a DNS name", self.name);
+        }
+        if self.port == 0 {
+            anyhow::bail!("[tls] port must not be 0");
+        }
+        if self.propagation_s > MAX_PROPAGATION_S {
+            anyhow::bail!(
+                "[tls] propagation_s {} is over {MAX_PROPAGATION_S}",
+                self.propagation_s
+            );
+        }
+        let directory = self.acme_directory.as_str();
+        let loopback = ["http://127.0.0.1:", "http://localhost:", "http://[::1]:"]
+            .iter()
+            .any(|p| directory.starts_with(p));
+        if !directory.starts_with("https://") && !loopback {
+            anyhow::bail!(
+                "[tls] acme_directory '{directory}' must be https:// (plain http only on loopback)"
+            );
+        }
+        Ok(())
+    }
 }
 
 /// One camera the service controls through its relay.
@@ -81,6 +168,9 @@ impl ServiceConfig {
     /// Issue 1431: a `visiting` camera is listed only once its relay registered, so it must name
     /// that relay by `register:<id>`; a plain address would make it a camera that never appears.
     fn validate(&self) -> anyhow::Result<()> {
+        if let Some(tls) = &self.tls {
+            tls.validate()?;
+        }
         for cam in &self.cameras {
             if cam.visiting && crate::registry::registered_id(&cam.address).is_none() {
                 anyhow::bail!(
@@ -108,6 +198,7 @@ impl ServiceConfig {
             cameras: Vec::new(),
             preview: PreviewConfig::default(),
             tally: TallyConfig::default(),
+            tls: None,
         }
     }
 }
