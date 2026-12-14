@@ -5,6 +5,9 @@
 //! the wire protocol and the Blackmagic camera mapping have exactly ONE source
 //! of truth (the owner explicitly flagged the MVP's Python-vs-Kotlin duplicate-truth
 //! drift). Nothing here does process IO or networking:
+//!   - [`ble_read`] — live state from the camera's Bluetooth LE notifications + BLE write planning
+//!     (shading#45).
+//!   - [`ccp`] — the Blackmagic Camera Control Protocol packet codec (BLE, shading#45).
 //!   - [`control`] — whether the panel can control a camera, and why not (shading#14).
 //!   - [`layout`] — the venue's panel layout: block order and hidden blocks (shading#16).
 //!   - [`mapping`] — pure camera-value conversions (aperture grid, shutter angle, frame rate).
@@ -12,6 +15,8 @@
 //!   - [`read`] — pure assembly of live state from the REST answers + pure write planning.
 //!   - [`wire`] — the serde JSON types exchanged between web panel, service, and relay.
 
+pub mod ble_read;
+pub mod ccp;
 pub mod control;
 pub mod layout;
 pub mod mapping;
