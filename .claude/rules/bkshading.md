@@ -368,6 +368,18 @@ USB-C, so that ONE handheld's Orange Pi relay talks to the camera over Bluetooth
   libdbus-sys refuses Windows ("Unsupported platform", PR #49 first run). `write_control` blocks on the runtime handle, so it must
   be called from `spawn_blocking` (the HTTP handlers already are). `ble-pair` registers a BlueZ
   agent whose passkey comes from stdin or `--pin-file`, then trusts the camera.
+- **Bond on a read-only root (live 14.12.2026, v0.2.23).** BlueZ writes the long term key ONLY
+  at the moment of pairing (`store_longtermkey`); later events (trust, connect) never rewrite it,
+  although bluetoothd keeps it in memory. Paired on the Orange's ro root, the bond lived only
+  until the next reboot (`/var/lib/bluetooth/<adapter>/` held just `settings`; journal
+  `store_services() Unable set contents`). Pair inside a rw window: stop the relay,
+  `mount -o remount,rw /`, `bluetoothctl remove <cam>`, `ble-pair`, `remount,ro`, start. After
+  that the runtime writes fail harmlessly and the key stays. `ble-pair` refuses an unwritable
+  `/var/lib/bluetooth/<adapter>` BEFORE asking the PIN and fails after pairing unless the device
+  `info` has a `[LongTermKey]` `Key=` (`bond_stored`). Never restart bluetoothd on a box whose
+  bond is only in memory: the bond is gone. Pairing needs the Orange within ~30 cm of the camera.
+- **Write op (v0.2.22):** the camera drops a GATT write WITHOUT response (bluer's default
+  `WriteOp::Command`); `write_control` sends `WriteOp::Request` (`control_write_request`).
 - **Tests** `relay/tests/ble_transport_45.rs`: a fake camera behind `BleLink` (the only replaced
   part) that behaves like the live one: `request_state` = a reconnect (link up after a delay, then
   the dump, generated at link up), a kept link with no dump, no echo, an auto WB that settles, a
