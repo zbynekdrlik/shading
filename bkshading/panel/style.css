@@ -294,6 +294,22 @@ input[type=range]:disabled { opacity: 0.4; }
     cursor: pointer;
 }
 
+/* shading#46/#47: the alert line, always present, one line, a fixed height (no layout shift): the
+   red shutter alert first, then the last value changed outside shading (amber, full list in the
+   tooltip). */
+.alerts {
+    display: flex; align-items: center; gap: calc(var(--s) * 8); height: calc(var(--s) * 26);
+    padding: 0 calc(var(--s) * 14); font-size: calc(var(--s) * 14); line-height: calc(var(--s) * 18);
+    white-space: nowrap; overflow: hidden;
+}
+.alerts > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.alerts > span[hidden] { display: none; }
+.shutter-alert {
+    flex: none; padding: 0 calc(var(--s) * 8); border-radius: calc(var(--s) * 6); font-weight: 700;
+    background: var(--bad-bg); color: var(--bad-text); border: 1px solid var(--bad-text);
+}
+.outside-change { color: var(--warn-text); }
+
 /* The fps-vs-grab line: always present, one line, a fixed height (no layout shift). */
 .foot {
     display: flex; align-items: center; height: calc(var(--s) * 62); padding: 0 calc(var(--s) * 14) calc(var(--s) * 14);
