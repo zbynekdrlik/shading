@@ -8,13 +8,22 @@
 //! [`BleLink`] trait (`bluez.rs` is the real one, on `bluer`); the link pushes what the camera
 //! notifies into a [`BleSink`]. Tests drive the session with an in-process fake link.
 //!
-//! The camera pushes a parameter whenever it changes, so a read is the last value the camera
-//! reported per parameter ([`BleModel`]) — no polling, no read floor. A write is confirmed when the
-//! camera's own notifications show the written value; keys it never confirms are `notApplied`.
+//! What the live Pocket 4K does (shading#45 comments 7700327131, 7701821769) and how the session
+//! follows it:
+//! - it sends its whole state (op 2) only on a NEW connection, so a fresh state dump is a real
+//!   reconnect ([`BleLink::request_state`]); [`BleSession::maintain`] decides when (after a write
+//!   burst, periodically, after a link up with no values);
+//! - it never echoes the relay's own writes, so a SET puts the written values into the model at
+//!   once ("written, unconfirmed") and answers without waiting; the next dump confirms them, and a
+//!   value the camera did not take reads as an outside change from the written value;
+//! - it pushes changes made by another controller (REST, its menu), so those show unasked.
+//!
+//! A read is the last value per parameter ([`BleModel`]): no polling, no read floor.
 
 #[cfg(all(feature = "ble", target_os = "linux"))]
 pub mod bluez;
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -22,11 +31,11 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use bkshading_proto::ble_read::{
-    ble_fnumber_grid, ble_fps_supported, ble_params_and_caps, plan_ble_writes, BleModel, BleWrite,
+    ble_fnumber_grid, ble_fps_supported, ble_params_and_caps, plan_ble_writes, BleModel,
     BleWriteBasis,
 };
-use bkshading_proto::ccp::{self, decode_all, params, Param};
-use bkshading_proto::read::{iris_moved, not_applied_keys};
+use bkshading_proto::ccp::{self, decode_all, params, Param, Value};
+use bkshading_proto::read::not_applied_keys;
 use bkshading_proto::wire::{
     summarize_set_request, NotAppliedReason, OfflineReason, RelayState, SetRequest,
 };
@@ -35,16 +44,55 @@ use super::drift::{self, DriftTracker, Unsettled};
 use super::reads::wall_clock_ms;
 use super::ApplyOutcome;
 
-/// How long a write waits for a camera state dump that shows the written values. The camera does
-/// NOT echo a write (live Pocket 4K, shading#45 comment 7700327131: no notification within 4 s of a
-/// WB write), so after the writes the relay asks for a fresh state dump ([`BleLink::request_state`])
-/// and judges the write from it. The iris travels (~220-340 ms on REST, live 2026-11), so a dump
-/// that does not show the written values yet is asked again until this bound.
-pub const BLE_READBACK_WAIT_MS: u64 = 1500;
-/// A state dump is complete when no packet arrived for this long after its first one.
+/// When the relay asks the camera for a fresh state dump (shading#45, live test comment
+/// 7701821769). The camera sends its whole state ONLY on a NEW connection (a re-subscribe on a live
+/// link sends nothing) and never echoes the relay's own writes, so a dump = a real reconnect, and a
+/// write stands in the model as "written, unconfirmed" until the next dump. Changes made by another
+/// controller (REST, the camera's menu) the camera pushes on its own.
+#[derive(Debug, Clone, Copy)]
+pub struct BleTiming {
+    /// A reconnect-dump this long after the last write of a burst confirms the written values.
+    pub after_write: Duration,
+    /// A reconnect-dump this long after the last one when nothing asked for one.
+    pub periodic: Duration,
+    /// A link up that brought no values (the camera sent no dump) is redone after this long.
+    pub no_state_retry: Duration,
+    /// A dump is complete after this long without a packet.
+    pub dump_quiet: Duration,
+    /// A link up with no packet at all within this long logs "no state dump".
+    pub dump_absent: Duration,
+    /// A reconnect not back within this long: the camera is offline (values dropped).
+    pub refresh_stale: Duration,
+    /// How long a SET waits for a reconnect or its dump in progress before it writes.
+    pub write_wait: Duration,
+    /// A written value no report confirmed within this long is logged "never confirmed".
+    pub pending_max: Duration,
+}
+
+impl Default for BleTiming {
+    fn default() -> Self {
+        BleTiming {
+            after_write: Duration::from_millis(BLE_DUMP_AFTER_WRITE_MS),
+            periodic: Duration::from_millis(BLE_DUMP_PERIOD_MS),
+            no_state_retry: Duration::from_millis(10_000),
+            dump_quiet: Duration::from_millis(BLE_DUMP_QUIET_MS),
+            dump_absent: Duration::from_millis(5_000),
+            refresh_stale: Duration::from_millis(15_000),
+            write_wait: Duration::from_millis(BLE_WRITE_WAIT_MS),
+            pending_max: Duration::from_millis(2 * BLE_DUMP_PERIOD_MS),
+        }
+    }
+}
+
+/// The reconnect-dump after a write burst settles (an operator presses several times in a row).
+pub const BLE_DUMP_AFTER_WRITE_MS: u64 = 2_000;
+/// The periodic reconnect-dump. Outside changes arrive by push; this only re-reads everything.
+pub const BLE_DUMP_PERIOD_MS: u64 = 45_000;
+/// A dump is complete after this much quiet. A SET right after a link up waits for it, so a dump
+/// packet the camera generated before the write never overwrites the written value.
 pub const BLE_DUMP_QUIET_MS: u64 = 150;
-/// The pause before asking again after a complete dump that did not show every written value.
-pub const BLE_REDUMP_GAP_MS: u64 = 300;
+/// A SET's wait for a reconnect in progress; under the service's 10 s write client.
+pub const BLE_WRITE_WAIT_MS: u64 = 8_000;
 
 /// A write that could not reach the camera over BLE.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,9 +101,7 @@ pub enum BleLinkError {
     NotConnected,
     /// The connection is up but the write failed (the GATT write was refused or timed out).
     Write(String),
-    /// The writes went out but the camera sent no state to judge them by within the bound.
-    NoState,
-    /// The link dropped after the writes went out (the camera may hold them).
+    /// The link dropped after part of the writes went out (the camera may hold them).
     LostAfterWrite,
 }
 
@@ -67,12 +113,8 @@ impl fmt::Display for BleLinkError {
             ),
             BleLinkError::Write(e) => write!(f, "Bluetooth write to the camera failed: {e}"),
             BleLinkError::LostAfterWrite => f.write_str(
-                "camera offline: the Bluetooth link dropped after the write went out (the camera \
-                 may hold it)",
-            ),
-            BleLinkError::NoState => f.write_str(
-                "camera not answering: the write went out over Bluetooth but the camera sent no \
-                 state to confirm it",
+                "camera offline: the Bluetooth link dropped after part of the write went out (the \
+                 camera may hold it)",
             ),
         }
     }
@@ -84,10 +126,36 @@ impl std::error::Error for BleLinkError {}
 pub trait BleLink: Send + Sync {
     /// Writes one Camera Control packet to the Outgoing characteristic.
     fn write_control(&self, packet: &[u8]) -> std::result::Result<(), BleLinkError>;
-    /// Asks the camera for a fresh dump of its whole state on the Incoming characteristic (the
-    /// camera sends it on subscribe, op 2; BlueZ: re-subscribe). Returns at once; the dump arrives
-    /// through [`BleSink::incoming`].
+    /// Asks the camera for a fresh dump of its whole state: the link RECONNECTS (the camera sends
+    /// its state only on a new connection; a re-subscribe on a live link sends nothing, live
+    /// comment 7701821769). Returns at once. The link does not report the planned drop
+    /// ([`BleSink::disconnected`] is for a link that is lost); it reports the new link up with
+    /// [`BleSink::connected`] and the dump through [`BleSink::incoming`].
     fn request_state(&self) -> std::result::Result<(), BleLinkError>;
+}
+
+/// A reconnect asked for a state dump, not back yet.
+#[derive(Debug, Clone, Copy)]
+struct Refresh {
+    reason: &'static str,
+    since: Instant,
+}
+
+/// The state dump expected after a link up.
+#[derive(Debug, Clone)]
+struct DumpWatch {
+    reason: &'static str,
+    since: Instant,
+    packets: u32,
+    params: usize,
+}
+
+/// A value the relay wrote and the camera has not reported since (it does not echo writes).
+#[derive(Debug, Clone)]
+struct Pending {
+    /// The value written, or `None` when its result is unknown (an aperture step, auto WB).
+    wrote: Option<Value>,
+    at: Instant,
 }
 
 #[derive(Debug, Default)]
@@ -98,17 +166,98 @@ struct LinkState {
     model: BleModel,
     /// The smallest and largest f-number seen on this link: the slider grid widens to them.
     seen_stops: Option<(f64, f64)>,
-    /// Bumped on every notified packet, so a waiter knows something new arrived.
-    updates: u64,
-    /// When the last packet arrived (a dump is complete after [`BLE_DUMP_QUIET_MS`] of quiet).
+    /// When the last packet arrived.
     last_update: Option<Instant>,
     /// The last ND value logged (it is not on the wire).
     nd_logged: Option<f64>,
+    /// A reconnect for a state dump in progress: the panel keeps the last values meanwhile.
+    refresh: Option<Refresh>,
+    /// The dump after the last link up, until it is complete.
+    dump: Option<DumpWatch>,
+    /// When the link last came up, and when the last reconnect-dump was asked for.
+    up_at: Option<Instant>,
+    last_request: Option<Instant>,
+    /// When the last write went out, and whether one went out since the last dump request.
+    last_write: Option<Instant>,
+    write_since_request: bool,
+    /// A SET is writing: no reconnect starts under it.
+    writing: bool,
+    /// Written values the camera has not reported since, per reported parameter.
+    pending: BTreeMap<Param, Pending>,
 }
 
 impl LinkState {
     fn grid(&self) -> Vec<f64> {
         ble_fnumber_grid(self.seen_stops)
+    }
+
+    /// Up, or reconnecting for a dump (the last values stay shown).
+    fn link_usable(&self) -> bool {
+        self.connected || self.refresh.is_some()
+    }
+
+    /// Ends the dump watch when the dump is complete (quiet after its packets) or never came, and
+    /// logs it: the reason, the packets, the parameters, how long.
+    fn settle_dump(&mut self, now: Instant, t: &BleTiming) {
+        let Some(d) = &self.dump else { return };
+        if d.packets > 0 {
+            let last = self.last_update.unwrap_or(d.since);
+            if now.saturating_duration_since(last) >= t.dump_quiet {
+                tracing::info!(
+                    reason = d.reason,
+                    packets = d.packets,
+                    params = d.params,
+                    ms = last.saturating_duration_since(d.since).as_millis() as u64,
+                    "camera state dump received"
+                );
+                self.dump = None;
+            }
+        } else if now.saturating_duration_since(d.since) >= t.dump_absent {
+            tracing::warn!(
+                reason = d.reason,
+                waited_ms = t.dump_absent.as_millis() as u64,
+                "the camera sent no state dump after the link came up"
+            );
+            self.dump = None;
+        }
+    }
+
+    /// A report of a written parameter: confirms the write, or tells that the camera did not
+    /// take it (the drift tracker then shows it as an outside change from the written value).
+    fn resolve_pending(&mut self, p: Param, got: &Value) {
+        let Some(w) = self.pending.remove(&p) else {
+            return;
+        };
+        let age_ms = w.at.elapsed().as_millis() as u64;
+        match &w.wrote {
+            None => {
+                tracing::info!(param = %p, camera = ?got, age_ms, "camera reports the result of the relay's Bluetooth write")
+            }
+            Some(v) if same_value(v, got) => {
+                tracing::info!(param = %p, value = ?got, age_ms, "Bluetooth write confirmed by the camera")
+            }
+            Some(v) if p == params::APERTURE_FSTOP => {
+                // The camera snaps an aperture to the lens's own step.
+                tracing::info!(param = %p, wrote = ?v, camera = ?got, age_ms, "camera put the aperture on the lens's own step")
+            }
+            Some(v) => tracing::warn!(
+                param = %p, wrote = ?v, camera = ?got, age_ms,
+                "the camera did not apply the relay's Bluetooth write"
+            ),
+        }
+    }
+}
+
+/// Whether the camera's report holds the written value: every written element equal (a fixed16
+/// within one 5.11 step; a Kelvin written alone compares only the Kelvin). Pure.
+fn same_value(wrote: &Value, got: &Value) -> bool {
+    match (wrote, got) {
+        (Value::Fixed16(a), Value::Fixed16(b)) => {
+            b.len() >= a.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() <= 1.0 / 2048.0)
+        }
+        (Value::I16(a), Value::I16(b)) => b.len() >= a.len() && b[..a.len()] == a[..],
+        (Value::I32(a), Value::I32(b)) => b.len() >= a.len() && b[..a.len()] == a[..],
+        (a, b) => a == b,
     }
 }
 
@@ -128,25 +277,49 @@ pub struct BleSink {
 }
 
 impl BleSink {
-    /// The link is up (the camera's model name from the Device Information Service when read).
+    /// The link is up, a new connection (the camera's model name from the Device Information
+    /// Service when read). The camera's state dump follows.
     pub fn connected(&self, camera: Option<String>) {
         let mut s = lock(&self.shared.state);
-        tracing::info!(camera = ?camera, "Bluetooth link to the camera up");
+        let now = Instant::now();
+        let (reason, reconnect_ms) = match s.refresh.take() {
+            Some(r) => (
+                r.reason,
+                Some(now.saturating_duration_since(r.since).as_millis() as u64),
+            ),
+            None => ("new link", None),
+        };
+        tracing::info!(camera = ?camera, reason, reconnect_ms, "Bluetooth link to the camera up");
         s.connected = true;
         s.camera = camera;
+        s.up_at = Some(now);
+        s.dump = Some(DumpWatch {
+            reason,
+            since: now,
+            packets: 0,
+            params: 0,
+        });
         drop(s);
         self.shared.changed.notify_all();
     }
 
-    /// The link dropped: nothing the camera reported before is current any more.
+    /// The link is LOST (not a planned reconnect): nothing the camera reported before is current
+    /// any more, and the written values it never reported are gone with it.
     pub fn disconnected(&self, why: &str) {
         let mut s = lock(&self.shared.state);
-        if s.connected {
-            tracing::warn!(why, "Bluetooth link to the camera down");
+        if s.link_usable() {
+            tracing::warn!(
+                why,
+                unconfirmed_writes = s.pending.len(),
+                "Bluetooth link to the camera down"
+            );
         }
         s.connected = false;
         s.status = None;
         s.model.clear();
+        s.refresh = None;
+        s.dump = None;
+        s.pending.clear();
         drop(s);
         self.shared.changed.notify_all();
     }
@@ -166,15 +339,23 @@ impl BleSink {
         s.status = Some(flags);
     }
 
-    /// One Incoming Camera Control notification: every command 0 packet in it updates the model.
+    /// One Incoming Camera Control notification: every command 0 packet in it updates the model
+    /// (a state dump, or a change another controller made, pushed by the camera).
     pub fn incoming(&self, bytes: &[u8]) {
         let mut s = lock(&self.shared.state);
         for item in decode_all(bytes) {
             match item {
                 Ok(cmd) => {
+                    let before = s.model.arrived(cmd.param);
                     let changed = s.model.apply(&cmd);
                     if changed {
                         tracing::debug!(param = %cmd.param, value = ?cmd.value, "camera reported");
+                    }
+                    if s.model.arrived(cmd.param) != before {
+                        if let Some(d) = s.dump.as_mut() {
+                            d.params += 1;
+                        }
+                        s.resolve_pending(cmd.param, &cmd.value);
                     }
                     if cmd.param == params::APERTURE_FSTOP {
                         if let Some(f) = s.model.fnumber() {
@@ -197,20 +378,13 @@ impl BleSink {
                 }
             }
         }
-        s.updates += 1;
+        if let Some(d) = s.dump.as_mut() {
+            d.packets += 1;
+        }
         s.last_update = Some(Instant::now());
         drop(s);
         self.shared.changed.notify_all();
     }
-}
-
-/// Asks the link for a state dump after a write: a link that is gone by then is "lost after the
-/// write" (the packets went out), never "nothing written".
-fn request_dump(link: &dyn BleLink) -> std::result::Result<(), BleLinkError> {
-    link.request_state().map_err(|e| match e {
-        BleLinkError::NotConnected => BleLinkError::LostAfterWrite,
-        e => e,
-    })
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -221,10 +395,10 @@ fn hex(bytes: &[u8]) -> String {
 pub struct BleSession {
     version: String,
     capture_fps: Option<i64>,
-    readback_wait: Duration,
+    timing: BleTiming,
     shared: Arc<Shared>,
     link: Mutex<Option<Arc<dyn BleLink>>>,
-    /// One write at a time: a second SET waits for the first one's read-back.
+    /// One write at a time.
     write_gate: Mutex<()>,
     in_flight: AtomicBool,
     /// Bumped at the start and the end of every write, so a read can tell a write ran meanwhile.
@@ -238,7 +412,7 @@ impl BleSession {
         BleSession {
             version: version.into(),
             capture_fps: None,
-            readback_wait: Duration::from_millis(BLE_READBACK_WAIT_MS),
+            timing: BleTiming::default(),
             shared: Arc::new(Shared {
                 state: Mutex::new(LinkState::default()),
                 changed: Condvar::new(),
@@ -257,9 +431,9 @@ impl BleSession {
         self
     }
 
-    /// Tests shorten the read-back wait.
-    pub fn with_readback_wait_ms(mut self, ms: u64) -> Self {
-        self.readback_wait = Duration::from_millis(ms);
+    /// Tests shorten the dump timing.
+    pub fn with_timing(mut self, timing: BleTiming) -> Self {
+        self.timing = timing;
         self
     }
 
@@ -282,7 +456,7 @@ impl BleSession {
     /// The camera's model while the link is up.
     pub fn detect(&self) -> Option<String> {
         let s = lock(&self.shared.state);
-        s.connected.then(|| {
+        s.link_usable().then(|| {
             s.camera
                 .clone()
                 .unwrap_or_else(|| "Blackmagic camera".into())
@@ -292,7 +466,7 @@ impl BleSession {
     fn state_of(&self, s: &LinkState) -> RelayState {
         let mut st = RelayState::offline(self.version.clone());
         st.capture_fps = self.capture_fps;
-        if !s.connected || s.model.is_empty() {
+        if !s.link_usable() || s.model.is_empty() {
             // The panel's "no link" text; BLE has no finer reason to give. A link whose camera has
             // not sent its initial payload yet has no values to show, so it is not online either.
             st.offline_reason = Some(OfflineReason::NoCameraLink);
@@ -320,8 +494,9 @@ impl BleSession {
         }
     }
 
-    /// The camera's state as it last reported it. Compared for outside changes unless a write of
-    /// this relay is in flight (shading#46). Never blocks on the radio.
+    /// The camera's state as it last reported it (or as the relay wrote it, unconfirmed).
+    /// Compared for outside changes unless a write of this relay is in flight (shading#46). Never
+    /// blocks on the radio.
     pub fn read_state(&self) -> RelayState {
         let gen = self.write_gen.load(Ordering::SeqCst);
         let mut state = {
@@ -349,14 +524,75 @@ impl BleSession {
         state
     }
 
-    /// Writes a SET over BLE and waits for the camera to confirm it — the entry point of
-    /// `PUT /api/params`. One write at a time (a concurrent SET waits its turn); the answer is the
-    /// state after the read-back, with `notApplied` + `notAppliedReason` filled like REST.
+    /// The session's clock work, called every ~250 ms (`main.rs`; tests call it directly): ends a
+    /// complete dump, gives up on a reconnect that does not come back, drops written values no
+    /// report confirmed, and asks for a reconnect-dump when one is due (after a write burst,
+    /// periodically, after a link up that brought no values). Never blocks on the radio.
+    pub fn maintain(&self) {
+        let t = self.timing;
+        let now = Instant::now();
+        let mut s = lock(&self.shared.state);
+        s.settle_dump(now, &t);
+        if let Some(r) = s.refresh {
+            if now.saturating_duration_since(r.since) >= t.refresh_stale {
+                tracing::warn!(
+                    reason = r.reason,
+                    waited_ms = t.refresh_stale.as_millis() as u64,
+                    "the Bluetooth reconnect for a state dump did not come back: camera offline"
+                );
+                s.refresh = None;
+                s.connected = false;
+                s.model.clear();
+                s.pending.clear();
+            }
+        }
+        let expired: Vec<Param> = s
+            .pending
+            .iter()
+            .filter(|(_, w)| now.saturating_duration_since(w.at) >= t.pending_max)
+            .map(|(p, _)| *p)
+            .collect();
+        for p in expired {
+            if let Some(w) = s.pending.remove(&p) {
+                tracing::warn!(param = %p, wrote = ?w.wrote, "the camera never reported the relay's Bluetooth write");
+            }
+        }
+        let Some(reason) = dump_due(&s, now, &t) else {
+            return;
+        };
+        let Some(link) = lock(&self.link).clone() else {
+            return;
+        };
+        s.refresh = Some(Refresh { reason, since: now });
+        s.last_request = Some(now);
+        s.write_since_request = false;
+        drop(s);
+        tracing::info!(
+            reason,
+            "asking the camera for its state: Bluetooth reconnect"
+        );
+        if let Err(e) = link.request_state() {
+            tracing::warn!(reason, error = %e, "could not start the Bluetooth reconnect");
+            lock(&self.shared.state).refresh = None;
+        }
+        self.shared.changed.notify_all();
+    }
+
+    /// Writes a SET over BLE — the entry point of `PUT /api/params`. One write at a time. The
+    /// camera does not echo a write, so the written values go into the model at once ("written,
+    /// unconfirmed") and the answer does not wait for the camera; the next reconnect-dump confirms
+    /// them, and a value the camera did not take then reads as an outside change from the written
+    /// value. A SET that arrives while a reconnect or its dump is in progress waits for it
+    /// (bounded), so a dump the camera generated before the write never reads as its result.
     pub fn submit(&self, req: &SetRequest) -> Result<ApplyOutcome> {
         let _gate = lock(&self.write_gate);
         self.in_flight.store(true, Ordering::SeqCst);
         self.write_gen.fetch_add(1, Ordering::SeqCst);
-        let out = self.write_and_confirm(req);
+        let out = self.write(req);
+        {
+            let mut s = lock(&self.shared.state);
+            s.writing = false;
+        }
         self.write_gen.fetch_add(1, Ordering::SeqCst);
         self.in_flight.store(false, Ordering::SeqCst);
         if out.is_err() {
@@ -366,171 +602,152 @@ impl BleSession {
         out
     }
 
-    fn write_and_confirm(&self, req: &SetRequest) -> Result<ApplyOutcome> {
-        let (basis, grid, before_f) = {
-            let s = lock(&self.shared.state);
-            if !s.connected {
-                return Err(BleLinkError::NotConnected.into());
+    /// Waits until the link is up with no reconnect or dump in progress (bounded by
+    /// [`BleTiming::write_wait`]), then marks the session writing.
+    fn wait_for_link(
+        &self,
+    ) -> std::result::Result<std::sync::MutexGuard<'_, LinkState>, BleLinkError> {
+        let t = self.timing;
+        let deadline = Instant::now() + t.write_wait;
+        let t0 = Instant::now();
+        let mut s = lock(&self.shared.state);
+        loop {
+            let now = Instant::now();
+            s.settle_dump(now, &t);
+            if s.connected && s.refresh.is_none() && s.dump.is_none() {
+                break;
             }
+            if !s.link_usable() {
+                return Err(BleLinkError::NotConnected);
+            }
+            if now >= deadline {
+                if s.connected && s.refresh.is_none() {
+                    // A dump still trickling in: write anyway, the wait is bounded.
+                    break;
+                }
+                return Err(BleLinkError::NotConnected);
+            }
+            s = self
+                .shared
+                .changed
+                .wait_timeout(s, (deadline - now).min(Duration::from_millis(50)))
+                .unwrap_or_else(|p| p.into_inner())
+                .0;
+        }
+        let waited = t0.elapsed();
+        if waited >= Duration::from_millis(50) {
+            tracing::info!(
+                waited_ms = waited.as_millis() as u64,
+                "a SET waited for the Bluetooth reconnect and its state dump"
+            );
+        }
+        s.writing = true;
+        Ok(s)
+    }
+
+    fn write(&self, req: &SetRequest) -> Result<ApplyOutcome> {
+        let link = lock(&self.link).clone().ok_or(BleLinkError::NotConnected)?;
+        let (basis, grid) = {
+            let s = self.wait_for_link()?;
             let grid = s.grid();
-            (
-                BleWriteBasis::from_model(&s.model, &grid),
-                grid,
-                s.model.fnumber(),
-            )
+            (BleWriteBasis::from_model(&s.model, &grid), grid)
         };
         let plan = plan_ble_writes(req, &basis)?;
-        let link = lock(&self.link).clone().ok_or(BleLinkError::NotConnected)?;
-        for w in &plan {
+        let t_all = Instant::now();
+        for (i, w) in plan.iter().enumerate() {
             let packet = w.command().encode()?;
             let t0 = Instant::now();
-            link.write_control(&packet).inspect_err(|e| {
+            if let Err(e) = link.write_control(&packet) {
                 tracing::warn!(write = ?w, packet = %hex(&packet), error = %e, "Bluetooth write failed");
-            })?;
+                return Err(match e {
+                    // Part of the SET went out: never "nothing written".
+                    BleLinkError::NotConnected if i > 0 => BleLinkError::LostAfterWrite,
+                    e => e,
+                }
+                .into());
+            }
             tracing::info!(
                 write = ?w, packet = %hex(&packet), ms = t0.elapsed().as_millis() as u64,
                 "Bluetooth write"
             );
-        }
-        let stepped = req.aperture_step.is_some_and(|s| s != 0);
-        let deadline = Instant::now() + self.readback_wait;
-        let quiet = Duration::from_millis(BLE_DUMP_QUIET_MS);
-        let gap = Duration::from_millis(BLE_REDUMP_GAP_MS);
-        // The parameters the camera reports this write's effect under. Only a report of one of
-        // them AFTER the dump request counts: the tail of an earlier dump, or a value the model
-        // already held, never confirms a write.
-        let mut watched: Vec<Param> = plan.iter().map(BleWrite::reported_as).collect();
-        watched.sort();
-        watched.dedup();
-        let fresh =
-            |s: &LinkState, since: u64, p: &Param| s.model.arrived(*p).is_some_and(|a| a > since);
-        let all_fresh = |s: &LinkState, since: u64| watched.iter().all(|p| fresh(s, since, p));
-        let any_fresh = |s: &LinkState, since: u64| watched.iter().any(|p| fresh(s, since, p));
-        let confirmed = |s: &LinkState, since: u64| -> bool {
-            if !all_fresh(s, since) {
-                return false;
-            }
-            let (p, _) = ble_params_and_caps(&s.model, &grid);
-            let values = not_applied_keys(req, &p, &grid).is_empty();
-            let step = !stepped || iris_moved(before_f, s.model.fnumber()) == Some(true);
-            values && step
-        };
-        // The camera does not echo a write: judge it from a fresh state dump, asked again while
-        // the dump does not show the written values yet (a travelling iris) and time is left.
-        let mut since = lock(&self.shared.state).model.seq();
-        let mut dumps = 0u32;
-        let mut any_state = plan.is_empty();
-        if !plan.is_empty() {
-            request_dump(&*link)?;
-            dumps += 1;
-        }
-        let mut s = lock(&self.shared.state);
-        while s.connected && !plan.is_empty() {
-            any_state |= any_fresh(&s, since);
-            if confirmed(&s, since) {
-                break;
+            let mut s = lock(&self.shared.state);
+            let assumed = w.assumed();
+            if let Some(cmd) = &assumed {
+                s.model.apply(cmd);
             }
             let now = Instant::now();
-            if now >= deadline {
-                break;
-            }
-            // The dump answered: every watched parameter reported again, or (a camera whose dump
-            // leaves one out) at least one and then quiet.
-            let dump_done = all_fresh(&s, since)
-                || (any_fresh(&s, since) && s.last_update.is_some_and(|t| now - t >= quiet));
-            if dump_done {
-                if now + gap >= deadline {
-                    break;
-                }
-                drop(s);
-                std::thread::sleep(gap);
-                s = lock(&self.shared.state);
-                if !s.connected || confirmed(&s, since) {
-                    // A report that came during the pause already shows the write.
-                    continue;
-                }
-                since = s.model.seq();
-                drop(s);
-                request_dump(&*link)?;
-                dumps += 1;
-                s = lock(&self.shared.state);
-                continue;
-            }
-            let wake = match s.last_update {
-                Some(t) if any_fresh(&s, since) => (t + quiet).min(deadline),
-                _ => deadline,
-            };
-            s = self
-                .shared
-                .changed
-                .wait_timeout(s, wake.saturating_duration_since(now))
-                .unwrap_or_else(|p| p.into_inner())
-                .0;
-        }
-        if !s.connected {
-            // The link dropped while the camera confirmed: offline, like REST, never "kept value".
-            tracing::warn!(set = %summarize_set_request(req), "Bluetooth link dropped during a write");
-            return Err(BleLinkError::LostAfterWrite.into());
-        }
-        if !any_state {
-            tracing::warn!(
-                set = %summarize_set_request(req), dumps,
-                "Bluetooth write sent, but the camera sent no state to confirm it"
+            s.pending.insert(
+                w.reported_as(),
+                Pending {
+                    wrote: assumed.map(|c| c.value),
+                    at: now,
+                },
             );
-            return Err(BleLinkError::NoState.into());
+            s.last_write = Some(now);
+            s.write_since_request = true;
         }
-        let all_seen = plan.is_empty() || confirmed(&s, since);
-        let after_f = s.model.fnumber();
-        let mut state = self.state_of(&s);
-        drop(s);
+        let mut state = {
+            let s = lock(&self.shared.state);
+            self.state_of(&s)
+        };
         self.note_online_transition(&state);
-
-        let mut not_applied = not_applied_keys(req, &state.params, &grid);
-        let moved = iris_moved(before_f, after_f) == Some(true);
-        if req.aperture_norm.is_some() && moved {
-            // The iris landed on the lens's own step: the camera applied it.
-            not_applied.retain(|k| k != "apertureNorm");
-        }
+        // A key the plan could not write (a tint with no known Kelvin) shows as not applied.
+        let not_applied = not_applied_keys(req, &state.params, &grid);
         for k in &not_applied {
             state
                 .not_applied_reason
                 .insert(k.clone(), NotAppliedReason::CameraKeptValue);
         }
-        if stepped && !moved {
-            // The camera clamps the ordinal at the lens's end; BLE cannot tell the end from an
-            // iris the camera does not drive, and the end is the common case.
-            not_applied.push("apertureStep".into());
-            state
-                .not_applied_reason
-                .insert("apertureStep".into(), NotAppliedReason::LensEnd);
-        }
         state.not_applied = not_applied;
-
+        let stepped = req.aperture_step.is_some_and(|s| s != 0);
         let mut drift = lock(&self.drift);
-        if all_seen {
-            drift.rebase(
-                &state.params,
-                Unsettled {
-                    // A travelling iris can be confirmed on a value it passes on the way (REST
-                    // marks every step and every unwaited iris write the same way).
-                    aperture: stepped || req.aperture_norm.is_some(),
-                    white_balance: req.auto_wb == Some(true),
-                    shutter: false,
-                },
-            );
-        } else {
-            // A late notification of this write must not read as an outside change.
-            drift.forget();
-        }
+        drift.rebase(
+            &state.params,
+            Unsettled {
+                // The camera snaps an aperture to the lens's step, and a step's result is not
+                // known before the dump: never an outside change.
+                aperture: stepped || req.aperture_norm.is_some(),
+                // Auto WB settles on a value only the dump shows.
+                white_balance: req.auto_wb == Some(true),
+                shutter: false,
+            },
+        );
         state.outside_changes = drift.changes(Instant::now());
         drop(drift);
         tracing::info!(
-            set = %summarize_set_request(req), writes = plan.len(), confirmed = all_seen,
-            dumps, not_applied = ?state.not_applied, "Bluetooth SET applied"
+            set = %summarize_set_request(req), writes = plan.len(),
+            ms = t_all.elapsed().as_millis() as u64, not_applied = ?state.not_applied,
+            "Bluetooth SET written, unconfirmed until the camera's next state dump"
         );
         Ok(ApplyOutcome::Applied {
             count: plan.len(),
             state: Box::new(state),
         })
     }
+}
+
+/// Which reconnect-dump is due, if any (pure over the state): none while a reconnect, a dump or a
+/// write is in progress or the link is down; else after a write burst settled, after a link up
+/// that brought no values, or periodically.
+fn dump_due(s: &LinkState, now: Instant, t: &BleTiming) -> Option<&'static str> {
+    if !s.connected || s.refresh.is_some() || s.dump.is_some() || s.writing {
+        return None;
+    }
+    let since = |at: Option<Instant>| at.map(|a| now.saturating_duration_since(a));
+    if s.write_since_request && since(s.last_write).is_some_and(|d| d >= t.after_write) {
+        return Some("confirm the relay's writes");
+    }
+    // The last reconnect asked for, or the link up when none was (a link up brings a dump).
+    let last = match (s.last_request, s.up_at) {
+        (Some(r), Some(u)) => Some(r.max(u)),
+        (r, u) => r.or(u),
+    };
+    let quiet = since(last).unwrap_or(Duration::MAX);
+    if s.model.is_empty() && quiet >= t.no_state_retry {
+        return Some("the link came up with no state");
+    }
+    if quiet >= t.periodic {
+        return Some("periodic");
+    }
+    None
 }

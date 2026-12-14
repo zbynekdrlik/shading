@@ -68,8 +68,12 @@ floor camera-box's own CI builds had. A box with an older glibc cannot run them.
     are unchanged (no new field). Over BLE: `offlineReason` is `no-camera-link` while the link is
     down; a failed GATT write answers 502 `x-bkshading-reason: camera-not-answering`; `fps` is
     read-only (`caps.fpsChoices` is `[]`, an `fps` SET answers 422); `irisRangePos` is `null`;
-    the camera does not echo a write, so the relay confirms it from a fresh state dump, and a SET
-    the camera sent no state for answers 502 `camera-not-answering`;
+    the camera does not echo a write, so since v0.2.21 a SET answers 200 at once with the written
+    values (unconfirmed); the camera's next state dump (a Bluetooth reconnect, ~2 s after the
+    writes) confirms them, and a value it did not take shows as an `outsideChanges` entry from the
+    written value (the existing meaning: a read differs from the relay's last write). A SET waits
+    (at most 8 s) while such a reconnect is in progress. v0.2.20 answered 502
+    `camera-not-answering` when no dump came (on the real camera: always);
     `apertureStep` is one step of the lens's own aperture ordinal.
   - `--version` and every other flag are unchanged; the subcommands are new.
 - **Camera transport (since v0.2.0, shading#6 — breaking).** The relay no longer uses `gphoto2`

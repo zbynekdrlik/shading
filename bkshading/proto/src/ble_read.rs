@@ -252,6 +252,19 @@ impl BleWrite {
         }
     }
 
+    /// The value the model takes for this write once it went out (shading#45): the camera does
+    /// NOT echo the relay's own writes (live, comment 7701821769), so the written value stands as
+    /// "written, unconfirmed" until the camera's next state dump. `None` where the result is not
+    /// known before the camera says it: an aperture step (one step of the lens's own ladder) and
+    /// auto white balance. An absolute aperture is taken as written; the camera snaps it to the
+    /// lens's step and the dump shows where it landed.
+    pub fn assumed(&self) -> Option<Command> {
+        match self {
+            BleWrite::ApertureStep(_) | BleWrite::AutoWhiteBalance => None,
+            _ => Some(self.command()),
+        }
+    }
+
     pub fn command(&self) -> Command {
         match *self {
             BleWrite::Aperture(f) => {

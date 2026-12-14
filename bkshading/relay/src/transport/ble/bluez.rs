@@ -33,15 +33,11 @@ const RECONNECT_DELAY_MAX: Duration = Duration::from_secs(30);
 /// A link counts as "came up" (the backoff starts over) only after it stayed up this long; a link
 /// that flaps at the edge of range keeps backing off.
 const STABLE_LINK: Duration = Duration::from_secs(30);
-/// One re-subscribe's bound (BlueZ's own D-Bus wait is minutes); past it the link is redone.
-const RESUBSCRIBE_TIMEOUT: Duration = Duration::from_secs(5);
+/// One disconnect's bound (a planned reconnect, or a link BlueZ kept up from before).
+const DISCONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// The short scan after a failed attempt that measures the camera's signal for the log (BlueZ
 /// knows a device's RSSI only from a scan).
 const RSSI_SCAN: Duration = Duration::from_secs(2);
-/// How often the relay asks the camera for a fresh state dump when nothing else did, so a value
-/// changed on the camera body shows (whether the camera pushes such a change on its own is not
-/// verified; the dump on subscribe is, comment 7700327131). The REST relay's read floor is 10 s.
-const STATE_REFRESH: Duration = Duration::from_secs(10);
 
 fn uuid(s: &str) -> Uuid {
     Uuid::from_str(s).expect("a constant UUID")
@@ -70,7 +66,8 @@ pub fn parse_passkey(raw: &str) -> Result<u32> {
 pub struct BluezLink {
     handle: tokio::runtime::Handle,
     outgoing: Arc<Mutex<Option<Characteristic>>>,
-    /// Wakes the connection loop to re-subscribe Incoming Camera Control (= a state dump).
+    /// Wakes the connection loop to RECONNECT: the camera sends its whole state only on a new
+    /// connection (live, shading#45 comment 7701821769; a re-subscribe sends nothing).
     refresh: Arc<tokio::sync::Notify>,
 }
 
@@ -142,6 +139,14 @@ pub fn next_reconnect_delay(current: Duration) -> Duration {
     (current * 2).min(RECONNECT_DELAY_MAX)
 }
 
+/// How one connection ended.
+enum LinkEnd {
+    /// The session asked for a state dump: the link was dropped on purpose to reconnect at once.
+    Reconnect,
+    /// The link was lost (or never came up), with the reason.
+    Lost(String),
+}
+
 async fn run(
     address: Address,
     device_name: String,
@@ -152,23 +157,32 @@ async fn run(
     let mut last_error: Option<String> = None;
     let mut delay = RECONNECT_DELAY;
     let mut attempts: u64 = 0;
+    // When the planned reconnect in progress started (for the log line at link up).
+    let mut reconnect_from: Option<std::time::Instant> = None;
     loop {
         attempts += 1;
         let mut up_at: Option<std::time::Instant> = None;
-        let why = match connect_once(
+        let end = connect_once(
             address,
             &device_name,
             &sink,
             &outgoing,
             &refresh,
             &mut up_at,
+            reconnect_from.take(),
         )
-        .await
-        {
-            Ok(why) => why,
+        .await;
+        *outgoing.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        let why = match end {
+            Ok(LinkEnd::Reconnect) => {
+                // No backoff, no RSSI scan, and no "link down" to the session: it keeps the last
+                // values while the new connection brings the dump.
+                reconnect_from = Some(std::time::Instant::now());
+                continue;
+            }
+            Ok(LinkEnd::Lost(why)) => why,
             Err(e) => format!("{e:#}"),
         };
-        *outgoing.lock().unwrap_or_else(|p| p.into_inner()) = None;
         sink.disconnected(&why);
         let up_for = up_at.map(|t| t.elapsed());
         let stable = up_for.is_some_and(|d| d >= STABLE_LINK);
@@ -305,7 +319,26 @@ async fn wait_services(device: &bluer::Device) -> Result<()> {
     Ok(())
 }
 
-/// One connection: until the link drops. `Ok(reason)` = it was up and ended.
+/// Disconnects, bounded; a failure is logged (the next connect attempt tells the rest).
+async fn disconnect(device: &bluer::Device, why: &str) {
+    let t0 = std::time::Instant::now();
+    match tokio::time::timeout(DISCONNECT_TIMEOUT, device.disconnect()).await {
+        Ok(Ok(())) => tracing::info!(
+            why,
+            ms = t0.elapsed().as_millis() as u64,
+            "Bluetooth link to the camera disconnected"
+        ),
+        Ok(Err(e)) => tracing::warn!(why, error = %e, "Bluetooth disconnect failed"),
+        Err(_) => tracing::warn!(
+            why,
+            timeout_s = DISCONNECT_TIMEOUT.as_secs(),
+            "Bluetooth disconnect timed out"
+        ),
+    }
+}
+
+/// One connection: until the link drops or a reconnect is asked for. `reconnect_from` = when the
+/// planned reconnect that leads here started.
 async fn connect_once(
     address: Address,
     device_name: &str,
@@ -313,7 +346,8 @@ async fn connect_once(
     outgoing: &Arc<Mutex<Option<Characteristic>>>,
     refresh: &tokio::sync::Notify,
     up_at: &mut Option<std::time::Instant>,
-) -> Result<String> {
+    reconnect_from: Option<std::time::Instant>,
+) -> Result<LinkEnd> {
     let (_session, adapter) = adapter().await?;
     let device = adapter
         .device(address)
@@ -324,12 +358,19 @@ async fn connect_once(
              --ble-address {address}` once (PIN from the camera's screen)"
         );
     }
-    if !device.is_connected().await? {
-        tokio::time::timeout(CONNECT_TIMEOUT, device.connect())
-            .await
-            .map_err(|_| anyhow!("connect timed out after {} s", CONNECT_TIMEOUT.as_secs()))?
-            .context("connect failed (camera off, out of range or Bluetooth off on the camera)")?;
+    if device.is_connected().await? {
+        // BlueZ keeps a link up after the relay exits (a restart, a crash): on that old link the
+        // camera never sends its state again, so start a new connection (comment 7701821769).
+        disconnect(
+            &device,
+            "BlueZ still held the link: reconnect for the camera's state",
+        )
+        .await;
     }
+    tokio::time::timeout(CONNECT_TIMEOUT, device.connect())
+        .await
+        .map_err(|_| anyhow!("connect timed out after {} s", CONNECT_TIMEOUT.as_secs()))?
+        .context("connect failed (camera off, out of range or Bluetooth off on the camera)")?;
     wait_services(&device).await?;
     let chars = camera_chars(&device).await?;
     let model = match &chars.model {
@@ -348,14 +389,14 @@ async fn connect_once(
         }
     }
     let events = device.events().await?;
-    // Subscribing makes the camera send its whole state (op 2, comment 7700327131).
-    let mut incoming: std::pin::Pin<Box<dyn futures::Stream<Item = Vec<u8>> + Send>> = Box::pin(
-        chars
-            .incoming
-            .notify()
-            .await
-            .context("cannot subscribe to Incoming Camera Control")?,
-    );
+    // On a new connection, subscribing makes the camera send its whole state (op 2, comments
+    // 7700327131, 7701821769).
+    let incoming = chars
+        .incoming
+        .notify()
+        .await
+        .context("cannot subscribe to Incoming Camera Control")?;
+    pin_mut!(incoming);
     let status: Option<_> = match &chars.status {
         Some(ch) => Some(
             ch.notify()
@@ -368,51 +409,34 @@ async fn connect_once(
     let rssi = device.rssi().await.ok().flatten();
     tracing::info!(
         %address, rssi = %rssi.map_or_else(|| "unknown (no scan)".into(), |r| format!("{r} dBm")),
-        "Bluetooth link to the camera up"
+        reconnect_ms = reconnect_from.map(|t| t.elapsed().as_millis() as u64),
+        "Bluetooth link to the camera up, subscribed"
     );
     *up_at = Some(std::time::Instant::now());
     // A dump request left over from the last link would cut off this link's first dump.
     while refresh.notified().now_or_never().is_some() {}
     sink.connected(model);
     pin_mut!(events);
-    let mut tick = tokio::time::interval(STATE_REFRESH);
-    tick.tick().await; // the first tick is immediate; the subscribe just sent a dump
-    let mut refreshes: u64 = 0;
     let status = futures::stream::iter(status).flatten();
     pin_mut!(status);
     loop {
         tokio::select! {
             ev = events.next() => match ev {
                 Some(DeviceEvent::PropertyChanged(DeviceProperty::Connected(false))) | None => {
-                    return Ok("the camera disconnected".into());
+                    return Ok(LinkEnd::Lost("the camera disconnected".into()));
                 }
                 Some(_) => {}
             },
             v = incoming.next() => match v {
                 Some(bytes) => sink.incoming(&bytes),
-                None => return Ok("the camera's notifications ended".into()),
+                None => return Ok(LinkEnd::Lost("the camera's notifications ended".into())),
             },
-            why = async {
-                tokio::select! {
-                    _ = refresh.notified() => "write read-back",
-                    _ = tick.tick() => "periodic",
-                }
-            } => {
-                // A state dump = re-subscribe: drop the stream (BlueZ StopNotify), subscribe again.
-                drop(std::mem::replace(&mut incoming, Box::pin(futures::stream::empty())));
-                let t0 = std::time::Instant::now();
-                incoming = Box::pin(
-                    tokio::time::timeout(RESUBSCRIBE_TIMEOUT, chars.incoming.notify())
-                        .await
-                        .map_err(|_| anyhow!(
-                            "re-subscribe ({why}) to Incoming Camera Control timed out after {} s",
-                            RESUBSCRIBE_TIMEOUT.as_secs()
-                        ))?
-                        .with_context(|| format!("cannot re-subscribe ({why}) to Incoming Camera Control"))?,
-                );
-                tick.reset();
-                refreshes += 1;
-                tracing::debug!(why, refreshes, ms = t0.elapsed().as_millis() as u64, "asked the camera for a state dump");
+            _ = refresh.notified() => {
+                // A state dump = a new connection (a re-subscribe gets nothing, comment
+                // 7701821769): stop writes, disconnect, and the loop connects again at once.
+                *outgoing.lock().unwrap_or_else(|p| p.into_inner()) = None;
+                disconnect(&device, "reconnect for a state dump").await;
+                return Ok(LinkEnd::Reconnect);
             }
             Some(v) = status.next() => {
                 if let Some(&flags) = v.first() {
