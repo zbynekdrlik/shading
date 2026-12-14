@@ -137,6 +137,7 @@ fn relay_state_capture_fps_is_camel_case_and_defaults_none() {
         not_applied: Vec::new(),
         offline_reason: None,
         not_applied_reason: Default::default(),
+        outside_changes: Vec::new(),
     };
     let json = serde_json::to_string(&st).unwrap();
     assert!(
@@ -168,6 +169,8 @@ fn camera_view_carries_grab_fps_desync_camel_case() {
         address: None,
         tally: None,
         control: Default::default(),
+        expected_shutter: None,
+        shutter_mismatch: false,
     };
     let json = serde_json::to_string(&view).unwrap();
     assert!(

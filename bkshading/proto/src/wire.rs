@@ -159,6 +159,32 @@ pub struct RelayState {
     /// carries the enum, as shading#14). `#[serde(default)]`: an older relay reads as empty.
     #[serde(default)]
     pub not_applied_reason: BTreeMap<String, NotAppliedReason>,
+    /// The last values the camera changed with NO write of this relay in between (shading#46,
+    /// 0.2.19, additive), oldest first, at most [`OUTSIDE_CHANGES_MAX`]: something outside shading
+    /// (the camera body, a Bluetooth app, ATEM camera control) moved them. Kept for the relay's
+    /// lifetime. Empty from a relay older than 0.2.19. `#[serde(default)]`: an older relay reads
+    /// as empty.
+    #[serde(default)]
+    pub outside_changes: Vec<OutsideChange>,
+}
+
+/// The most [`RelayState::outside_changes`] a relay keeps (shading#46); older ones drop first.
+pub const OUTSIDE_CHANGES_MAX: usize = 10;
+
+/// One camera value that changed outside shading (shading#46): a read differs from the relay's
+/// last write or read with no relay write in between.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutsideChange {
+    /// Which value: `aperture` (f-number), `iso`, `shutter` (denominator, 100 = 1/100 s),
+    /// `kelvin` or `tint`.
+    pub key: String,
+    /// The value before (the relay's last write or read of it).
+    pub from: f64,
+    /// The value the camera reported instead.
+    pub to: f64,
+    /// When the relay read it: Unix milliseconds, the relay box's wall clock.
+    pub at_ms: u64,
 }
 
 /// Why a write was not applied (shading#17). Wire: kebab-case. In a state's
@@ -278,6 +304,7 @@ impl RelayState {
             not_applied: Vec::new(),
             offline_reason: None,
             not_applied_reason: BTreeMap::new(),
+            outside_changes: Vec::new(),
         }
     }
 }
@@ -429,6 +456,22 @@ pub struct CameraView {
     /// reads as `Ok` (no badge).
     #[serde(default)]
     pub control: ControlStatus,
+    /// The shutter (denominator) the service config expects for this camera (shading#47,
+    /// additive): the camera's `expected_shutter`, else the venue-wide one; `None` without either.
+    /// `#[serde(default)]`: an older service's view reads as `None`.
+    #[serde(default)]
+    pub expected_shutter: Option<i64>,
+    /// The camera's read shutter differs from [`CameraView::expected_shutter`] (shading#47,
+    /// additive; [`shutter_mismatch`]): the panel shows a red alert. False when either is unknown.
+    /// `#[serde(default)]`: an older service's view reads as `false`.
+    #[serde(default)]
+    pub shutter_mismatch: bool,
+}
+
+/// Whether a camera's read shutter differs from the expected one (shading#47). Only when BOTH are
+/// known: no expectation, or a camera that does not report its shutter (offline), is no mismatch.
+pub fn shutter_mismatch(expected: Option<i64>, read: Option<i64>) -> bool {
+    matches!((expected, read), (Some(e), Some(r)) if e != r)
 }
 
 /// A camera's tally (shading#25). Wire: `"pgm"` / `"pvw"`.
@@ -724,6 +767,12 @@ impl SetQueue {
     pub fn abort(&mut self) -> Vec<SetRequest> {
         self.in_flight = false;
         self.pending.drain(..).collect()
+    }
+
+    /// Whether a write is in flight (the gate is shut): its camera values are moving because of
+    /// this relay, so a read now must not be taken for an outside change (shading#46).
+    pub fn in_flight(&self) -> bool {
+        self.in_flight
     }
 
     /// Total number of SETs queued over this queue's lifetime (for diagnostics).

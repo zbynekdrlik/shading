@@ -130,3 +130,29 @@ fn the_not_applied_reason_field_is_additive_17() {
     .unwrap();
     assert!(older.not_applied_reason.is_empty());
 }
+
+#[test]
+fn the_outside_changes_field_is_additive_46() {
+    // shading#46 (v0.2.19): `GET /api/state` carries `outsideChanges` ([] when the camera changed
+    // nothing on its own), each `{key, from, to, atMs}`; a reader older than it ignores the key.
+    let mut st = bkshading_proto::wire::RelayState::offline("0.2.19");
+    let json = serde_json::to_value(&st).unwrap();
+    assert_eq!(json["outsideChanges"], serde_json::json!([]));
+    st.outside_changes
+        .push(bkshading_proto::wire::OutsideChange {
+            key: "iso".into(),
+            from: 1250.0,
+            to: 1000.0,
+            at_ms: 1_765_561_000_000,
+        });
+    let json = serde_json::to_value(&st).unwrap();
+    assert_eq!(
+        json["outsideChanges"],
+        serde_json::json!([{"key": "iso", "from": 1250.0, "to": 1000.0, "atMs": 1_765_561_000_000u64}])
+    );
+    let older: bkshading_proto::wire::RelayState = serde_json::from_str(
+        r#"{"online":true,"camera":"x","params":{},"caps":null,"fpsSupported":false,"version":"0.2.18"}"#,
+    )
+    .unwrap();
+    assert!(older.outside_changes.is_empty());
+}

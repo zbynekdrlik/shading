@@ -8,7 +8,9 @@
 //!   service's 2 s poll never becomes a steady stream of requests on the shared USB bus;
 //! - the single-flight FIFO write gate (issue 1309/1337): concurrent SETs never write at once, and
 //!   20 rapid clicks are 20 in-order camera writes;
-//! - the `notApplied` report (issue 1343), now from the read-back after each write.
+//! - the `notApplied` report (issue 1343), now from the read-back after each write;
+//! - the outside-change report (shading#46, [`drift`]): a plain read that differs from the relay's
+//!   last write or read, with no write in between, is logged at WARN and kept in the state.
 //!
 //! What REST made obsolete is gone: the persistent `gphoto2 --shell`, the paced key reads, and the
 //! 0x5007 aperture converge/settle (issue 1452). `GET lens/iris` returns the f-stop the lens
@@ -30,6 +32,7 @@ use bkshading_proto::wire::{
 };
 
 pub mod discover;
+pub mod drift;
 mod lens_memory;
 pub mod offline;
 mod reads;
@@ -39,10 +42,11 @@ pub use discover::{
     camera_links, parse_inet, parse_lease, peer_of, CameraLink, DiscoverPaths,
     BLACKMAGIC_USB_VENDOR, CAMERA_LINK_DRIVER,
 };
+pub use drift::{DriftTracker, DRIFT_KEYS};
 pub use lens_memory::{FocalKey, LensMemory};
 pub use reads::{
-    parse_capture_fps_env, parse_min_read_interval_env, read_is_fresh, InstantClock, MonoClock,
-    DEFAULT_MIN_READ_INTERVAL_MS, MAX_MIN_READ_INTERVAL_MS,
+    parse_capture_fps_env, parse_min_read_interval_env, read_is_fresh, wall_clock_ms, InstantClock,
+    MonoClock, DEFAULT_MIN_READ_INTERVAL_MS, MAX_MIN_READ_INTERVAL_MS,
 };
 pub use rest::{
     parse_camera_addr, CameraAddr, RestClient, RestError, CAMERA_HTTP_PORT, REST_TIMEOUT,
@@ -266,6 +270,9 @@ pub struct CameraSession {
     lens: Mutex<LensMemory>,
     /// Single-flight FIFO gate for writes (issue 1309/1337).
     set_queue: Mutex<SetQueue>,
+    /// The baseline of the watched values and the outside changes seen (shading#46). A leaf lock:
+    /// never held across camera IO.
+    drift: Mutex<DriftTracker>,
 }
 
 impl CameraSession {
@@ -289,6 +296,7 @@ impl CameraSession {
             seen_stops: Mutex::new(None),
             lens: Mutex::new(LensMemory::default()),
             set_queue: Mutex::new(SetQueue::default()),
+            drift: Mutex::new(DriftTracker::default()),
         }
     }
 
@@ -541,6 +549,7 @@ impl CameraSession {
                         not_applied: Vec::new(),
                         offline_reason: None,
                         not_applied_reason: BTreeMap::new(),
+                        outside_changes: Vec::new(),
                     },
                     basis: Some(basis),
                 }
@@ -665,14 +674,36 @@ impl CameraSession {
                 return c.state.clone();
             }
         }
-        let reading = self.read_now();
+        let mut reading = self.read_now();
         self.note_online_transition(&reading.state);
+        // shading#46: a read while a write is in flight sees the relay's own half-done write.
+        let in_flight = lock(&self.set_queue).in_flight();
+        self.note_drift(&mut reading.state, !in_flight);
         *cache = Some(CachedRead {
             state: reading.state.clone(),
             basis: reading.basis,
             read_at_ms: now_ms,
         });
         reading.state
+    }
+
+    /// shading#46: compares a plain read with the baseline (`compare`) or only keeps it, and puts
+    /// the outside changes seen so far into `state`. Each new change is one WARN line.
+    fn note_drift(&self, state: &mut RelayState, compare: bool) {
+        let mut drift = lock(&self.drift);
+        if compare {
+            for c in drift.observe(&state.params, wall_clock_ms()) {
+                let from = drift::drift_value_text(&c.key, c.from);
+                let to = drift::drift_value_text(&c.key, c.to);
+                tracing::warn!(
+                    camera = ?state.camera, key = %c.key, from = %from, to = %to,
+                    "camera value changed outside shading key={} from={from} to={to}", c.key
+                );
+            }
+        } else {
+            tracing::debug!("read during an in-flight write: not compared for outside changes");
+        }
+        state.outside_changes = drift.changes();
     }
 
     /// What a write plans on, and the camera it goes to: the cached read's basis while it is inside
@@ -697,8 +728,10 @@ impl CameraSession {
                 b
             }
             None => {
-                let reading = self.read_now();
+                let mut reading = self.read_now();
                 self.note_online_transition(&reading.state);
+                // shading#46: this read comes before the drain's first write, so it is compared.
+                self.note_drift(&mut reading.state, true);
                 *cache = Some(CachedRead {
                     state: reading.state,
                     basis: reading.basis.clone(),
@@ -772,6 +805,8 @@ impl CameraSession {
                     Err(e) => {
                         guard.disarm_and_abort("a camera write failed");
                         *lock(&self.read_cache) = None;
+                        // shading#46: the camera may hold part of the write; no baseline.
+                        lock(&self.drift).forget();
                         return Err(e);
                     }
                 }
@@ -1295,6 +1330,13 @@ impl CameraSession {
             }
             state.not_applied = not_applied;
             state.not_applied_reason = reasons;
+        }
+        // shading#46: the relay moved these values; the read-back is the new baseline. Without the
+        // iris wait the iris may still travel, so its landing is not taken for an outside change.
+        {
+            let mut drift = lock(&self.drift);
+            drift.rebase(&state.params, !log.aperture_written || settle);
+            state.outside_changes = drift.changes();
         }
         *cache = Some(CachedRead {
             state: state.clone(),
