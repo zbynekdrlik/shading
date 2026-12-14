@@ -1,0 +1,17 @@
+# bkshading service config for the shading#45 E2E (the Orange's Bluetooth switch and the web
+# pairing). Its OWN stub relay (:8778, started with --bluetooth), so the pairing state it keeps
+# never leaks into another spec. cam3 is an Orange (sbc-relay: it offers the controls); cam2 is a
+# cambox on the same stub (it must not).
+bind = "127.0.0.1:8779"
+
+[[camera]]
+id = "cam2"
+label = "Cam 2"
+transport = "cambox-relay"
+address = "127.0.0.1:8778"
+
+[[camera]]
+id = "cam3"
+label = "Cam 3"
+transport = "sbc-relay"
+address = "127.0.0.1:8778"

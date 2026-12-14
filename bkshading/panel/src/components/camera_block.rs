@@ -18,6 +18,7 @@ use crate::behave::block::{
     fps_sync, has_tally, is_online, number_text, online_text, status_line, status_title,
     tally_badge,
 };
+use crate::behave::bluetooth::{controls, entry_label, ENTRY_TITLE};
 use crate::behave::holds::WriteAnswer;
 use crate::behave::refusal::{header_reason, new_refusal_note, reason_text};
 use crate::behave::steppers::{Pane, Row, RowView, Steppers};
@@ -184,6 +185,8 @@ pub fn CameraBlock(id: String) -> impl IntoView {
         })
     };
     let sync = move || cam.with(|c| c.as_ref().and_then(fps_sync));
+    // shading#45: an Orange's connection button (USB-C / Bluetooth), opening the Bluetooth dialog.
+    let ble = move || cam.with(|c| c.as_ref().and_then(controls).map(entry_label));
     // shading#47: the red shutter alert; shading#46: the last value changed outside shading, with
     // every kept change in the tooltip.
     let shutter = move || cam.with(|c| c.as_ref().and_then(shutter_alert));
@@ -293,6 +296,18 @@ pub fn CameraBlock(id: String) -> impl IntoView {
                 <span class="ago" class:stale=move || reg().is_some_and(|r| r.2) data-role="registration">
                     {move || reg().map(|r| r.0).unwrap_or_default()}
                 </span>
+                // Outside the panes: it works while the block is offline (an unpaired camera).
+                <button
+                    type="button"
+                    class="ble-open"
+                    data-role="ble-open"
+                    aria-haspopup="dialog"
+                    title=ENTRY_TITLE
+                    hidden=move || ble().is_none()
+                    on:click=move |_| store.ble_for.set(Some(id.get_value()))
+                >
+                    {move || ble().unwrap_or_default()}
+                </button>
             </div>
             <div class="rows">
                 // shading#14: an overlay over the controls (never in their flow), never dimmed.

@@ -4,6 +4,7 @@
 //! - `steppers` + `holds`: the six steppers, their ends and the optimistic hold of a tap;
 //! - `slider`: the slider a tap on a value opens, and what its release writes (shading#24);
 //! - `look`: the per-device card layout and colour mode (shading#24);
+//! - `bluetooth`: the Orange's USB-C / Bluetooth switch and the web pairing (shading#45), in Slovak;
 //! - `block`: a block's online, registration and fps-vs-grab lines;
 //! - `alerts`: the shutter alert (shading#47) and the last outside change (shading#46), in Slovak;
 //! - `control_info`: why a camera cannot be controlled (shading#14), in Slovak;
@@ -16,6 +17,7 @@ pub mod alerts;
 pub mod arrange_drag;
 pub mod arrange_edit;
 pub mod block;
+pub mod bluetooth;
 pub mod control_info;
 pub mod holds;
 pub mod look;

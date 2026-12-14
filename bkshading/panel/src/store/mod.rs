@@ -38,6 +38,8 @@ pub struct Store {
     note_timer: StoredValue<NoteTimer>,
     /// The camera whose #14 popup is open.
     pub info_for: RwSignal<Option<String>>,
+    /// The camera whose Bluetooth dialog is open (shading#45).
+    pub ble_for: RwSignal<Option<String>>,
     /// How the cards stand (shading#24), remembered per device.
     pub card_layout: RwSignal<CardLayout>,
     /// The colour mode for the room (shading#24), remembered per device.
@@ -61,6 +63,7 @@ impl Store {
             note: RwSignal::new(None),
             note_timer: StoredValue::new(NoteTimer::default()),
             info_for: RwSignal::new(None),
+            ble_for: RwSignal::new(None),
             card_layout: RwSignal::new(CardLayout::default()),
             theme_mode: RwSignal::new(ThemeMode::default()),
             tls: RwSignal::new(None),

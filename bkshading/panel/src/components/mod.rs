@@ -1,6 +1,7 @@
 //! The view: each component renders `behave` rules and `store` state and wires the browser.
 
 pub mod arrange;
+pub mod bluetooth;
 pub mod camera_block;
 pub mod control_info;
 pub mod header;

@@ -41,6 +41,7 @@ async fn fake_relay() -> SocketAddr {
         offline_reason: None,
         not_applied_reason: Default::default(),
         outside_changes: Vec::new(),
+        bluetooth: None,
     };
     let body = serde_json::to_string(&state).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

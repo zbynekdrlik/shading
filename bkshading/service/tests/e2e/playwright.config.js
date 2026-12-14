@@ -26,6 +26,10 @@ const REGISTER_NEXT_SVC_PORT = 8785;
 // hold that service's pump poll in flight while a write lands (fresh-view.spec.js).
 const FRESH_STUB_PORT = 8786;
 const FRESH_SVC_PORT = 8787;
+// shading#45: a service on its OWN Bluetooth stub relay (e2e-ble-config.toml), for the Orange's
+// USB-C / Bluetooth switch and the web pairing (bluetooth.spec.js).
+const BLE_STUB_PORT = 8778;
+const BLE_SVC_PORT = 8779;
 const LAYOUT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "bkshading-e2e-layout-"));
 const layout = (name) => path.join(LAYOUT_DIR, `${name}.json`);
 const BIN = process.env.BKSHADING_BIN;
@@ -38,6 +42,7 @@ const previewConfig = path.resolve(__dirname, "e2e-preview-config.toml");
 const arrangeConfig = path.resolve(__dirname, "e2e-arrange-config.toml");
 const registerNextConfig = path.resolve(__dirname, "e2e-register-next-config.toml");
 const freshConfig = path.resolve(__dirname, "e2e-fresh-config.toml");
+const bleConfig = path.resolve(__dirname, "e2e-ble-config.toml");
 
 module.exports = defineConfig({
   testDir: ".",
@@ -90,6 +95,18 @@ module.exports = defineConfig({
     {
       command: `${BIN} --config ${freshConfig} --layout-file ${layout("fresh")}`,
       url: `http://127.0.0.1:${FRESH_SVC_PORT}/api/version`,
+      reuseExistingServer: false,
+      timeout: 30000,
+    },
+    {
+      command: `python3 ${stub} --port ${BLE_STUB_PORT} --bluetooth`,
+      url: `http://127.0.0.1:${BLE_STUB_PORT}/__recorded`,
+      reuseExistingServer: false,
+      timeout: 20000,
+    },
+    {
+      command: `${BIN} --config ${bleConfig} --layout-file ${layout("ble")}`,
+      url: `http://127.0.0.1:${BLE_SVC_PORT}/api/version`,
       reuseExistingServer: false,
       timeout: 30000,
     },

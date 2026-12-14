@@ -155,6 +155,37 @@ pub async fn put_param(
     }
 }
 
+/// One of the Orange's Bluetooth actions (shading#45): `POST /api/cameras/<id>/ble/pair`,
+/// `.../ble/pin` or `PUT .../transport`. The answer, or `None` when it never arrived or could not
+/// be read. The PIN itself is never logged.
+pub async fn ble_action(
+    id: &str,
+    method: &str,
+    tail: &str,
+    body: serde_json::Value,
+) -> Option<bkshading_proto::bluetooth::BleActionAnswer> {
+    let url = format!("/api/cameras/{}/{tail}", js_sys::encode_uri_component(id));
+    let started = now_ms();
+    match fetch_text(method, &url, Some(body.to_string()), None).await {
+        Ok(a) => {
+            // The service answers 200; the outcome is in the typed answer.
+            let answer: Option<bkshading_proto::bluetooth::BleActionAnswer> =
+                serde_json::from_str(&a.text).ok();
+            leptos::logging::log!(
+                "[bluetooth] {id} {method} {tail} -> {} {:?} in {:.0} ms",
+                a.status,
+                answer.as_ref().map(|x| (x.ok, x.refusal, x.restarting)),
+                now_ms() - started
+            );
+            answer
+        }
+        Err(e) => {
+            leptos::logging::log!("[bluetooth] {id} {method} {tail} failed: {e}");
+            None
+        }
+    }
+}
+
 /// How long ARRANGE's save may take before it counts as not having reached the service (a hung
 /// request would otherwise keep the mode saving, its covers up, until a reload).
 pub const SAVE_TIMEOUT_MS: u64 = 10_000;

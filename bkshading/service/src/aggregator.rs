@@ -11,11 +11,12 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::watch;
 
+use bkshading_proto::bluetooth::{BleActionAnswer, BleRefusal};
 use bkshading_proto::control::control_status;
 use bkshading_proto::mapping::fps_settable;
 use bkshading_proto::wire::{
     resolve_grab, shutter_mismatch, summarize_set_request, Aggregate, CameraView, FpsSync,
-    RegistrationView, RelayState, SetRequest,
+    RegistrationView, RelayState, SetRequest, Transport,
 };
 
 use bkshading_proto::wire::{NotAppliedReason, CAMERA_STATUS_HEADER, NOT_APPLIED_REASON_HEADER};
@@ -501,6 +502,78 @@ impl Aggregator {
         }
     }
 }
+
+impl Aggregator {
+    /// Forwards one of the Orange's Bluetooth actions (shading#45) to the camera's relay, with the
+    /// write client bounded by [`BLE_ACTION_TIMEOUT`]: `POST /api/ble/pair`, `POST /api/ble/pin`,
+    /// `PUT /api/transport`. The relay's status and typed answer come back as sent; no relay = 502
+    /// `relay-unreachable`. Only a handheld (`sbc-relay`) block may do it: Bluetooth is the gimbal
+    /// handheld's exception (the owner's 14.12.2026 ruling), so any other block answers 409
+    /// `not-handheld`, nothing sent.
+    pub async fn forward_ble(
+        &self,
+        cam: &CameraConfig,
+        method: reqwest::Method,
+        path: &str,
+        body: serde_json::Value,
+    ) -> (u16, BleActionAnswer) {
+        if cam.transport != Transport::SbcRelay {
+            tracing::warn!(id = %cam.id, path, transport = ?cam.transport,
+                "Bluetooth action refused: not a handheld (sbc-relay) block");
+            return (409, BleActionAnswer::refused(BleRefusal::NotHandheld));
+        }
+        let unreachable = || (502, BleActionAnswer::refused(BleRefusal::RelayUnreachable));
+        let Some(address) = self.registry.resolve_camera(
+            &cam.address,
+            cam.fallback_address.as_deref(),
+            Instant::now(),
+        ) else {
+            tracing::error!(id = %cam.id, path, "Bluetooth action -> relay not registered (or stale)");
+            return unreachable();
+        };
+        let url = format!("http://{address}{path}");
+        let start = Instant::now();
+        let result = self
+            .write_client
+            .request(method.clone(), &url)
+            .json(&body)
+            .timeout(BLE_ACTION_TIMEOUT)
+            .send()
+            .await;
+        let latency_ms = start.elapsed().as_millis() as u64;
+        match result {
+            Ok(resp) => {
+                let status = resp.status().as_u16();
+                let text = resp.text().await.unwrap_or_default();
+                match serde_json::from_str::<BleActionAnswer>(&text) {
+                    Ok(answer) => {
+                        tracing::info!(id = %cam.id, %method, path, status, latency_ms,
+                            ok = answer.ok, refusal = ?answer.refusal, restarting = answer.restarting,
+                            "Bluetooth action -> relay answered");
+                        (status, answer)
+                    }
+                    Err(e) => {
+                        // An older relay (no such route: 404 text) or a broken answer.
+                        let tail: String = text.chars().take(300).collect();
+                        tracing::error!(id = %cam.id, %method, path, status, latency_ms,
+                            error = %e, body = %tail, "Bluetooth action -> relay answer unreadable");
+                        (502, BleActionAnswer::refused(BleRefusal::Other))
+                    }
+                }
+            }
+            Err(e) => {
+                tracing::error!(id = %cam.id, %method, path, latency_ms, error = %e,
+                    "Bluetooth action -> relay unreachable");
+                unreachable()
+            }
+        }
+    }
+}
+
+/// How long a forwarded Bluetooth action may take: a transport switch without an address scans
+/// 6 s, then opens the root's rw window (up to 5 ro attempts 1 s apart). The write client's 10 s
+/// would answer "relay unreachable" for a switch the relay did make.
+pub const BLE_ACTION_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Why a forwarded write failed (shading#17): the text the service answers with, and the reason
 /// (with the camera's own status for `camera-refused`) the panel shows. `reason` is `None` for a

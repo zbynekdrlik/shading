@@ -24,6 +24,20 @@ WITHOUT a camera or the real relay binary, so the E2E can drive the panel end-to
                          sets the AV one `apertureStep` moves (default APERTURE_STEP_AV); `reason`
                          (with `refuse`) names every refused key's `notAppliedReason`
                          (shading#17). Dropped by /__reset.
+  * `--bluetooth`      -> shading#45: the state carries `bluetooth` (an Orange that can talk
+                         Bluetooth, on USB-C, no camera address) and the stub answers the three
+                         Bluetooth actions like the real relay: `POST /api/ble/pair` (needs an
+                         address; the camera "shows its PIN" ~0.3 s later), `POST /api/ble/pin`
+                         (`123456` pairs, any other PIN fails `rejected`), `PUT /api/transport`
+                         (switches at once instead of restarting; Bluetooth without an address takes
+                         the one scanned camera or answers the `several-cameras` choice).
+                         A switch that restarts the relay makes `GET /api/state` answer 503 for
+                         `BLE_RESTART_S` AND at least once (the real relay exits and systemd
+                         starts it again; "at least once" so a poller always sees it away).
+  * GET  /__ble        -> the recorded Bluetooth action bodies `[[path, body], ...]`.
+  * POST /__ble        -> `{"scan": [{address, name}, ...]}`: the cameras a scan finds;
+                         `{"pinLate": true}`: the next PIN arrives after the relay stopped waiting
+                         (409 `not-waiting-for-pin`, the phase stays as the panel last saw it).
   * `--apply-writes`   -> a PUT changes the served params (iso, kelvin, tint, shutter) and answers
                          `{"applied": n, "state": {...}}` like the real relay, so the service pushes
                          its immediate confirmation (issue 1337). An `apertureStep` of +/-1 moves
@@ -83,10 +97,56 @@ _write_reason = None
 _step_av = None
 _gets = 0
 _apply_writes = False
+_bluetooth = False
+_ble_recorded = []
+# Two Pockets in range by default: the switch offers the choice.
+BLE_SCAN = [
+    {"address": "B4:E3:F9:4B:12:08", "name": "Pocket Cinema Camera 4K"},
+    {"address": "7C:9E:BD:00:11:22", "name": "Pocket Cinema Camera 6K"},
+]
+_ble_scan = copy.deepcopy(BLE_SCAN)
+BLE_STATE = {"transport": "rest", "address": None, "supported": True, "pairing": None}
+GOOD_PIN = "123456"
+# How long the relay is away after a switch (the real one exits 75, systemd restarts it in ~5 s).
+BLE_RESTART_S = 3.0
+_ble_down_until = 0.0
+# A restart window not yet seen by any `GET /api/state`.
+_ble_down_unseen = False
+_ble_pin_late = False
+
+
+def _ble_set_phase(phase, error=None):
+    """Under _lock: the pairing's new phase."""
+    _state["bluetooth"]["pairing"] = {
+        "phase": phase,
+        "address": _state["bluetooth"]["address"],
+        "error": error,
+        "ageMs": 0,
+    }
+
+
+def _ble_later(delay_s, phase, error=None):
+    """The camera's side of a pairing, a moment later (a daemon timer)."""
+
+    def run():
+        with _lock:
+            _ble_set_phase(phase, error)
+
+    t = threading.Timer(delay_s, run)
+    t.daemon = True
+    t.start()
 # The params a PUT may change when --apply-writes is on.
 _WRITABLE = ("iso", "kelvin", "tint", "shutter")
 # The AV one `apertureStep` moves under --apply-writes: the lens's fine step (shading#29).
 APERTURE_STEP_AV = 0.1
+
+
+def _initial_state():
+    """The fixture, with the Bluetooth controls when the stub runs with --bluetooth."""
+    st = copy.deepcopy(STATE)
+    if _bluetooth:
+        st["bluetooth"] = copy.deepcopy(BLE_STATE)
+    return st
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -99,9 +159,13 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
-        global _gets
+        global _gets, _ble_down_unseen
         if self.path == "/api/state":
             with _lock:
+                if _ble_down_unseen or time.monotonic() < _ble_down_until:
+                    _ble_down_unseen = False
+                    self._json(503, {"error": "relay restarting (stub)"})
+                    return
                 _gets += 1
                 snap = copy.deepcopy(_state)
                 delay_ms = _state_delay_ms
@@ -111,15 +175,103 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/__gets":
             with _lock:
                 self._json(200, {"gets": _gets})
+        elif self.path == "/__ble":
+            with _lock:
+                self._json(200, list(_ble_recorded))
         elif self.path == "/__recorded":
             with _lock:
                 self._json(200, list(_recorded))
         else:
             self._json(404, {"error": "not found", "path": self.path})
 
+    def _body(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        raw = self.rfile.read(length) if length else b"{}"
+        return json.loads(raw.decode("utf-8"))  # loud on malformed JSON
+
+    def _ble_pair(self, body):
+        with _lock:
+            _ble_recorded.append(["/api/ble/pair", body])
+            bt = _state["bluetooth"]
+            running = bt["pairing"] and bt["pairing"]["phase"] in ("starting", "waiting-for-pin", "checking")
+            if running:
+                self._json(409, {"ok": False, "refusal": "busy"})
+                return
+            if body.get("address"):
+                bt["address"] = body["address"].upper()
+            if not bt["address"]:
+                self._json(409, {"ok": False, "refusal": "no-address"})
+                return
+            _ble_set_phase("starting")
+        _ble_later(0.3, "waiting-for-pin")
+        self._json(202, {"ok": True})
+
+    def _ble_pin(self, body):
+        global _ble_pin_late
+        with _lock:
+            _ble_recorded.append(["/api/ble/pin", body])
+            if _ble_pin_late:
+                _ble_pin_late = False
+                self._json(409, {"ok": False, "refusal": "not-waiting-for-pin"})
+                return
+            pairing = _state["bluetooth"]["pairing"]
+            if not pairing or pairing["phase"] != "waiting-for-pin":
+                self._json(409, {"ok": False, "refusal": "not-waiting-for-pin"})
+                return
+            good = str(body.get("pin", "")).replace(" ", "") == GOOD_PIN
+            _ble_set_phase("checking")
+        _ble_later(0.3, "paired" if good else "failed", None if good else "rejected")
+        self._json(202, {"ok": True})
+
+    def _ble_restarting(self):
+        """Under _lock: the relay goes away for BLE_RESTART_S and answers the switch."""
+        global _ble_down_until, _ble_down_unseen
+        _ble_down_until = time.monotonic() + BLE_RESTART_S
+        _ble_down_unseen = True
+        self._json(200, {"ok": True, "restarting": True})
+
+    def _ble_transport(self, body):
+        with _lock:
+            _ble_recorded.append(["/api/transport", body])
+            bt = _state["bluetooth"]
+            transport = body.get("transport")
+            if transport == "rest":
+                changed = bt["transport"] != "rest"
+                bt["transport"] = "rest"
+                if changed:
+                    self._ble_restarting()
+                else:
+                    self._json(200, {"ok": True, "restarting": False})
+                return
+            address = body.get("bleAddress")
+            if not address:
+                if len(_ble_scan) == 0:
+                    self._json(200, {"ok": False, "refusal": "no-camera-found"})
+                    return
+                if len(_ble_scan) > 1:
+                    self._json(200, {"ok": False, "refusal": "several-cameras", "cameras": _ble_scan})
+                    return
+                address = _ble_scan[0]["address"]
+            bt["transport"] = "ble"
+            bt["address"] = address.upper()
+            self._ble_restarting()
+
     def do_POST(self):
         global _state, _state_delay_ms, _write_delay_ms, _write_refuse, _write_reason, _step_av
-        if self.path == "/__state":
+        global _ble_down_until, _ble_down_unseen, _ble_pin_late
+        if _bluetooth and self.path == "/api/ble/pair":
+            self._ble_pair(self._body())
+        elif _bluetooth and self.path == "/api/ble/pin":
+            self._ble_pin(self._body())
+        elif self.path == "/__ble":
+            body = self._body()
+            with _lock:
+                if "scan" in body:
+                    _ble_scan[:] = body["scan"]
+                if "pinLate" in body:
+                    _ble_pin_late = bool(body["pinLate"])
+                self._json(200, {"scan": _ble_scan, "pinLate": _ble_pin_late})
+        elif self.path == "/__state":
             length = int(self.headers.get("Content-Length", "0"))
             patch = json.loads(self.rfile.read(length).decode("utf-8"))  # loud on malformed JSON
             with _lock:
@@ -127,7 +279,12 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, _state)
         elif self.path == "/__reset":
             with _lock:
-                _state = copy.deepcopy(STATE)
+                _state = _initial_state()
+                _ble_recorded.clear()
+                _ble_scan[:] = copy.deepcopy(BLE_SCAN)
+                _ble_down_until = 0.0
+                _ble_down_unseen = False
+                _ble_pin_late = False
                 _state_delay_ms = 0
                 _write_delay_ms = 0
                 _write_refuse = False
@@ -161,6 +318,9 @@ class Handler(BaseHTTPRequestHandler):
             self._json(404, {"error": "not found", "path": self.path})
 
     def do_PUT(self):
+        if _bluetooth and self.path == "/api/transport":
+            self._ble_transport(self._body())
+            return
         if self.path == "/api/params":
             length = int(self.headers.get("Content-Length", "0"))
             raw = self.rfile.read(length) if length else b"{}"
@@ -209,9 +369,12 @@ def main():
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, required=True)
     ap.add_argument("--apply-writes", action="store_true", help="a PUT changes the served params")
+    ap.add_argument("--bluetooth", action="store_true", help="an Orange with the Bluetooth controls")
     args = ap.parse_args()
-    global _apply_writes
+    global _apply_writes, _bluetooth, _state
     _apply_writes = args.apply_writes
+    _bluetooth = args.bluetooth
+    _state = _initial_state()
     server = ThreadingHTTPServer((args.host, args.port), Handler)
     print(f"stub relay listening on http://{args.host}:{args.port}", flush=True)
     server.serve_forever()

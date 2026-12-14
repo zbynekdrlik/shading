@@ -378,6 +378,60 @@ USB-C, so that ONE handheld's Orange Pi relay talks to the camera over Bluetooth
   `/var/lib/bluetooth/<adapter>` BEFORE asking the PIN and fails after pairing unless the device
   `info` has a `[LongTermKey]` `Key=` (`bond_stored`). Never restart bluetoothd on a box whose
   bond is only in memory: the bond is gone. Pairing needs the Orange within ~30 cm of the camera.
+- **Web pairing + the USB-C/Bluetooth switch from the panel (v0.2.24, owner ROZHODNUTÉ
+  14.12.2026: "vo webke zadáme heslo a bežíme").** No terminal ritual any more:
+  - **Relay** `relay/src/admin.rs` (`BleAdmin`) + `relay/src/admin/rootfs.rs` (the seam):
+    `POST /api/ble/pair` (202, a thread runs the job), `POST /api/ble/pin` (the operator's 6 digits
+    through `PinGate`, a Condvar with the `pin_timeout` 120 s), `PUT /api/transport`. Every answer
+    is `BleActionAnswer {ok, refusal?, cameras, restarting}`; the progress is `RelayState.bluetooth`
+    (`RelayBluetooth`, additive, `null` from an older relay; `pairing.phase` kebab-case, every
+    enum `#[serde(other)]`). A pairing pauses the BLE link (`LinkPause`, a `watch` the BlueZ
+    loop selects on; only when the relay runs `ble`), removes the old bond (`remove_device`),
+    pairs and checks `bond_stored`, all inside `with_rw_root` (`RootFs`: `findmnt -no OPTIONS /`
+    read back, `mount -o remount,rw|ro /`, ro retried 5x; a root left rw = ERROR log +
+    `root-left-rw`). An already-rw root is not remounted (and so not closed). A panic inside the
+    window closes it first (`catch_unwind`, then `resume_unwind`); `PairGuard` resumes the link,
+    frees `busy` and marks the pairing `failed/other` if the job's thread unwinds.
+  - **A cambox serves NO admin routes** (`admin::admin_allowed`: `/usr/local/bin/camera-box`
+    present = off; its API is unauthenticated on the rig LAN, and its root/relay.env belong to
+    camera-box). The pure halves of the BlueZ glue are `admin::pair_outcome` (a withheld PIN =
+    `pin-timeout`, never `rejected`) and `admin::cameras_in_range` (only devices with an RSSI,
+    i.e. heard during the running discovery, or `connected`: BlueZ keeps a link after the relay
+    exits and a connected camera stops advertising; connected first, then strongest). The pairing glue lives in
+    `transport/ble/bluez/pair.rs`; a pause also interrupts a connect in progress.
+  - **The switch** writes `BKSHADING_TRANSPORT` + `BKSHADING_BLE_ADDRESS` into
+    `/etc/bkshading/relay.env` in the same rw window (`env_with_transport`: first matching line
+    replaced, duplicates dropped, every other byte kept; temp + rename keeping the mode), then the
+    relay **exits 75 ~700 ms after its answer** so `Restart=on-failure` restarts it and systemd
+    re-reads the env file (one source of truth). Rejected: re-exec (runs from an in-memory env
+    and keeps a replaced binary's deleted inode). A clean exit would NOT restart. No address in
+    the request = a 6 s scan: one camera = take it, none = 200 `no-camera-found`, several = 200
+    `several-cameras` + the list (200 on purpose: Chromium logs every 4xx as a console error).
+    The switch stays `busy` after a restarting answer: nothing may start in the ~700 ms before
+    the exit.
+  - **Service** `Aggregator::forward_ble` forwards only for an `sbc-relay` camera (else 409
+    `not-handheld`, nothing sent), with its own `BLE_ACTION_TIMEOUT` 30 s (a scan + the rw window
+    outrun the 10 s write client), 502 `relay-unreachable` / `other` otherwise. The panel's answer
+    (`http::ble_answer`) is ALWAYS 200 + the typed answer, the relay's status in
+    `x-bkshading-relay-status`: a busy relay or a late PIN is an outcome, not a console error.
+  - **Panel** `behave/bluetooth.rs` (rules + every Slovak text, unit-tested; a sweep keeps
+    "Web media manager" out), `components/bluetooth.rs` (ONE `<dialog id="ble">`), the block's
+    `data-role="ble-open"` button at the end of `.reg` (outside `.panes`: an unpaired Orange is
+    offline and its panes get `pointer-events: none`). An Orange on Bluetooth with
+    `no-camera-link`/`camera-offline` says "Orange nemá Bluetooth spojenie s kamerou", never the
+    USB-C text (`control_info.rs`). While the relay restarts after a switch the service has no
+    state for it: the dialog keeps the last controls it saw (`dialog_state`), says
+    "Orange sa reštartuje alebo neodpovedá, čakám…" and disables every action.
+  - **Tests:** `relay/tests/ble_admin_45.rs` (fake root, radio, link; relay.env in a temp dir;
+    the real HTTP routes), `service/tests/bluetooth_45.rs`, `proto/tests/bluetooth_45.rs`, E2E
+    `bluetooth.spec.js` on its OWN stub (`stub_relay.py --bluetooth`, :8778) + service (:8779,
+    `e2e-ble-config.toml`). The stub answers `/api/state` 503 for 3 s after a restarting switch
+    (so a post-switch wait needs 10 s: 3 s away + a 2 s poll) and `POST /__ble {"pinLate": true}`
+    answers the next PIN 409 `not-waiting-for-pin`. The 503 window lasts 3 s AND until one poll
+    saw it (`_ble_down_unseen`), so the away text is always observed. Ports 8780-8799 and 8810-8819 are taken on dev1 by other listeners:
+    pick a free port with `ss -ltn` before adding an E2E instance. The service types an absent
+    field as `null`, so the stub sees `{"address": null}` for a pair without an address.
+  - UNVERIFIED in code: the live pairing on the Orange (main session, cam3-shading).
 - **Write op (v0.2.22):** the camera drops a GATT write WITHOUT response (bluer's default
   `WriteOp::Command`); `write_control` sends `WriteOp::Request` (`control_write_request`).
 - **Tests** `relay/tests/ble_transport_45.rs`: a fake camera behind `BleLink` (the only replaced
