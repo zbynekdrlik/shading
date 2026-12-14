@@ -559,6 +559,9 @@ pub async fn pair(address: Address, pin: PinSource, timeout: Duration) -> Result
         ..Default::default()
     };
     let _agent = session.register_agent(agent).await?;
+    let adapter_dir =
+        std::path::Path::new(BLUEZ_STORAGE).join(adapter.address().await?.to_string());
+    ensure_bond_storage_writable(&adapter_dir)?;
     find_device(&adapter, address, timeout).await?;
     let device = adapter.device(address)?;
     if device.is_paired().await? {
@@ -576,6 +579,21 @@ pub async fn pair(address: Address, pin: PinSource, timeout: Duration) -> Result
             .context("pairing failed (wrong PIN, or the camera's Bluetooth menu closed)")?;
     }
     device.set_trusted(true).await?;
+    let info = bond_info_path(
+        std::path::Path::new(BLUEZ_STORAGE),
+        &adapter.address().await?.to_string(),
+        &address.to_string(),
+    );
+    let text = std::fs::read_to_string(&info).unwrap_or_default();
+    if !bond_stored(&text) {
+        bail!(
+            "the bond is not on disk ({} has no long term key): it is lost at the next reboot. \
+             `bluetoothctl remove {address}`, `mount -o remount,rw /`, pair again, then \
+             `mount -o remount,ro /`",
+            info.display()
+        );
+    }
+    tracing::info!(file = %info.display(), "bond stored on disk");
     if !device.is_connected().await? {
         tokio::time::timeout(CONNECT_TIMEOUT, device.connect())
             .await
@@ -634,6 +652,47 @@ fn control_write_request() -> bluer::gatt::remote::CharacteristicWriteRequest {
     }
 }
 
+/// Where BlueZ keeps its bonds (`StorageDirectory` of bluetoothd).
+pub const BLUEZ_STORAGE: &str = "/var/lib/bluetooth";
+
+/// True when a BlueZ device `info` file holds a long term key, i.e. the bond survives a
+/// bluetoothd restart or a reboot. BlueZ writes the key only at the moment of pairing
+/// (`store_longtermkey`), never later, so a pairing on a read-only root is lost at reboot.
+pub fn bond_stored(info: &str) -> bool {
+    let mut in_ltk = false;
+    for line in info.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_ltk = matches!(
+                line,
+                "[LongTermKey]" | "[PeripheralLongTermKey]" | "[SlaveLongTermKey]"
+            );
+        } else if in_ltk && line.strip_prefix("Key=").is_some_and(|k| !k.is_empty()) {
+            return true;
+        }
+    }
+    false
+}
+
+/// The BlueZ `info` file of `device` paired through `adapter` (both `AA:BB:..` upper case).
+pub fn bond_info_path(root: &std::path::Path, adapter: &str, device: &str) -> std::path::PathBuf {
+    root.join(adapter).join(device).join("info")
+}
+
+/// Refuses a pairing whose bond BlueZ could not write: the PIN would be spent on a bond that
+/// a reboot loses (the handheld's root is read-only).
+fn ensure_bond_storage_writable(dir: &std::path::Path) -> Result<()> {
+    let probe = dir.join(".bkshading-write-probe");
+    std::fs::write(&probe, b"")
+        .and_then(|()| std::fs::remove_file(&probe))
+        .with_context(|| {
+            format!(
+                "{} is not writable, so the bond would live only until a reboot: \
+                 `mount -o remount,rw /` first, pair, then `mount -o remount,ro /`",
+                dir.display()
+            )
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -641,6 +700,30 @@ mod tests {
     /// Live 14.12.2026 (shading#45): the Pocket 4K silently drops a write WITHOUT response
     /// (bluer's default `WriteOp::Command`); the same packet as a write request
     /// (`bluetoothctl gatt.write`) changed the camera. The control write must be a request.
+    /// Live 14.12.2026 (shading#45): pairing on the Orange's read-only root left the bond only
+    /// in bluetoothd's memory (`/var/lib/bluetooth/<adapter>/` held just `settings`), and
+    /// `ble-pair` still said "paired". A bond is on disk only with its long term key.
+    #[test]
+    fn a_bond_is_stored_only_with_a_long_term_key_45() {
+        let stored = "[General]\nName=Pocket Cinema Camera 4K\nTrusted=true\n\n[LongTermKey]\nKey=00112233445566778899AABBCCDDEEFF\nAuthenticated=2\nEncSize=16\n";
+        assert!(bond_stored(stored));
+        let peripheral = "[General]\nTrusted=true\n[PeripheralLongTermKey]\nKey=00112233445566778899AABBCCDDEEFF\n";
+        assert!(bond_stored(peripheral));
+        assert!(!bond_stored(
+            "[General]\nName=Pocket Cinema Camera 4K\nTrusted=true\n"
+        ));
+        assert!(!bond_stored("[LongTermKey]\nAuthenticated=2\n"));
+        assert!(!bond_stored(""));
+        assert_eq!(
+            bond_info_path(
+                std::path::Path::new("/var/lib/bluetooth"),
+                "65:67:B1:2D:5E:1B",
+                "B4:E3:F9:4B:12:08"
+            ),
+            std::path::PathBuf::from("/var/lib/bluetooth/65:67:B1:2D:5E:1B/B4:E3:F9:4B:12:08/info")
+        );
+    }
+
     #[test]
     fn the_control_write_is_a_write_request_45() {
         let req = control_write_request();
