@@ -277,6 +277,32 @@ knowing a part:
   the page: `notAppliedReason {apertureStep: lens-end}` and the f-number tooltip show for ~1.5 s
   (the header note needs a refused press of the panel itself). Never on the PGM camera (tally).
 
+## Values changed outside shading + the expected-shutter alert (shading#46, shading#47, v0.2.19)
+12.12.2026 SNV cam6: iris f/4.0 -> f/3.7 and ISO 1250 -> 1000 with ZERO relay PUTs (a camera-side
+writer: body, Bluetooth app, ATEM). Nothing logged it; the panel just "jumped".
+- **Relay** `transport/drift.rs` (pure `DriftTracker`, a leaf `Mutex` in `CameraSession`): a PLAIN
+  read is compared with the baseline (`observe`), a write's `read_back` only re-bases (`rebase`),
+  a `read_state` read while `SetQueue::in_flight()` is NOT compared (the relay's own half-done
+  write), the drain's write-error paths `forget()` the baseline, and a read-back without the iris
+  settle wait drops the aperture baseline (the iris may still land). `write_basis`'s refresh read
+  IS compared (it runs before the drain's first write). A key the read does not report keeps its
+  baseline (a change during an outage is reported when it is back). WARN line
+  `camera value changed outside shading key=… from=… to=…`; `RelayState.outsideChanges` (last 10,
+  `{key, from, to, atMs}` relay wall clock). Watched: aperture (f-number at 2 decimals), iso,
+  shutter, kelvin, tint. ND and gain are NOT read by the relay at all.
+- **Service** `expected_shutter` per `[[camera]]` or top-level (venue default, filled into each
+  camera at load; must be > 0). `CameraView.expectedShutter` + `shutterMismatch` (pure
+  `wire::shutter_mismatch`, both values known), copied in `merge_fresher` (derived from the relay
+  state). `monitor::shutter_alert_transitions` = one WARN in, one INFO out. No built-in value: the
+  owner decides it per venue (#47).
+- **Panel** `behave/alerts.rs` + one ALWAYS-present `.alerts` line above `.foot` (no layout shift):
+  red `Uzávierka 1/60 — má byť 1/100`, amber `Zmenené mimo shadingu HH:MM:SS: ISO 1250 → 1000`
+  (browser local time of `atMs`; every kept change in the tooltip). E2E `alerts.spec.js`; the
+  stub relay's `/__state` replaces `params` WHOLE (spread the current params when changing one).
+  `e2e-config.toml` sets `expected_shutter = 50` = the stub's shutter.
+- Tests: `relay/tests/outside_change_46.rs` (fake camera; a 1 ms read floor makes every
+  `read_state` real), the unit tests in `drift.rs`, `service/tests/shutter_alert_47.rs`.
+
 ## The panel: Leptos CSR at /, ARRANGE, the venue layout (shading#16 v0.2.7, switch + theme shading#24 v0.2.10)
 Owner decision A (15.11.2026): the panel is rebuilt on fohmixer-ui's stack (Leptos 0.7.8 CSR, Trunk,
 the house app stack airuleset#1333); mockup `docs/mockups/arrange-v1.html` approved as is.
