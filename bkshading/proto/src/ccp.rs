@@ -189,7 +189,7 @@ impl Value {
 
     fn decode(data_type: u8, bytes: &[u8]) -> Result<Value, DecodeError> {
         fn exact<const N: usize>(bytes: &[u8], data_type: u8) -> Result<(), DecodeError> {
-            if bytes.len() % N == 0 {
+            if bytes.len().is_multiple_of(N) {
                 Ok(())
             } else {
                 Err(DecodeError::DataLength {

@@ -18,14 +18,69 @@ use bkshading_proto::wire::{
     NotAppliedReason, RelayState, SetRequest, CAMERA_STATUS_HEADER, NOT_APPLIED_REASON_HEADER,
 };
 
+use crate::transport::ble::{BleLinkError, BleSession};
 use crate::transport::rest::{CameraOffline, RestError};
 use crate::transport::{ApplyOutcome, CameraSession};
 
-type Shared = Arc<CameraSession>;
+/// The camera session behind the API: REST over the camera's USB-C (the default) or Bluetooth LE
+/// (shading#45). Both answer the same routes with the same `RelayState`.
+#[derive(Clone)]
+pub enum Backend {
+    Rest(Arc<CameraSession>),
+    Ble(Arc<BleSession>),
+}
+
+impl From<Arc<CameraSession>> for Backend {
+    fn from(s: Arc<CameraSession>) -> Self {
+        Backend::Rest(s)
+    }
+}
+
+impl From<Arc<BleSession>> for Backend {
+    fn from(s: Arc<BleSession>) -> Self {
+        Backend::Ble(s)
+    }
+}
+
+impl Backend {
+    /// Blocking: run it in `spawn_blocking`.
+    pub fn detect(&self) -> Option<String> {
+        match self {
+            Backend::Rest(s) => s.detect(),
+            Backend::Ble(s) => s.detect(),
+        }
+    }
+
+    /// Blocking: run it in `spawn_blocking`.
+    pub fn read_state(&self) -> RelayState {
+        match self {
+            Backend::Rest(s) => s.read_state(),
+            Backend::Ble(s) => s.read_state(),
+        }
+    }
+
+    /// Blocking: run it in `spawn_blocking`.
+    pub fn submit(&self, req: &SetRequest) -> anyhow::Result<ApplyOutcome> {
+        match self {
+            Backend::Rest(s) => s.submit(req),
+            Backend::Ble(s) => s.submit(req),
+        }
+    }
+
+    pub fn version(&self) -> String {
+        match self {
+            Backend::Rest(s) => s.version(),
+            Backend::Ble(s) => s.version(),
+        }
+    }
+}
+
+type Shared = Backend;
 
 /// Builds the relay router. `GET /healthz` liveness, `GET /api/detect` model probe,
 /// `GET /api/state` live shading state, `PUT /api/params` write.
-pub fn router(session: Shared) -> Router {
+pub fn router(session: impl Into<Backend>) -> Router {
+    let session: Shared = session.into();
     Router::new()
         .route("/healthz", get(healthz))
         .route("/api/detect", get(detect))
@@ -106,6 +161,11 @@ pub fn set_error_reason(e: &anyhow::Error) -> Option<(NotAppliedReason, Option<u
     }
     if e.is::<CameraOffline>() {
         return Some((NotAppliedReason::CameraOffline, None));
+    }
+    match e.downcast_ref::<BleLinkError>() {
+        Some(BleLinkError::NotConnected) => return Some((NotAppliedReason::CameraOffline, None)),
+        Some(BleLinkError::Write(_)) => return Some((NotAppliedReason::CameraNotAnswering, None)),
+        None => {}
     }
     match e.downcast_ref::<RestError>() {
         Some(RestError::Status { status, .. }) => {

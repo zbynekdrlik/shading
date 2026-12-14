@@ -21,3 +21,15 @@ anyhow = "1"
 clap = { version = "4", features = ["derive", "env"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+# shading#45 (owner exception 14.12.2026, gimbal handheld only): the Bluetooth LE transport.
+# `bluer` = the official BlueZ bindings (GATT client + the pairing agent). libdbus is built
+# VENDORED (static, from source by the `cc` crate): the aarch64 cross-build needs no target
+# sysroot and the binary needs no libdbus at runtime, only bluetoothd on the system bus.
+bluer = { version = "0.17", features = ["bluetoothd"], optional = true }
+dbus = { version = "0.9", features = ["vendored"], optional = true }
+futures = { version = "0.3", optional = true }
+
+[features]
+# Default on (features-default-on): `--no-default-features` builds a REST-only relay.
+default = ["ble"]
+ble = ["dep:bluer", "dep:dbus", "dep:futures"]
