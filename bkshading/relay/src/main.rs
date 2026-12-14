@@ -15,6 +15,8 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use anyhow::Result;
+use bkshading_proto::bluetooth::RelayTransport;
+use bkshading_relay::admin::{rootfs::SystemRoot, BleAdmin, BleRadio, LinkPause};
 use bkshading_relay::http::Backend;
 use bkshading_relay::transport::{
     parse_camera_addr, parse_capture_fps_env, parse_min_read_interval_env, CameraLocator,
@@ -131,6 +133,7 @@ async fn main() -> Result<()> {
         transport = ?args.transport,
         "bkshading-relay starting"
     );
+    let mut link: Option<Arc<dyn LinkPause>> = None;
     let backend: Backend = match args.transport {
         TransportArg::Rest => {
             // shading#6: a fixed camera address when given, else discovery on the cdc_ncm link.
@@ -157,9 +160,30 @@ async fn main() -> Result<()> {
             if args.camera.as_deref().is_some_and(|c| !c.trim().is_empty()) {
                 tracing::warn!("--camera / BKSHADING_CAMERA is ignored with --transport ble");
             }
-            ble_backend(raw, capture_fps)?
+            let (backend, l) = ble_backend(raw, capture_fps)?;
+            link = Some(l);
+            backend
         }
     };
+    // shading#45: the Bluetooth controls of the panel (pairing by the web PIN, the transport
+    // switch). The configured address counts in REST mode too (a switch back to Bluetooth).
+    let admin = BleAdmin::new(
+        match args.transport {
+            TransportArg::Rest => RelayTransport::Rest,
+            TransportArg::Ble => RelayTransport::Ble,
+        },
+        args.ble_address
+            .as_deref()
+            .map(str::trim)
+            .filter(|a| !a.is_empty())
+            .map(str::to_string),
+        ble_radio(),
+        Arc::new(SystemRoot),
+    );
+    if let Some(l) = link {
+        admin.set_link(l);
+    }
+    let admin = Arc::new(admin);
     // issue 1309: log the startup camera-detect result so the journal records, at boot, whether a
     // camera answers — the relay logs every write + online/offline transition from here on. (A
     // BLE link is still connecting at this point; it logs its own "link up".)
@@ -191,7 +215,7 @@ async fn main() -> Result<()> {
         tokio::spawn(register::run(target, id, addr.port()));
     }
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    axum::serve(listener, http::router(backend))
+    axum::serve(listener, http::router_with_admin(backend, admin))
         .with_graceful_shutdown(shutdown_signal())
         .await?;
     Ok(())
@@ -205,7 +229,10 @@ async fn shutdown_signal() {
 /// The Bluetooth session and its link (shading#45). The name the camera shows in its Bluetooth
 /// menu is `shading <hostname>`.
 #[cfg(all(feature = "ble", target_os = "linux"))]
-fn ble_backend(raw_address: &str, capture_fps: Option<i64>) -> Result<Backend> {
+fn ble_backend(
+    raw_address: &str,
+    capture_fps: Option<i64>,
+) -> Result<(Backend, Arc<dyn LinkPause>)> {
     use bkshading_relay::transport::ble::bluez::{parse_address, BluezLink};
     use bkshading_relay::transport::ble::BleSession;
     let address = parse_address(raw_address)?;
@@ -219,7 +246,8 @@ fn ble_backend(raw_address: &str, capture_fps: Option<i64>) -> Result<Backend> {
         format!("shading {host}").trim().to_string(),
         session.sink(),
     );
-    session.set_link(Arc::new(link));
+    let link = Arc::new(link);
+    session.set_link(link.clone());
     // The session's clock: reconnect-dumps after a write burst, periodic, after a link up with no
     // values (the camera sends its state only on a new connection, shading#45).
     let clock = session.clone();
@@ -230,12 +258,27 @@ fn ble_backend(raw_address: &str, capture_fps: Option<i64>) -> Result<Backend> {
             std::thread::sleep(std::time::Duration::from_millis(250));
         })?;
     tracing::info!(%address, "camera over Bluetooth LE (shading#45)");
-    Ok(session.into())
+    Ok((session.into(), link))
 }
 
 #[cfg(not(all(feature = "ble", target_os = "linux")))]
-fn ble_backend(_raw_address: &str, _capture_fps: Option<i64>) -> Result<Backend> {
+fn ble_backend(
+    _raw_address: &str,
+    _capture_fps: Option<i64>,
+) -> Result<(Backend, Arc<dyn LinkPause>)> {
     anyhow::bail!("this relay was built without Bluetooth LE (the `ble` feature, Linux only)")
+}
+
+/// The radio of the panel's pairing and transport switch (shading#45).
+#[cfg(all(feature = "ble", target_os = "linux"))]
+fn ble_radio() -> Option<Arc<dyn BleRadio>> {
+    use bkshading_relay::transport::ble::bluez::BluezRadio;
+    Some(Arc::new(BluezRadio::new(tokio::runtime::Handle::current())))
+}
+
+#[cfg(not(all(feature = "ble", target_os = "linux")))]
+fn ble_radio() -> Option<Arc<dyn BleRadio>> {
+    None
 }
 
 #[cfg(all(feature = "ble", target_os = "linux"))]

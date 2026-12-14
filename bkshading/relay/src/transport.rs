@@ -554,6 +554,7 @@ impl CameraSession {
                         offline_reason: None,
                         not_applied_reason: BTreeMap::new(),
                         outside_changes: Vec::new(),
+                        bluetooth: None,
                     },
                     basis: Some(basis),
                 }

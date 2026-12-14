@@ -168,6 +168,11 @@ pub struct RelayState {
     /// as empty.
     #[serde(default)]
     pub outside_changes: Vec<OutsideChange>,
+    /// The relay's Bluetooth controls (shading#45, 0.2.24, additive): the transport it runs, the
+    /// camera address, the web pairing's progress. `None` from an older relay (and from a relay
+    /// built into a test without them). `#[serde(default)]`: an older relay reads as `None`.
+    #[serde(default)]
+    pub bluetooth: Option<crate::bluetooth::RelayBluetooth>,
 }
 
 /// The most [`RelayState::outside_changes`] a relay keeps (shading#46); older ones drop first.
@@ -312,6 +317,7 @@ impl RelayState {
             offline_reason: None,
             not_applied_reason: BTreeMap::new(),
             outside_changes: Vec::new(),
+            bluetooth: None,
         }
     }
 }

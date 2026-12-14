@@ -18,6 +18,8 @@ use bluer::{Address, DeviceEvent, DeviceProperty, Uuid};
 use futures::{pin_mut, FutureExt, StreamExt};
 
 use super::{BleLink, BleLinkError, BleSink};
+use crate::admin::{BleRadio, LinkPause, PairFailure, PinGate};
+use bkshading_proto::bluetooth::BleCamera;
 
 /// One GATT write's bound; a camera that does not take a packet in 2 s is not answering.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -69,6 +71,18 @@ pub struct BluezLink {
     /// Wakes the connection loop to RECONNECT: the camera sends its whole state only on a new
     /// connection (live, shading#45 comment 7701821769; a re-subscribe sends nothing).
     refresh: Arc<tokio::sync::Notify>,
+    /// True while a pairing from the panel runs (shading#45): the loop drops the link and waits.
+    paused: tokio::sync::watch::Sender<bool>,
+}
+
+impl LinkPause for BluezLink {
+    fn pause(&self) {
+        self.paused.send_replace(true);
+    }
+
+    fn resume(&self) {
+        self.paused.send_replace(false);
+    }
 }
 
 impl BluezLink {
@@ -82,17 +96,20 @@ impl BluezLink {
     ) -> Self {
         let outgoing = Arc::new(Mutex::new(None));
         let refresh = Arc::new(tokio::sync::Notify::new());
+        let (paused, paused_rx) = tokio::sync::watch::channel(false);
         handle.spawn(run(
             address,
             device_name,
             sink,
             outgoing.clone(),
             refresh.clone(),
+            paused_rx,
         ));
         BluezLink {
             handle,
             outgoing,
             refresh,
+            paused,
         }
     }
 }
@@ -150,6 +167,21 @@ enum LinkEnd {
     Reconnect,
     /// The link was lost (or never came up), with the reason.
     Lost(String),
+    /// A pairing from the panel paused the link (shading#45).
+    Paused,
+}
+
+/// Waits while the link is paused (a pairing runs). True when it waited.
+async fn wait_unpaused(paused: &mut tokio::sync::watch::Receiver<bool>) -> bool {
+    let mut waited = false;
+    while *paused.borrow_and_update() {
+        waited = true;
+        if paused.changed().await.is_err() {
+            // The link was dropped: nothing will resume it.
+            std::future::pending::<()>().await;
+        }
+    }
+    waited
 }
 
 async fn run(
@@ -158,6 +190,7 @@ async fn run(
     sink: BleSink,
     outgoing: Arc<Mutex<Option<Characteristic>>>,
     refresh: Arc<tokio::sync::Notify>,
+    mut paused: tokio::sync::watch::Receiver<bool>,
 ) {
     let mut last_error: Option<String> = None;
     let mut delay = RECONNECT_DELAY;
@@ -165,14 +198,23 @@ async fn run(
     // When the planned reconnect in progress started (for the log line at link up).
     let mut reconnect_from: Option<std::time::Instant> = None;
     loop {
+        if wait_unpaused(&mut paused).await {
+            tracing::info!(%address, "Bluetooth link resumed after the pairing: connecting");
+            delay = RECONNECT_DELAY;
+            last_error = None;
+            attempts = 0;
+        }
         attempts += 1;
         let mut up_at: Option<std::time::Instant> = None;
         let end = connect_once(
             address,
             &device_name,
             &sink,
-            &outgoing,
-            &refresh,
+            &mut Wakers {
+                outgoing: &outgoing,
+                refresh: &refresh,
+                paused: &mut paused,
+            },
             &mut up_at,
             reconnect_from.take(),
         )
@@ -185,7 +227,17 @@ async fn run(
                 reconnect_from = Some(std::time::Instant::now());
                 continue;
             }
+            Ok(LinkEnd::Paused) => {
+                tracing::info!(%address, "Bluetooth link paused for a pairing from the panel");
+                sink.disconnected("paused for a Bluetooth pairing from the panel");
+                continue;
+            }
             Ok(LinkEnd::Lost(why)) => why,
+            Err(_) if *paused.borrow() => {
+                // The pairing removed the bond under a connect attempt: no backoff, wait.
+                sink.disconnected("paused for a Bluetooth pairing from the panel");
+                continue;
+            }
             Err(e) => format!("{e:#}"),
         };
         sink.disconnected(&why);
@@ -212,7 +264,11 @@ async fn run(
         } else {
             tracing::debug!(%address, attempts, rssi = %rssi, "Bluetooth connect attempt failed again");
         }
-        tokio::time::sleep(delay).await;
+        tokio::select! {
+            _ = tokio::time::sleep(delay) => {}
+            // A pause (or a resume) ends the wait: the loop top decides.
+            _ = paused.changed() => {}
+        }
         if !stable {
             delay = next_reconnect_delay(delay);
         }
@@ -342,17 +398,26 @@ async fn disconnect(device: &bluer::Device, why: &str) {
     }
 }
 
+/// What a connection shares with the link: the write characteristic it publishes, and the two
+/// wake-ups that end it on purpose (a state dump = reconnect; a pairing = pause).
+struct Wakers<'a> {
+    outgoing: &'a Arc<Mutex<Option<Characteristic>>>,
+    refresh: &'a tokio::sync::Notify,
+    paused: &'a mut tokio::sync::watch::Receiver<bool>,
+}
+
 /// One connection: until the link drops or a reconnect is asked for. `reconnect_from` = when the
 /// planned reconnect that leads here started.
 async fn connect_once(
     address: Address,
     device_name: &str,
     sink: &BleSink,
-    outgoing: &Arc<Mutex<Option<Characteristic>>>,
-    refresh: &tokio::sync::Notify,
+    w: &mut Wakers<'_>,
     up_at: &mut Option<std::time::Instant>,
     reconnect_from: Option<std::time::Instant>,
 ) -> Result<LinkEnd> {
+    let (outgoing, refresh) = (w.outgoing, w.refresh);
+    let paused = &mut *w.paused;
     let (_session, adapter) = adapter().await?;
     let device = adapter
         .device(address)
@@ -440,6 +505,13 @@ async fn connect_once(
                 Some(bytes) => sink.incoming(&bytes),
                 None => return Ok(LinkEnd::Lost("the camera's notifications ended".into())),
             },
+            Ok(()) = paused.changed() => {
+                if *paused.borrow_and_update() {
+                    *outgoing.lock().unwrap_or_else(|p| p.into_inner()) = None;
+                    disconnect(&device, "paused for a Bluetooth pairing from the panel").await;
+                    return Ok(LinkEnd::Paused);
+                }
+            }
             _ = refresh.notified() => {
                 // A state dump = a new connection (a re-subscribe gets nothing, comment
                 // 7701821769): stop writes, disconnect, and the loop connects again at once.
@@ -527,30 +599,43 @@ async fn find_device(adapter: &bluer::Adapter, address: Address, timeout: Durati
     Ok(())
 }
 
-/// The one-time pairing: find the camera, pair (BlueZ asks this agent for the passkey the camera
-/// shows), trust it so the relay reconnects without asking, connect once and read its model.
-pub async fn pair(address: Address, pin: PinSource, timeout: Duration) -> Result<String> {
-    let (session, adapter) = adapter().await?;
-    let pin_timeout = timeout;
+/// Where a pairing gets the camera's passkey: `None` = none in time (the pairing is canceled).
+type AskPin = Arc<
+    dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<u32>> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// Pairs `address`: a BlueZ agent answers the camera's passkey request from `ask` (only for this
+/// camera, never another device in range), then trusts the camera and checks the long term key is
+/// on disk (`bond_stored`). `fresh` = remove any old bond first and always pair (the web pairing,
+/// shading#45); otherwise an already paired camera is only trusted (`ble-pair`).
+async fn pair_device(
+    address: Address,
+    ask: AskPin,
+    timeout: Duration,
+    fresh: bool,
+) -> std::result::Result<(bluer::Session, bluer::Adapter), PairFailure> {
+    let (session, adapter) = adapter()
+        .await
+        .map_err(|e| PairFailure::NoBluetooth(format!("{e:#}")))?;
+    let asked_none = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = asked_none.clone();
     let agent = bluer::agent::Agent {
         request_default: true,
         request_passkey: Some(Box::new(move |req| {
-            let pin = pin.clone();
+            let ask = ask.clone();
+            let flag = flag.clone();
             Box::pin(async move {
                 if req.device != address {
-                    // Only the camera being paired gets an answer, never another device in range.
                     tracing::warn!(device = %req.device, "refused a PIN request from another device");
                     return Err(bluer::agent::ReqError::Rejected);
                 }
                 tracing::info!(device = %req.device, "the camera asks for its PIN");
-                match tokio::time::timeout(pin_timeout, read_pin(pin, pin_timeout)).await {
-                    Ok(Ok(pin)) => Ok(pin),
-                    Ok(Err(e)) => {
-                        eprintln!("{e:#}");
-                        Err(bluer::agent::ReqError::Rejected)
-                    }
-                    Err(_) => {
-                        eprintln!("no PIN within {} s", pin_timeout.as_secs());
+                match ask().await {
+                    Some(pin) => Ok(pin),
+                    None => {
+                        flag.store(true, std::sync::atomic::Ordering::SeqCst);
                         Err(bluer::agent::ReqError::Canceled)
                     }
                 }
@@ -558,42 +643,110 @@ pub async fn pair(address: Address, pin: PinSource, timeout: Duration) -> Result
         })),
         ..Default::default()
     };
-    let _agent = session.register_agent(agent).await?;
-    let adapter_dir =
-        std::path::Path::new(BLUEZ_STORAGE).join(adapter.address().await?.to_string());
-    ensure_bond_storage_writable(&adapter_dir)?;
-    find_device(&adapter, address, timeout).await?;
-    let device = adapter.device(address)?;
-    if device.is_paired().await? {
+    let _agent = session
+        .register_agent(agent)
+        .await
+        .map_err(|e| PairFailure::NoBluetooth(format!("cannot register the pairing agent: {e}")))?;
+    let adapter_addr = adapter
+        .address()
+        .await
+        .map_err(|e| PairFailure::NoBluetooth(e.to_string()))?
+        .to_string();
+    let adapter_dir = std::path::Path::new(BLUEZ_STORAGE).join(&adapter_addr);
+    ensure_bond_storage_writable(&adapter_dir)
+        .map_err(|e| PairFailure::BondNotStored(format!("{e:#}")))?;
+    if fresh
+        && adapter
+            .device_addresses()
+            .await
+            .map_err(|e| PairFailure::Other(e.to_string()))?
+            .contains(&address)
+    {
+        match adapter.remove_device(address).await {
+            Ok(()) => tracing::info!(%address, "old Bluetooth bond removed"),
+            Err(e) => tracing::warn!(%address, error = %e, "could not remove the old bond"),
+        }
+    }
+    find_device(&adapter, address, timeout)
+        .await
+        .map_err(|e| PairFailure::CameraNotFound(format!("{e:#}")))?;
+    let device = adapter
+        .device(address)
+        .map_err(|e| PairFailure::CameraNotFound(e.to_string()))?;
+    if !fresh && device.is_paired().await.unwrap_or(false) {
         eprintln!("{address} is already paired");
     } else {
         // BlueZ's own pairing timeout is long; bound it by the PIN wait plus a connect.
-        tokio::time::timeout(timeout + CONNECT_TIMEOUT, device.pair())
-            .await
-            .map_err(|_| {
-                anyhow!(
+        let bound = timeout + CONNECT_TIMEOUT;
+        match tokio::time::timeout(bound, device.pair()).await {
+            Err(_) => {
+                return Err(PairFailure::Other(format!(
                     "pairing did not finish in {} s",
-                    (timeout + CONNECT_TIMEOUT).as_secs()
-                )
-            })?
-            .context("pairing failed (wrong PIN, or the camera's Bluetooth menu closed)")?;
+                    bound.as_secs()
+                )))
+            }
+            Ok(Err(_)) if asked_none.load(std::sync::atomic::Ordering::SeqCst) => {
+                return Err(PairFailure::PinTimeout)
+            }
+            Ok(Err(e)) => {
+                return Err(PairFailure::Rejected(format!(
+                    "{e} (wrong PIN, or the camera's Bluetooth menu closed)"
+                )))
+            }
+            Ok(Ok(())) => tracing::info!(%address, "BlueZ pairing done"),
+        }
     }
-    device.set_trusted(true).await?;
+    device
+        .set_trusted(true)
+        .await
+        .map_err(|e| PairFailure::Other(format!("cannot trust the camera: {e}")))?;
     let info = bond_info_path(
         std::path::Path::new(BLUEZ_STORAGE),
-        &adapter.address().await?.to_string(),
+        &adapter_addr,
         &address.to_string(),
     );
     let text = std::fs::read_to_string(&info).unwrap_or_default();
     if !bond_stored(&text) {
-        bail!(
-            "the bond is not on disk ({} has no long term key): it is lost at the next reboot. \
-             `bluetoothctl remove {address}`, `mount -o remount,rw /`, pair again, then \
-             `mount -o remount,ro /`",
+        return Err(PairFailure::BondNotStored(format!(
+            "{} has no long term key: it is lost at the next reboot",
             info.display()
-        );
+        )));
     }
     tracing::info!(file = %info.display(), "bond stored on disk");
+    Ok((session, adapter))
+}
+
+/// The one-time pairing from a terminal (`ble-pair`): find the camera, pair (BlueZ asks this
+/// agent for the passkey the camera shows), trust it, check the bond is on disk, connect once and
+/// read its model.
+pub async fn pair(address: Address, pin: PinSource, timeout: Duration) -> Result<String> {
+    let ask: AskPin = Arc::new(move || {
+        let pin = pin.clone();
+        Box::pin(async move {
+            match tokio::time::timeout(timeout, read_pin(pin, timeout)).await {
+                Ok(Ok(pin)) => Some(pin),
+                Ok(Err(e)) => {
+                    eprintln!("{e:#}");
+                    None
+                }
+                Err(_) => {
+                    eprintln!("no PIN within {} s", timeout.as_secs());
+                    None
+                }
+            }
+        })
+    });
+    let (_session, adapter) =
+        pair_device(address, ask, timeout, false)
+            .await
+            .map_err(|f| match f {
+                PairFailure::BondNotStored(e) => anyhow!(
+                "{e}. `bluetoothctl remove {address}`, `mount -o remount,rw /`, pair again, then \
+                 `mount -o remount,ro /`"
+            ),
+                other => anyhow!("{other}"),
+            })?;
+    let device = adapter.device(address)?;
     if !device.is_connected().await? {
         tokio::time::timeout(CONNECT_TIMEOUT, device.connect())
             .await
@@ -616,6 +769,56 @@ pub async fn pair(address: Address, pin: PinSource, timeout: Duration) -> Result
         None => "Blackmagic camera".into(),
     };
     Ok(model)
+}
+
+/// The radio of the web pairing and the transport switch (shading#45): BlueZ through `bluer` on
+/// the relay's runtime. Its calls block (the admin runs them on its own threads).
+pub struct BluezRadio {
+    handle: tokio::runtime::Handle,
+}
+
+impl BluezRadio {
+    pub fn new(handle: tokio::runtime::Handle) -> Self {
+        BluezRadio { handle }
+    }
+}
+
+impl BleRadio for BluezRadio {
+    fn pair(
+        &self,
+        address: &str,
+        pin: Arc<PinGate>,
+        timeout: Duration,
+    ) -> std::result::Result<(), PairFailure> {
+        let address = parse_address(address).map_err(|e| PairFailure::Other(format!("{e:#}")))?;
+        let ask: AskPin = Arc::new(move || {
+            let pin = pin.clone();
+            Box::pin(async move {
+                tokio::task::spawn_blocking(move || pin.wait(timeout))
+                    .await
+                    .ok()
+                    .flatten()
+            })
+        });
+        self.handle
+            .block_on(pair_device(address, ask, timeout, true))
+            .map(|_| ())
+    }
+
+    fn scan(&self, secs: u64) -> std::result::Result<Vec<BleCamera>, String> {
+        self.handle
+            .block_on(scan(secs))
+            .map(|found| {
+                found
+                    .into_iter()
+                    .map(|(a, name)| BleCamera {
+                        address: a.to_string(),
+                        name,
+                    })
+                    .collect()
+            })
+            .map_err(|e| format!("{e:#}"))
+    }
 }
 
 /// Lists Bluetooth LE devices that offer the Blackmagic Camera Service, scanning `secs` seconds.

@@ -39,6 +39,7 @@ fn state(iso: i64) -> RelayState {
         offline_reason: None,
         not_applied_reason: Default::default(),
         outside_changes: Vec::new(),
+        bluetooth: None,
     }
 }
 

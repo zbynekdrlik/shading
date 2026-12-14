@@ -52,6 +52,7 @@ pub(crate) fn cam() -> CameraView {
             offline_reason: None,
             not_applied_reason: Default::default(),
             outside_changes: Vec::new(),
+            bluetooth: None,
         }),
         registration: None,
         address: None,

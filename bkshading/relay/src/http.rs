@@ -10,14 +10,16 @@ use axum::{
     extract::State,
     http::{HeaderName, HeaderValue, StatusCode},
     response::{IntoResponse, Json, Response},
-    routing::{get, put},
+    routing::{get, post, put},
     Router,
 };
+use bkshading_proto::bluetooth::{BlePairRequest, BlePinRequest, TransportRequest};
 use bkshading_proto::read::FpsNotSettable;
 use bkshading_proto::wire::{
     NotAppliedReason, RelayState, SetRequest, CAMERA_STATUS_HEADER, NOT_APPLIED_REASON_HEADER,
 };
 
+use crate::admin::BleAdmin;
 use crate::transport::ble::{BleLinkError, BleSession};
 use crate::transport::rest::{CameraOffline, RestError};
 use crate::transport::{ApplyOutcome, CameraSession};
@@ -75,42 +77,111 @@ impl Backend {
     }
 }
 
-type Shared = Backend;
+/// What the routes share: the camera session and, on a relay started by `main`, its Bluetooth
+/// controls (shading#45). Without them `RelayState.bluetooth` stays `None` and the three Bluetooth
+/// routes answer 404 (a test router built from a session alone).
+#[derive(Clone)]
+struct Shared {
+    backend: Backend,
+    admin: Option<Arc<BleAdmin>>,
+}
+
+impl Shared {
+    fn with_bluetooth(&self, mut st: RelayState) -> RelayState {
+        if let Some(a) = &self.admin {
+            st.bluetooth = Some(a.view());
+        }
+        st
+    }
+}
 
 /// Builds the relay router. `GET /healthz` liveness, `GET /api/detect` model probe,
 /// `GET /api/state` live shading state, `PUT /api/params` write.
 pub fn router(session: impl Into<Backend>) -> Router {
-    let session: Shared = session.into();
+    build(session.into(), None)
+}
+
+/// [`router`] plus the Bluetooth controls (shading#45): `POST /api/ble/pair`,
+/// `POST /api/ble/pin`, `PUT /api/transport`, and `RelayState.bluetooth` in every state.
+pub fn router_with_admin(session: impl Into<Backend>, admin: Arc<BleAdmin>) -> Router {
+    build(session.into(), Some(admin))
+}
+
+fn build(backend: Backend, admin: Option<Arc<BleAdmin>>) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
         .route("/api/detect", get(detect))
         .route("/api/state", get(state))
         .route("/api/params", put(set_params))
-        .with_state(session)
+        .route("/api/ble/pair", post(ble_pair))
+        .route("/api/ble/pin", post(ble_pin))
+        .route("/api/transport", put(set_transport))
+        .with_state(Shared { backend, admin })
+}
+
+fn answer(status: u16, body: bkshading_proto::bluetooth::BleActionAnswer) -> Response {
+    let code = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    (code, Json(body)).into_response()
+}
+
+fn no_admin() -> Response {
+    (StatusCode::NOT_FOUND, "no Bluetooth controls on this relay").into_response()
+}
+
+async fn ble_pair(State(s): State<Shared>, Json(req): Json<BlePairRequest>) -> Response {
+    let Some(admin) = s.admin else {
+        return no_admin();
+    };
+    // Starts a thread and answers at once; quick, but it takes locks: off the runtime.
+    match tokio::task::spawn_blocking(move || admin.start_pairing(&req)).await {
+        Ok((status, body)) => answer(status, body),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+async fn ble_pin(State(s): State<Shared>, Json(req): Json<BlePinRequest>) -> Response {
+    let Some(admin) = s.admin else {
+        return no_admin();
+    };
+    match tokio::task::spawn_blocking(move || admin.pin(&req)).await {
+        Ok((status, body)) => answer(status, body),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+async fn set_transport(State(s): State<Shared>, Json(req): Json<TransportRequest>) -> Response {
+    let Some(admin) = s.admin else {
+        return no_admin();
+    };
+    // A scan (seconds) and the rw window: off the runtime.
+    match tokio::task::spawn_blocking(move || admin.switch_transport(&req)).await {
+        Ok((status, body)) => answer(status, body),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
 }
 
 async fn healthz() -> &'static str {
     "ok"
 }
 
-async fn detect(State(session): State<Shared>) -> Json<serde_json::Value> {
-    let s = session.clone();
+async fn detect(State(shared): State<Shared>) -> Json<serde_json::Value> {
+    let s = shared.backend.clone();
     let camera = tokio::task::spawn_blocking(move || s.detect())
         .await
         .unwrap_or(None);
     Json(serde_json::json!({ "camera": camera }))
 }
 
-async fn state(State(session): State<Shared>) -> Json<RelayState> {
-    let s = session.clone();
+async fn state(State(shared): State<Shared>) -> Json<RelayState> {
+    let s = shared.backend.clone();
     let st = tokio::task::spawn_blocking(move || s.read_state())
         .await
-        .unwrap_or_else(|_| RelayState::offline(session.version()));
-    Json(st)
+        .unwrap_or_else(|_| RelayState::offline(shared.backend.version()));
+    Json(shared.with_bluetooth(st))
 }
 
-async fn set_params(State(session): State<Shared>, Json(req): Json<SetRequest>) -> Response {
-    let s = session.clone();
+async fn set_params(State(shared): State<Shared>, Json(req): Json<SetRequest>) -> Response {
+    let s = shared.backend.clone();
     // issue 1309/1337: funnel through the single-flight FIFO gate so rapid SETs never write to the
     // camera at once. An `Applied` write returns 200 with the applied count AND the state read back
     // after it (`{"applied": n, "state": {...}}`) so the service can push an immediate confirmation
@@ -119,7 +190,7 @@ async fn set_params(State(session): State<Shared>, Json(req): Json<SetRequest>) 
     match tokio::task::spawn_blocking(move || s.submit(&req)).await {
         Ok(Ok(ApplyOutcome::Applied { count, state })) => (
             StatusCode::OK,
-            Json(serde_json::json!({ "applied": count, "state": *state })),
+            Json(serde_json::json!({ "applied": count, "state": shared.with_bluetooth(*state) })),
         )
             .into_response(),
         Ok(Ok(ApplyOutcome::Queued)) => (
