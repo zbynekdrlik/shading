@@ -65,9 +65,9 @@ pub struct BleTiming {
     /// few seconds must not reconnect the weak radio on every burst; each SET in a reconnect waits).
     pub min_reconnect_gap: Duration,
     /// A reconnect not back within this long: the camera is offline (values dropped). Only a
-    /// backstop: a failed connect attempt reports the link lost at once. Longer than the BlueZ
-    /// link's own bounds (disconnect 5 s + connect 20 s + services 15 s), so a slow reconnect that
-    /// does come back is never declared offline first.
+    /// backstop: a failed connect attempt reports the link lost at once. Above the BlueZ link's
+    /// summed bounds (two disconnects 2x5 s + connect 20 s + services 15 s = 45 s); a reconnect
+    /// slower than that is declared offline first and comes back online at its link up.
     pub refresh_stale: Duration,
     /// How long a SET waits for a reconnect or its dump in progress before it writes.
     pub write_wait: Duration,
@@ -84,7 +84,7 @@ impl Default for BleTiming {
             dump_quiet: Duration::from_millis(BLE_DUMP_QUIET_MS),
             dump_absent: Duration::from_millis(5_000),
             min_reconnect_gap: Duration::from_millis(10_000),
-            refresh_stale: Duration::from_millis(45_000),
+            refresh_stale: Duration::from_millis(60_000),
             write_wait: Duration::from_millis(BLE_WRITE_WAIT_MS),
             pending_max: Duration::from_millis(2 * BLE_DUMP_PERIOD_MS),
         }
@@ -354,6 +354,8 @@ impl BleSink {
         s.refresh = None;
         s.dump = None;
         s.pending.clear();
+        // The next link up brings a fresh dump anyway: no extra "confirm" reconnect after it.
+        s.write_since_request = false;
         drop(s);
         self.shared.changed.notify_all();
     }
@@ -656,6 +658,10 @@ impl BleSession {
             let now = Instant::now();
             s.settle_dump(now, &t);
             if s.connected && s.refresh.is_none() && s.dump.is_none() {
+                if !s.has_state() {
+                    // A link with no state yet (the panel shows it offline): nothing to plan on.
+                    return Err(BleLinkError::NotConnected);
+                }
                 break;
             }
             if !s.link_usable() {
@@ -779,18 +785,18 @@ fn dump_due(s: &LinkState, now: Instant, t: &BleTiming) -> Option<&'static str> 
         return None;
     }
     let since = |at: Option<Instant>| at.map(|a| now.saturating_duration_since(a));
-    if s.write_since_request
-        && since(s.last_write).is_some_and(|d| d >= t.after_write)
-        && since(s.last_request).is_none_or(|d| d >= t.min_reconnect_gap)
-    {
-        return Some("confirm the relay's writes");
-    }
     // The last reconnect asked for, or the link up when none was (a link up brings a dump).
-    let last = match (s.last_request, s.up_at) {
+    let last_dump = match (s.last_request, s.up_at) {
         (Some(r), Some(u)) => Some(r.max(u)),
         (r, u) => r.or(u),
     };
-    let quiet = since(last).unwrap_or(Duration::MAX);
+    if s.write_since_request
+        && since(s.last_write).is_some_and(|d| d >= t.after_write)
+        && since(last_dump).is_none_or(|d| d >= t.min_reconnect_gap)
+    {
+        return Some("confirm the relay's writes");
+    }
+    let quiet = since(last_dump).unwrap_or(Duration::MAX);
     if !s.has_state() && quiet >= t.no_state_retry {
         return Some("the link came up with no state");
     }

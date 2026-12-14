@@ -191,7 +191,6 @@ pub fn ble_params_and_caps(model: &BleModel, grid: &[f64]) -> (ShadingParams, Ca
     (params, caps)
 }
 
-/// Whether the camera reports its project frame rate over BLE.
 /// Whether the model holds a shading value (aperture, ISO, shutter or white balance), shading#45:
 /// the camera sends its 9.x battery packets even on a link that brought no state dump, so a
 /// non-empty model is not yet a camera the panel can show.
@@ -207,6 +206,7 @@ pub fn ble_has_shading_state(model: &BleModel) -> bool {
     .any(|p| model.get(*p).is_some())
 }
 
+/// Whether the camera reports its project frame rate over BLE.
 pub fn ble_fps_supported(model: &BleModel) -> bool {
     model.fps100().is_some()
 }

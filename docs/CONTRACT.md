@@ -70,7 +70,7 @@ floor camera-box's own CI builds had. A box with an older glibc cannot run them.
     read-only (`caps.fpsChoices` is `[]`, an `fps` SET answers 422); `irisRangePos` is `null`;
     the camera does not echo a write, so since v0.2.21 a SET answers 200 at once with the written
     values (unconfirmed); the camera's next state dump (a Bluetooth reconnect, ~2 s after the
-    writes) confirms them, and a value it did not take shows as an `outsideChanges` entry from the
+    writes, at most once per 10 s) confirms them, and a value it did not take shows as an `outsideChanges` entry from the
     written value (the existing meaning: a read differs from the relay's last write). A SET waits
     (at most 8 s) while such a reconnect is in progress. v0.2.20 answered 502
     `camera-not-answering` when no dump came (on the real camera: always);

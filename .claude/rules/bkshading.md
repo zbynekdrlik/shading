@@ -307,7 +307,7 @@ USB-C, so that ONE handheld's Orange Pi relay talks to the camera over Bluetooth
   battery.
 - **Session** `relay/src/transport/ble.rs` (`BleSession`, `BleSink`, trait `BleLink`): the state is
   whatever the camera reported (assign or op 2; an offset is never a value), or what the relay
-  wrote, so a read never touches the radio. A link is online only after the camera's first values.
+  wrote, so a read never touches the radio. A link is online only after a shading value was reported.
   - **A fresh dump = a reconnect** (`BleLink::request_state`; BlueZ: `Device::disconnect`, then
     connect + subscribe at once, no backoff, no RSSI scan, and no `BleSink::disconnected`: the panel
     keeps the last values while it runs). `BleSession::maintain` (a 250 ms thread in `main.rs`)
@@ -315,15 +315,18 @@ USB-C, so that ONE handheld's Orange Pi relay talks to the camera over Bluetooth
     at most once per `min_reconnect_gap` (10 s: a press every few seconds must not reconnect the
     weak radio on every burst), `BLE_DUMP_PERIOD_MS` (45 s) otherwise, `no_state_retry` (10 s) after
     a link up that brought no shading value; never while a reconnect, a dump or a write is in
-    progress. A reconnect not back in `refresh_stale` (45 s, above BlueZ's own disconnect + connect
-    + services bounds; a failed connect reports the link lost at once anyway) = offline.
+    progress; the gap counts from the last reconnect OR link up. A reconnect not back in
+    `refresh_stale` (60 s, above BlueZ's summed disconnect + connect + services bounds; a failed
+    connect reports the link lost at once anyway) = offline. A SET on a link with no shading value
+    yet answers 502 `camera-offline` (nothing to plan on).
   - **Online = a shading value reported** (`ble_has_shading_state`: aperture, ISO, shutter or WB),
     never a non-empty model: the camera sends its 9.x battery packets even on a link with no dump.
   - **A SET writes and answers at once:** each written value goes into the model
     (`BleWrite::assumed`: assigns only; an aperture step and auto WB have no known result until the
     dump) and is `pending` ("written, unconfirmed"). The answer's `notApplied` names only keys the
     plan could not write (a tint with no known Kelvin). The next report of that parameter resolves
-    it in the log: confirmed / "the camera did not apply the relay's Bluetooth write" (WARN) /
+    it in the log: confirmed / "the camera reports another value than the relay's Bluetooth write
+    (not applied, or another controller changed it since)" (WARN) /
     aperture put on the lens's step; never reported in `pending_max` (90 s) = WARN. A value the
     camera did not take surfaces as an `outsideChanges` entry from the WRITTEN value (the drift
     baseline is rebased on the written values; the wire meaning "a read differs from the relay's
@@ -373,8 +376,8 @@ USB-C, so that ONE handheld's Orange Pi relay talks to the camera over Bluetooth
   count, never a fixed sleep for a dump, so a loaded runner does not flake). `relay/tests/ble_live_camera_45.rs` pins the live
   facts of comment 7701821769 (no dump without a new connection, no echo, pushed outside changes).
   The `write_gen` read race (a read whose snapshot predates a whole write) is not reached by any
-  deterministic test. A link is online only after the
-  camera's first values (`model` non-empty). CI also runs the relay `--no-default-features` (REST
+  deterministic test. A link is online only after a
+  shading value was reported (`ble_has_shading_state`). CI also runs the relay `--no-default-features` (REST
   only) clippy + tests.
 
 ## Values changed outside shading + the expected-shutter alert (shading#46, shading#47, v0.2.19)

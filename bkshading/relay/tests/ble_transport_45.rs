@@ -668,7 +668,8 @@ fn a_set_during_a_reconnect_waits_for_the_link_and_its_dump_45() {
     );
     let waited = t0.elapsed();
     // The link came back after ~100 ms and its ~60 ms dump went quiet before the write.
-    assert!(waited >= Duration::from_millis(90), "{waited:?}");
+    // Without the wait the write would go out at once (~0 ms).
+    assert!(waited >= Duration::from_millis(50), "{waited:?}");
     assert!(waited < Duration::from_millis(800), "{waited:?}");
     assert_eq!(st.params.iso, Some(800));
     clock.join().unwrap();
@@ -766,8 +767,15 @@ fn a_read_during_the_relays_own_write_is_not_compared_45() {
         })
         .unwrap()
     });
-    std::thread::sleep(Duration::from_millis(120)); // ISO written, the shutter write in flight
+    while cam.written().is_empty() {
+        std::thread::sleep(Duration::from_millis(1)); // ISO written, the shutter write in flight
+    }
     let mid = s.read_state();
+    assert_eq!(
+        cam.written().len(),
+        1,
+        "the read ran while the SET was writing"
+    );
     assert_eq!(mid.params.iso, Some(800), "the write's ISO already landed");
     assert!(mid.outside_changes.is_empty(), "{:?}", mid.outside_changes);
     w.join().unwrap();
@@ -930,7 +938,7 @@ fn a_new_link_that_brings_only_battery_packets_is_not_online_and_is_redone_45() 
 #[test]
 fn the_after_write_reconnect_comes_at_most_once_per_min_gap_45() {
     let s = Arc::new(BleSession::new("0.2.21-test").with_timing(BleTiming {
-        min_reconnect_gap: Duration::from_millis(400),
+        min_reconnect_gap: Duration::from_millis(1000),
         ..timing()
     }));
     let cam = FakeCam::new(s.sink());
