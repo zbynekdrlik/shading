@@ -619,9 +619,24 @@ pub async fn scan(secs: u64) -> Result<Vec<(Address, String)>> {
     Ok(out)
 }
 
+/// How a control packet is written to the Outgoing Camera Control characteristic.
+fn control_write_request() -> bluer::gatt::remote::CharacteristicWriteRequest {
+    bluer::gatt::remote::CharacteristicWriteRequest::default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Live 14.12.2026 (shading#45): the Pocket 4K silently drops a write WITHOUT response
+    /// (bluer's default `WriteOp::Command`); the same packet as a write request
+    /// (`bluetoothctl gatt.write`) changed the camera. The control write must be a request.
+    #[test]
+    fn the_control_write_is_a_write_request_45() {
+        let req = control_write_request();
+        assert!(matches!(req.op_type, bluer::gatt::WriteOp::Request), "{:?}", req.op_type);
+        assert_eq!(req.offset, 0);
+    }
 
     #[test]
     fn the_reconnect_backoff_doubles_up_to_30_s_45() {
