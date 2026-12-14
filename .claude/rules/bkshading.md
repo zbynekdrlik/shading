@@ -297,25 +297,56 @@ USB-C, so that ONE handheld's Orange Pi relay talks to the camera over Bluetooth
   Camera Control makes the camera send its WHOLE state, each packet with **op 2** (reserved in the
   PDF; `ccp::Operation::Report`), e.g. shutter `01 0c 03 02 64 00 00 00`. The camera does **NOT
   echo a write** (nothing within 4 s of a WB write). Its radio is weak: links drop at about -85 dBm.
+- **Live test of v0.2.20 (comment 7701821769, v0.2.21 fix):** the camera sends its whole state
+  ONLY on a NEW connection. A re-subscribe (notify off/on) on a live link sends nothing but the 9.0
+  battery packets, writing the device name triggers nothing, and BlueZ keeps the link up after the
+  relay exits, so v0.2.20 came up online with all params null and would have answered every SET
+  502. The camera does NOT echo the relay's writes but DOES push a change made by another
+  controller (REST PUT, its menu) as op 2. Dump contents: 1.2 WB, 1.14 ISO, 1.7, 1.8, 1.15 Display
+  LUT `[index, enabled]` (index 1 = custom; BLE cannot name the custom LUT), 12.x metadata, 9.x
+  battery.
 - **Session** `relay/src/transport/ble.rs` (`BleSession`, `BleSink`, trait `BleLink`): the state is
-  whatever the camera reported (assign or op 2; an offset is never a value), so a read never
-  touches the radio. A link is online only after the camera's first values. A write is judged from
-  a FRESH STATE DUMP (`BleLink::request_state`, BlueZ = re-subscribe), never from an echo. Only a
-  report of a written parameter (`BleWrite::reported_as`) arriving AFTER the request counts
-  (`BleModel::arrived(p) > seq` at the request): the tail of an earlier dump or a value the model
-  already held never confirms. A dump is done when every written parameter was reported again
-  (fallback: one of them, then `BLE_DUMP_QUIET_MS` 150 of quiet); one that does not show the written
-  values yet is asked again after `BLE_REDUMP_GAP_MS` (300, the travelling iris; a report during the
-  pause still counts) until `BLE_READBACK_WAIT_MS` (1.5 s). UNVERIFIED on the camera: that every
-  re-subscribe resends the dump (only the first subscribe is proven) and the dump timing vs these
-  constants (open hardware-test line on #45). Missing values in a dump are `camera-kept-value`, a step that
-  moved nothing is `lens-end`; NO fresh report at all is an error `BleLinkError::NoState` = 502
-  `camera-not-answering` (never "kept value": the camera may hold it); a link gone after the writes
-  is `LostAfterWrite` = 502 `camera-offline` whose text never says "nothing written". The BlueZ link also
-  re-subscribes every `STATE_REFRESH` (10 s), so a change on the camera body shows (whether the
-  camera pushes one on its own is unverified). Drift: plain reads
-  are compared, a read during the relay's own write is not (`in_flight`), a fully confirmed write
-  rebases, an unconfirmed one forgets (its late notification must not read as outside).
+  whatever the camera reported (assign or op 2; an offset is never a value), or what the relay
+  wrote, so a read never touches the radio. A link is online only after a shading value was reported.
+  - **A fresh dump = a reconnect** (`BleLink::request_state`; BlueZ: `Device::disconnect`, then
+    connect + subscribe at once, no backoff, no RSSI scan, and no `BleSink::disconnected`: the panel
+    keeps the last values while it runs). `BleSession::maintain` (a 250 ms thread in `main.rs`)
+    decides when (`dump_due`): `BLE_DUMP_AFTER_WRITE_MS` (2 s) after the last write of a burst,
+    at most once per `min_reconnect_gap` (10 s: a press every few seconds must not reconnect the
+    weak radio on every burst), `BLE_DUMP_PERIOD_MS` (45 s) otherwise, `no_state_retry` (10 s) after
+    a link up that brought no shading value; never while a reconnect, a dump or a write is in
+    progress; the gap counts from the last reconnect OR link up. A reconnect not back in
+    `refresh_stale` (60 s, above BlueZ's summed disconnect + connect + services bounds; a failed
+    connect reports the link lost at once anyway) = offline. A SET on a link with no shading value
+    yet answers 502 `camera-offline` (nothing to plan on).
+  - **Online = a shading value reported** (`ble_has_shading_state`: aperture, ISO, shutter or WB),
+    never a non-empty model: the camera sends its 9.x battery packets even on a link with no dump.
+  - **A SET writes and answers at once:** each written value goes into the model
+    (`BleWrite::assumed`: assigns only; an aperture step and auto WB have no known result until the
+    dump) and is `pending` ("written, unconfirmed"). The answer's `notApplied` names only keys the
+    plan could not write (a tint with no known Kelvin). The next report of that parameter resolves
+    it in the log: confirmed / "the camera reports another value than the relay's Bluetooth write
+    (not applied, or another controller changed it since)" (WARN) /
+    aperture put on the lens's step; never reported in `pending_max` (90 s) = WARN. A value the
+    camera did not take surfaces as an `outsideChanges` entry from the WRITTEN value (the drift
+    baseline is rebased on the written values; the wire meaning "a read differs from the relay's
+    last write"). Aperture writes and auto WB are `Unsettled` (the lens snaps, WB settles), AND
+    while such a write is pending `LinkState::drift_view` leaves that value out of every compare
+    and rebase (the service reads every ~2 s: the stale or assumed value would otherwise become the
+    baseline the dump then "changes"); so they never read as outside changes, and a kept aperture
+    shows only as the panel value. A step at the
+    lens end is no longer reported `lens-end` at once (unknown before the dump).
+  - **A SET waits (bounded `BLE_WRITE_WAIT_MS` 8 s) while a reconnect or its dump is in
+    progress** (a dump is complete after `BLE_DUMP_QUIET_MS` 150 of quiet, absent after 5 s): a
+    dump packet the camera generated before the write must not overwrite the written value. The
+    link down = 502 `camera-offline` "nothing written"; a link gone after part of the writes =
+    `LostAfterWrite` (502 `camera-offline`, never "nothing written"); a refused GATT write = 502
+    `camera-not-answering`. `BleLinkError::NoState` is gone (nothing waits for state).
+  - Logs: the reconnect reason, `reconnect_ms` at link up, "camera state dump received" (reason,
+    packets, params, ms) or "no state dump", each pending write's resolution.
+  - UNVERIFIED on the camera (supervisor's retest): how long a reconnect takes (the write wait and
+    the panel's stale window depend on it), and that a dump on every reconnect is complete.
+  - Drift: plain reads are compared, a read during the relay's own write is not (`in_flight`).
 - **Mapping choices** (Anchors-confirmed comment 7699658079 on #45): aperture +/- = offset +-1 on
   0.4 (ordinal; if the hardware test shows the camera ignores it, fall back to a probe walk on 0.2),
   absolute aperture = 0.2 (AV) of the grid choice, ISO 1.14, shutter 1.12 or 1.11 by whichever the
@@ -328,19 +359,25 @@ USB-C, so that ONE handheld's Orange Pi relay talks to the camera over Bluetooth
   with backoff 3 s doubling to 30 s, reset only after a link that stayed up `STABLE_LINK` (30 s): a
   link flapping at the range edge keeps backing off. One WARN per new reason with the attempt count
   and the RSSI from a bounded 2 s scan after the failure (BlueZ knows a device's RSSI only from a
-  scan; "unknown (camera not heard ...)" otherwise). A re-subscribe is bounded (5 s), past it the
-  link is redone; a dump request left over from the previous link is drained at link up. The BLE deps are
+  scan; "unknown (camera not heard ...)" otherwise). `connect_once` DISCONNECTS a link BlueZ still
+  holds from before (a relay restart) before connecting, so every link up is a new connection with
+  a dump; a disconnect is bounded (5 s). A dump request left over from the previous link is drained
+  at link up. The BLE deps are
   `[target.'cfg(target_os = "linux")'.dependencies]` and the code `cfg(all(feature = "ble",
   target_os = "linux"))`: the Windows CI job `cargo check`s the relay with default features and
   libdbus-sys refuses Windows ("Unsupported platform", PR #49 first run). `write_control` blocks on the runtime handle, so it must
   be called from `spawn_blocking` (the HTTP handlers already are). `ble-pair` registers a BlueZ
   agent whose passkey comes from stdin or `--pin-file`, then trusts the camera.
 - **Tests** `relay/tests/ble_transport_45.rs`: a fake camera behind `BleLink` (the only replaced
-  part) that notifies like a camera (an iris that passes a halfway value, an auto WB that settles
-  after an unrelated packet, a write that fails halfway, a link that drops mid-write). Each drift /
-  not-applied guard is mutation-checked, except the `write_gen` read race (a read whose snapshot
-  predates a whole write), which no deterministic test reaches. A link is online only after the
-  camera's first values (`model` non-empty). CI also runs the relay `--no-default-features` (REST
+  part) that behaves like the live one: `request_state` = a reconnect (link up after a delay, then
+  the dump, generated at link up), a kept link with no dump, no echo, an auto WB that settles, a
+  write that fails halfway, a link gone mid-SET, a reconnect that never returns or brings no dump;
+  the test clock is `pump` / `pump_until` (calls `maintain`; waits on the fake's finished-dump
+  count, never a fixed sleep for a dump, so a loaded runner does not flake). `relay/tests/ble_live_camera_45.rs` pins the live
+  facts of comment 7701821769 (no dump without a new connection, no echo, pushed outside changes).
+  The `write_gen` read race (a read whose snapshot predates a whole write) is not reached by any
+  deterministic test. A link is online only after a
+  shading value was reported (`ble_has_shading_state`). CI also runs the relay `--no-default-features` (REST
   only) clippy + tests.
 
 ## Values changed outside shading + the expected-shutter alert (shading#46, shading#47, v0.2.19)
@@ -584,6 +621,10 @@ the house app stack airuleset#1333); mockup `docs/mockups/arrange-v1.html` appro
   RUSTSEC-2026-0649 serde_json < 1.0.157). Fix = `cargo update -p <crate>` (lockfile only) in the
   same PR. Run `cargo deny --locked check` locally before the push (installed on dev1); it is the
   one gate the build and test runs cannot predict.
+- **`gh pr edit` / `gh pr merge` fail here** with "GraphQL: Projects (classic) is being deprecated"
+  (14.12.2026) and change nothing: edit the body with `gh api -X PATCH
+  repos/zbynekdrlik/shading/pulls/N -F body=@file`, merge with `gh api -X PUT
+  repos/zbynekdrlik/shading/pulls/N/merge -f merge_method=merge`.
 - **ruff in CI is pinned (0.16.2, no project config = its defaults).** Those defaults include
   `EXE001`: a `.py` with a shebang must be executable (`chmod +x`), and `PLW1510`: every
   `subprocess.run` names `check=`. Run `ruff check scripts tests` locally before pushing.

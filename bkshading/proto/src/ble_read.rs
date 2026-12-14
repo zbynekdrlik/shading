@@ -191,6 +191,21 @@ pub fn ble_params_and_caps(model: &BleModel, grid: &[f64]) -> (ShadingParams, Ca
     (params, caps)
 }
 
+/// Whether the model holds a shading value (aperture, ISO, shutter or white balance), shading#45:
+/// the camera sends its 9.x battery packets even on a link that brought no state dump, so a
+/// non-empty model is not yet a camera the panel can show.
+pub fn ble_has_shading_state(model: &BleModel) -> bool {
+    [
+        params::APERTURE_FSTOP,
+        params::ISO,
+        params::SHUTTER_SPEED,
+        params::SHUTTER_ANGLE,
+        params::WHITE_BALANCE,
+    ]
+    .iter()
+    .any(|p| model.get(*p).is_some())
+}
+
 /// Whether the camera reports its project frame rate over BLE.
 pub fn ble_fps_supported(model: &BleModel) -> bool {
     model.fps100().is_some()
@@ -249,6 +264,19 @@ impl BleWrite {
             BleWrite::ShutterSpeed(_) => params::SHUTTER_SPEED,
             BleWrite::ShutterAngle(_) => params::SHUTTER_ANGLE,
             BleWrite::WhiteBalance { .. } | BleWrite::AutoWhiteBalance => params::WHITE_BALANCE,
+        }
+    }
+
+    /// The value the model takes for this write once it went out (shading#45): the camera does
+    /// NOT echo the relay's own writes (live, comment 7701821769), so the written value stands as
+    /// "written, unconfirmed" until the camera's next state dump. `None` where the result is not
+    /// known before the camera says it: an aperture step (one step of the lens's own ladder) and
+    /// auto white balance. An absolute aperture is taken as written; the camera snaps it to the
+    /// lens's step and the dump shows where it landed.
+    pub fn assumed(&self) -> Option<Command> {
+        match self {
+            BleWrite::ApertureStep(_) | BleWrite::AutoWhiteBalance => None,
+            _ => Some(self.command()),
         }
     }
 

@@ -220,6 +220,15 @@ fn ble_backend(raw_address: &str, capture_fps: Option<i64>) -> Result<Backend> {
         session.sink(),
     );
     session.set_link(Arc::new(link));
+    // The session's clock: reconnect-dumps after a write burst, periodic, after a link up with no
+    // values (the camera sends its state only on a new connection, shading#45).
+    let clock = session.clone();
+    std::thread::Builder::new()
+        .name("ble-maintain".into())
+        .spawn(move || loop {
+            clock.maintain();
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        })?;
     tracing::info!(%address, "camera over Bluetooth LE (shading#45)");
     Ok(session.into())
 }

@@ -561,3 +561,62 @@ fn each_write_is_reported_under_its_own_parameter_45() {
     assert!(m.arrived(params::ISO).unwrap() > before);
     assert_eq!(m.arrived(params::WHITE_BALANCE), None);
 }
+
+#[test]
+fn a_written_value_stands_in_the_model_only_where_its_result_is_known_45() {
+    // The camera does not echo the relay's own writes (shading#45 comment 7701821769).
+    let iso = BleWrite::Iso(800);
+    assert_eq!(iso.assumed(), Some(iso.command()));
+    let wb = BleWrite::WhiteBalance {
+        kelvin: 4700,
+        tint: Some(3),
+    };
+    assert_eq!(
+        wb.assumed(),
+        Some(Command::assign(
+            params::WHITE_BALANCE,
+            Value::I16(vec![4700, 3])
+        ))
+    );
+    assert_eq!(
+        BleWrite::ShutterAngle(18000).assumed(),
+        Some(BleWrite::ShutterAngle(18000).command())
+    );
+    assert_eq!(
+        BleWrite::Aperture(5.6).assumed(),
+        Some(BleWrite::Aperture(5.6).command())
+    );
+    // Unknown until the camera reports: one lens step, auto white balance.
+    assert_eq!(BleWrite::ApertureStep(1).assumed(), None);
+    assert_eq!(BleWrite::AutoWhiteBalance.assumed(), None);
+    // Every assumed value is a value the model takes (an assign), never an offset.
+    let mut m = BleModel::new();
+    assert!(m.apply(&iso.assumed().unwrap()));
+    assert_eq!(m.int(params::ISO), Some(800));
+}
+
+#[test]
+fn only_a_shading_value_makes_a_camera_state_never_a_battery_packet_45() {
+    let mut m = BleModel::new();
+    assert!(!ble_has_shading_state(&m));
+    let battery = Command {
+        destination: 255,
+        param: Param::new(9, 0),
+        operation: Operation::Report,
+        value: Value::I16(vec![7400, 80, 0]),
+    };
+    m.apply(&battery);
+    assert!(!m.is_empty());
+    assert!(!ble_has_shading_state(&m), "the 9.0 battery packet alone");
+    for p in [
+        params::APERTURE_FSTOP,
+        params::ISO,
+        params::SHUTTER_SPEED,
+        params::SHUTTER_ANGLE,
+        params::WHITE_BALANCE,
+    ] {
+        let mut m = m.clone();
+        m.apply(&Command::assign(p, Value::I32(vec![1])));
+        assert!(ble_has_shading_state(&m), "{p}");
+    }
+}
