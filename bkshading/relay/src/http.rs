@@ -164,7 +164,9 @@ pub fn set_error_reason(e: &anyhow::Error) -> Option<(NotAppliedReason, Option<u
     }
     match e.downcast_ref::<BleLinkError>() {
         Some(BleLinkError::NotConnected) => return Some((NotAppliedReason::CameraOffline, None)),
-        Some(BleLinkError::Write(_)) => return Some((NotAppliedReason::CameraNotAnswering, None)),
+        Some(BleLinkError::Write(_) | BleLinkError::NoState) => {
+            return Some((NotAppliedReason::CameraNotAnswering, None))
+        }
         None => {}
     }
     match e.downcast_ref::<RestError>() {

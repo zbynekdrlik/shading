@@ -291,10 +291,23 @@ USB-C, so that ONE handheld's Orange Pi relay talks to the camera over Bluetooth
   Outgoing characteristic (encrypted = needs the bond), read the Incoming one's notifications.
 - **Pure half** (`proto/src/ccp.rs` codec + UUIDs, `proto/src/ble_read.rs` model -> `RelayState`
   + `plan_ble_writes`), tested with the doc's byte vectors in `proto/tests/ble_ccp_45.rs`.
+- **Live facts (supervisor, Pocket 4K + Orange, #45 comment 7700327131):** UUIDs confirmed;
+  pairing = BlueZ KeyboardDisplay agent, RequestPasskey, the camera shows 6 digits, then trust; the
+  WB write `ff 08 00 00 01 02 02 00 <kelvin i16 LE> <tint i16 LE>` works. Subscribing to Incoming
+  Camera Control makes the camera send its WHOLE state, each packet with **op 2** (reserved in the
+  PDF; `ccp::Operation::Report`), e.g. shutter `01 0c 03 02 64 00 00 00`. The camera does **NOT
+  echo a write** (nothing within 4 s of a WB write). Its radio is weak: links drop at about -85 dBm.
 - **Session** `relay/src/transport/ble.rs` (`BleSession`, `BleSink`, trait `BleLink`): the state is
-  whatever the camera NOTIFIED (assigns only), so a read never touches the radio. A write is
-  confirmed when the notifications show the written values (bounded `BLE_READBACK_WAIT_MS` 1.5 s);
-  missing ones are `camera-kept-value`, a step that moved nothing is `lens-end`. Drift: plain reads
+  whatever the camera reported (assign or op 2; an offset is never a value), so a read never
+  touches the radio. A link is online only after the camera's first values. A write is judged from
+  a FRESH STATE DUMP (`BleLink::request_state`, BlueZ = re-subscribe), never from an echo: a dump is
+  complete after `BLE_DUMP_QUIET_MS` (150) of quiet; one that does not show the written values yet
+  is asked again after `BLE_REDUMP_GAP_MS` (300, the travelling iris) until
+  `BLE_READBACK_WAIT_MS` (1.5 s). Missing values in a dump are `camera-kept-value`, a step that
+  moved nothing is `lens-end`; NO dump at all is an error `BleLinkError::NoState` = 502
+  `camera-not-answering` (never "kept value": the camera may hold it). The BlueZ link also
+  re-subscribes every `STATE_REFRESH` (10 s), so a change on the camera body shows (whether the
+  camera pushes one on its own is unverified). Drift: plain reads
   are compared, a read during the relay's own write is not (`in_flight`), a fully confirmed write
   rebases, an unconfirmed one forgets (its late notification must not read as outside).
 - **Mapping choices** (Anchors-confirmed comment 7699658079 on #45): aperture +/- = offset +-1 on
@@ -306,7 +319,11 @@ USB-C, so that ONE handheld's Orange Pi relay talks to the camera over Bluetooth
 - **BlueZ link** `relay/src/transport/ble/bluez.rs` (feature `ble`, default on): `bluer` 0.17 +
   `dbus` with `vendored` (libdbus from source; the aarch64 cross-build needs only
   `CC_aarch64_unknown_linux_gnu`/`AR_…`, CI checks the binary has no `libdbus` NEEDED). Reconnect
-  loop every 3 s, one WARN per new reason. `write_control` blocks on the runtime handle, so it must
+  with backoff 3 s doubling to 30 s (reset after a link that came up), one WARN per new reason with
+  the attempt count and the last advertised RSSI; link up / lost log the RSSI too. The BLE deps are
+  `[target.'cfg(target_os = "linux")'.dependencies]` and the code `cfg(all(feature = "ble",
+  target_os = "linux"))`: the Windows CI job `cargo check`s the relay with default features and
+  libdbus-sys refuses Windows ("Unsupported platform", PR #49 first run). `write_control` blocks on the runtime handle, so it must
   be called from `spawn_blocking` (the HTTP handlers already are). `ble-pair` registers a BlueZ
   agent whose passkey comes from stdin or `--pin-file`, then trusts the camera.
 - **Tests** `relay/tests/ble_transport_45.rs`: a fake camera behind `BleLink` (the only replaced

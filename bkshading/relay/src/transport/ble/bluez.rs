@@ -25,8 +25,15 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long the services may take to resolve after a connect.
 const SERVICES_TIMEOUT: Duration = Duration::from_secs(15);
-/// The pause between connect attempts while the camera is off or out of range.
+/// The first pause between connect attempts; doubled per failed attempt up to
+/// [`RECONNECT_DELAY_MAX`], back to the first after a connection that came up. The camera's radio
+/// is weak (live Pocket 4K, shading#45 comment 7700327131: connections drop at about -85 dBm).
 const RECONNECT_DELAY: Duration = Duration::from_secs(3);
+const RECONNECT_DELAY_MAX: Duration = Duration::from_secs(30);
+/// How often the relay asks the camera for a fresh state dump when nothing else did, so a value
+/// changed on the camera body shows (whether the camera pushes such a change on its own is not
+/// verified; the dump on subscribe is, comment 7700327131). The REST relay's read floor is 10 s.
+const STATE_REFRESH: Duration = Duration::from_secs(10);
 
 fn uuid(s: &str) -> Uuid {
     Uuid::from_str(s).expect("a constant UUID")
@@ -55,6 +62,8 @@ pub fn parse_passkey(raw: &str) -> Result<u32> {
 pub struct BluezLink {
     handle: tokio::runtime::Handle,
     outgoing: Arc<Mutex<Option<Characteristic>>>,
+    /// Wakes the connection loop to re-subscribe Incoming Camera Control (= a state dump).
+    refresh: Arc<tokio::sync::Notify>,
 }
 
 impl BluezLink {
@@ -67,12 +76,36 @@ impl BluezLink {
         sink: BleSink,
     ) -> Self {
         let outgoing = Arc::new(Mutex::new(None));
-        handle.spawn(run(address, device_name, sink, outgoing.clone()));
-        BluezLink { handle, outgoing }
+        let refresh = Arc::new(tokio::sync::Notify::new());
+        handle.spawn(run(
+            address,
+            device_name,
+            sink,
+            outgoing.clone(),
+            refresh.clone(),
+        ));
+        BluezLink {
+            handle,
+            outgoing,
+            refresh,
+        }
     }
 }
 
 impl BleLink for BluezLink {
+    fn request_state(&self) -> std::result::Result<(), BleLinkError> {
+        if self
+            .outgoing
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_none()
+        {
+            return Err(BleLinkError::NotConnected);
+        }
+        self.refresh.notify_one();
+        Ok(())
+    }
+
     fn write_control(&self, packet: &[u8]) -> std::result::Result<(), BleLinkError> {
         let ch = self
             .outgoing
@@ -96,27 +129,67 @@ impl BleLink for BluezLink {
     }
 }
 
+/// The next pause after a failed attempt (pure): doubled, capped.
+pub fn next_reconnect_delay(current: Duration) -> Duration {
+    (current * 2).min(RECONNECT_DELAY_MAX)
+}
+
 async fn run(
     address: Address,
     device_name: String,
     sink: BleSink,
     outgoing: Arc<Mutex<Option<Characteristic>>>,
+    refresh: Arc<tokio::sync::Notify>,
 ) {
     let mut last_error: Option<String> = None;
+    let mut delay = RECONNECT_DELAY;
+    let mut attempts: u64 = 0;
     loop {
-        let why = match connect_once(address, &device_name, &sink, &outgoing).await {
+        attempts += 1;
+        let mut was_up = false;
+        let why = match connect_once(
+            address,
+            &device_name,
+            &sink,
+            &outgoing,
+            &refresh,
+            &mut was_up,
+        )
+        .await
+        {
             Ok(why) => why,
             Err(e) => format!("{e:#}"),
         };
         *outgoing.lock().unwrap_or_else(|p| p.into_inner()) = None;
         sink.disconnected(&why);
-        // One line per new reason, not one per retry every 3 s.
-        if last_error.as_deref() != Some(why.as_str()) {
-            tracing::warn!(%address, why = %why, "Bluetooth camera not connected; retrying every {} s", RECONNECT_DELAY.as_secs());
+        let rssi = last_rssi(address).await;
+        if was_up {
+            delay = RECONNECT_DELAY;
+            tracing::warn!(%address, why = %why, rssi = ?rssi, "Bluetooth link to the camera lost");
+            last_error = None;
+            attempts = 0;
+        } else if last_error.as_deref() != Some(why.as_str()) {
+            // One line per new reason, not one per retry; the attempt count tells how long.
+            tracing::warn!(
+                %address, why = %why, rssi = ?rssi, attempts, retry_s = delay.as_secs(),
+                "Bluetooth camera not connected; retrying with backoff"
+            );
             last_error = Some(why);
+        } else {
+            tracing::debug!(%address, attempts, rssi = ?rssi, "Bluetooth connect attempt failed again");
         }
-        tokio::time::sleep(RECONNECT_DELAY).await;
+        tokio::time::sleep(delay).await;
+        if !was_up {
+            delay = next_reconnect_delay(delay);
+        }
     }
+}
+
+/// The camera's last advertised signal strength BlueZ knows (dBm), for the logs. Best effort.
+async fn last_rssi(address: Address) -> Option<i16> {
+    let session = bluer::Session::new().await.ok()?;
+    let adapter = session.default_adapter().await.ok()?;
+    adapter.device(address).ok()?.rssi().await.ok().flatten()
 }
 
 struct CameraChars {
@@ -204,6 +277,8 @@ async fn connect_once(
     device_name: &str,
     sink: &BleSink,
     outgoing: &Arc<Mutex<Option<Characteristic>>>,
+    refresh: &tokio::sync::Notify,
+    was_up: &mut bool,
 ) -> Result<String> {
     let (_session, adapter) = adapter().await?;
     let device = adapter
@@ -239,11 +314,14 @@ async fn connect_once(
         }
     }
     let events = device.events().await?;
-    let incoming = chars
-        .incoming
-        .notify()
-        .await
-        .context("cannot subscribe to Incoming Camera Control")?;
+    // Subscribing makes the camera send its whole state (op 2, comment 7700327131).
+    let mut incoming: std::pin::Pin<Box<dyn futures::Stream<Item = Vec<u8>> + Send>> = Box::pin(
+        chars
+            .incoming
+            .notify()
+            .await
+            .context("cannot subscribe to Incoming Camera Control")?,
+    );
     let status: Option<_> = match &chars.status {
         Some(ch) => Some(
             ch.notify()
@@ -253,8 +331,14 @@ async fn connect_once(
         None => None,
     };
     *outgoing.lock().unwrap_or_else(|p| p.into_inner()) = Some(chars.outgoing.clone());
+    let rssi = device.rssi().await.ok().flatten();
+    tracing::info!(%address, rssi = ?rssi, "Bluetooth link to the camera up (rssi = last advert, dBm)");
+    *was_up = true;
     sink.connected(model);
-    pin_mut!(events, incoming);
+    pin_mut!(events);
+    let mut tick = tokio::time::interval(STATE_REFRESH);
+    tick.tick().await; // the first tick is immediate; the subscribe just sent a dump
+    let mut refreshes: u64 = 0;
     let status = futures::stream::iter(status).flatten();
     pin_mut!(status);
     loop {
@@ -269,6 +353,26 @@ async fn connect_once(
                 Some(bytes) => sink.incoming(&bytes),
                 None => return Ok("the camera's notifications ended".into()),
             },
+            why = async {
+                tokio::select! {
+                    _ = refresh.notified() => "write read-back",
+                    _ = tick.tick() => "periodic",
+                }
+            } => {
+                // A state dump = re-subscribe: drop the stream (BlueZ StopNotify), subscribe again.
+                drop(std::mem::replace(&mut incoming, Box::pin(futures::stream::empty())));
+                let t0 = std::time::Instant::now();
+                incoming = Box::pin(
+                    chars
+                        .incoming
+                        .notify()
+                        .await
+                        .context("cannot re-subscribe to Incoming Camera Control")?,
+                );
+                tick.reset();
+                refreshes += 1;
+                tracing::debug!(why, refreshes, ms = t0.elapsed().as_millis() as u64, "asked the camera for a state dump");
+            }
             Some(v) = status.next() => {
                 if let Some(&flags) = v.first() {
                     sink.status(flags);
@@ -449,6 +553,17 @@ pub async fn scan(secs: u64) -> Result<Vec<(Address, String)>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_reconnect_backoff_doubles_up_to_30_s_45() {
+        let mut d = RECONNECT_DELAY;
+        let mut seen = vec![d.as_secs()];
+        for _ in 0..6 {
+            d = next_reconnect_delay(d);
+            seen.push(d.as_secs());
+        }
+        assert_eq!(seen, vec![3, 6, 12, 24, 30, 30, 30]);
+    }
 
     #[test]
     fn the_pin_is_six_digits_45() {

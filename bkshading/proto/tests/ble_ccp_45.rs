@@ -486,3 +486,40 @@ fn a_zero_step_and_an_empty_request_plan_nothing_45() {
     .unwrap();
     assert!(plan.is_empty());
 }
+
+#[test]
+fn the_cameras_state_report_is_op_2_and_is_a_value_45() {
+    // Live Pocket 4K (shading#45 comment 7700327131): the state dump on subscribe carries op 2,
+    // e.g. shutter speed `01 0c 03 02 64 00 00 00` = 1/100.
+    let packet = [255u8, 8, 0, 0, 0x01, 0x0c, 0x03, 0x02, 0x64, 0, 0, 0];
+    let got: Vec<Command> = decode_all(&packet)
+        .into_iter()
+        .map(|r| r.unwrap())
+        .collect();
+    assert_eq!(
+        got,
+        vec![cmd(255, 1, 12, Operation::Report, Value::I32(vec![100]))]
+    );
+    assert_eq!(got[0].encode().unwrap(), packet.to_vec());
+    let mut m = BleModel::new();
+    assert!(m.apply(&got[0]));
+    assert_eq!(m.int(params::SHUTTER_SPEED), Some(100));
+    // An offset is not a value: it never lands in the model.
+    assert!(!m.apply(&Command::offset(params::ISO, Value::I32(vec![100]))));
+    assert_eq!(m.int(params::ISO), None);
+}
+
+#[test]
+fn the_wb_write_is_the_packet_that_changed_wb_live_45() {
+    // `ff 08 00 00 01 02 02 00 <kelvin LE i16> <tint LE i16>` changed WB on the Pocket 4K.
+    let w = BleWrite::WhiteBalance {
+        kelvin: 5000,
+        tint: Some(-4),
+    };
+    let k = 5000i16.to_le_bytes();
+    let t = (-4i16).to_le_bytes();
+    assert_eq!(
+        w.command().encode().unwrap(),
+        vec![0xff, 0x08, 0, 0, 0x01, 0x02, 0x02, 0x00, k[0], k[1], t[0], t[1]]
+    );
+}

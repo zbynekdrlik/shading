@@ -21,6 +21,9 @@ anyhow = "1"
 clap = { version = "4", features = ["derive", "env"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# BlueZ is Linux only: on other targets (the service's Windows check) `ble` enables nothing.
 # shading#45 (owner exception 14.12.2026, gimbal handheld only): the Bluetooth LE transport.
 # `bluer` = the official BlueZ bindings (GATT client + the pairing agent). libdbus is built
 # VENDORED (static, from source by the `cc` crate): the aarch64 cross-build needs no target

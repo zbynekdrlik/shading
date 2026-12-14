@@ -12,7 +12,7 @@
 //! reported per parameter ([`BleModel`]) — no polling, no read floor. A write is confirmed when the
 //! camera's own notifications show the written value; keys it never confirms are `notApplied`.
 
-#[cfg(feature = "ble")]
+#[cfg(all(feature = "ble", target_os = "linux"))]
 pub mod bluez;
 
 use std::fmt;
@@ -35,10 +35,16 @@ use super::drift::{self, DriftTracker, Unsettled};
 use super::reads::wall_clock_ms;
 use super::ApplyOutcome;
 
-/// How long a write waits for the camera to notify the written values back. The iris travels
-/// (~220-340 ms on REST, live 2026-11) and BLE notifications follow within a connection interval,
-/// so 1.5 s leaves room without stretching a press much past the REST relay's own.
+/// How long a write waits for a camera state dump that shows the written values. The camera does
+/// NOT echo a write (live Pocket 4K, shading#45 comment 7700327131: no notification within 4 s of a
+/// WB write), so after the writes the relay asks for a fresh state dump ([`BleLink::request_state`])
+/// and judges the write from it. The iris travels (~220-340 ms on REST, live 2026-11), so a dump
+/// that does not show the written values yet is asked again until this bound.
 pub const BLE_READBACK_WAIT_MS: u64 = 1500;
+/// A state dump is complete when no packet arrived for this long after its first one.
+pub const BLE_DUMP_QUIET_MS: u64 = 150;
+/// The pause before asking again after a complete dump that did not show every written value.
+pub const BLE_REDUMP_GAP_MS: u64 = 300;
 
 /// A write that could not reach the camera over BLE.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,6 +53,8 @@ pub enum BleLinkError {
     NotConnected,
     /// The connection is up but the write failed (the GATT write was refused or timed out).
     Write(String),
+    /// The writes went out but the camera sent no state to judge them by within the bound.
+    NoState,
 }
 
 impl fmt::Display for BleLinkError {
@@ -56,16 +64,24 @@ impl fmt::Display for BleLinkError {
                 "camera offline: no Bluetooth connection to the camera, nothing written",
             ),
             BleLinkError::Write(e) => write!(f, "Bluetooth write to the camera failed: {e}"),
+            BleLinkError::NoState => f.write_str(
+                "camera not answering: the write went out over Bluetooth but the camera sent no \
+                 state to confirm it",
+            ),
         }
     }
 }
 
 impl std::error::Error for BleLinkError {}
 
-/// The radio: writes one Camera Control packet to the Outgoing characteristic. Blocking (the
-/// session runs in `spawn_blocking`, like the REST client).
+/// The radio. Blocking (the session runs in `spawn_blocking`, like the REST client).
 pub trait BleLink: Send + Sync {
+    /// Writes one Camera Control packet to the Outgoing characteristic.
     fn write_control(&self, packet: &[u8]) -> std::result::Result<(), BleLinkError>;
+    /// Asks the camera for a fresh dump of its whole state on the Incoming characteristic (the
+    /// camera sends it on subscribe, op 2; BlueZ: re-subscribe). Returns at once; the dump arrives
+    /// through [`BleSink::incoming`].
+    fn request_state(&self) -> std::result::Result<(), BleLinkError>;
 }
 
 #[derive(Debug, Default)]
@@ -78,6 +94,8 @@ struct LinkState {
     seen_stops: Option<(f64, f64)>,
     /// Bumped on every notified packet, so a waiter knows something new arrived.
     updates: u64,
+    /// When the last packet arrived (a dump is complete after [`BLE_DUMP_QUIET_MS`] of quiet).
+    last_update: Option<Instant>,
     /// The last ND value logged (it is not on the wire).
     nd_logged: Option<f64>,
 }
@@ -174,6 +192,7 @@ impl BleSink {
             }
         }
         s.updates += 1;
+        s.last_update = Some(Instant::now());
         drop(s);
         self.shared.changed.notify_all();
     }
@@ -333,7 +352,7 @@ impl BleSession {
     }
 
     fn write_and_confirm(&self, req: &SetRequest) -> Result<ApplyOutcome> {
-        let (basis, grid, before_f, before_updates) = {
+        let (basis, grid, before_f) = {
             let s = lock(&self.shared.state);
             if !s.connected {
                 return Err(BleLinkError::NotConnected.into());
@@ -343,7 +362,6 @@ impl BleSession {
                 BleWriteBasis::from_model(&s.model, &grid),
                 grid,
                 s.model.fnumber(),
-                s.updates,
             )
         };
         let plan = plan_ble_writes(req, &basis)?;
@@ -361,9 +379,9 @@ impl BleSession {
         }
         let stepped = req.aperture_step.is_some_and(|s| s != 0);
         let deadline = Instant::now() + self.readback_wait;
-        let mut s = lock(&self.shared.state);
-        let confirmed = |s: &LinkState| -> bool {
-            if s.updates == before_updates && !plan.is_empty() {
+        let quiet = Duration::from_millis(BLE_DUMP_QUIET_MS);
+        let confirmed = |s: &LinkState, since: u64| -> bool {
+            if s.updates == since {
                 return false;
             }
             let (p, _) = ble_params_and_caps(&s.model, &grid);
@@ -371,15 +389,46 @@ impl BleSession {
             let step = !stepped || iris_moved(before_f, s.model.fnumber()) == Some(true);
             values && step
         };
-        while s.connected && !plan.is_empty() && !confirmed(&s) {
+        // The camera does not echo a write: judge it from a fresh state dump, asked again while
+        // the dump does not show the written values yet (a travelling iris) and time is left.
+        let mut since = lock(&self.shared.state).updates;
+        let mut dumps = 0u32;
+        let mut any_state = plan.is_empty();
+        if !plan.is_empty() {
+            link.request_state()?;
+            dumps += 1;
+        }
+        let mut s = lock(&self.shared.state);
+        while s.connected && !plan.is_empty() {
+            any_state |= s.updates > since;
+            if confirmed(&s, since) {
+                break;
+            }
             let now = Instant::now();
             if now >= deadline {
                 break;
             }
+            let dump_done = s.updates > since && s.last_update.is_some_and(|t| now - t >= quiet);
+            if dump_done {
+                if now + Duration::from_millis(BLE_REDUMP_GAP_MS) >= deadline {
+                    break;
+                }
+                drop(s);
+                std::thread::sleep(Duration::from_millis(BLE_REDUMP_GAP_MS));
+                since = lock(&self.shared.state).updates;
+                link.request_state()?;
+                dumps += 1;
+                s = lock(&self.shared.state);
+                continue;
+            }
+            let wake = match s.last_update {
+                Some(t) if s.updates > since => (t + quiet).min(deadline),
+                _ => deadline,
+            };
             s = self
                 .shared
                 .changed
-                .wait_timeout(s, deadline - now)
+                .wait_timeout(s, wake.saturating_duration_since(now))
                 .unwrap_or_else(|p| p.into_inner())
                 .0;
         }
@@ -388,7 +437,14 @@ impl BleSession {
             tracing::warn!(set = %summarize_set_request(req), "Bluetooth link dropped during a write");
             return Err(BleLinkError::NotConnected.into());
         }
-        let all_seen = plan.is_empty() || confirmed(&s);
+        if !any_state {
+            tracing::warn!(
+                set = %summarize_set_request(req), dumps,
+                "Bluetooth write sent, but the camera sent no state to confirm it"
+            );
+            return Err(BleLinkError::NoState.into());
+        }
+        let all_seen = plan.is_empty() || confirmed(&s, since);
         let after_f = s.model.fnumber();
         let mut state = self.state_of(&s);
         drop(s);
@@ -435,7 +491,7 @@ impl BleSession {
         drop(drift);
         tracing::info!(
             set = %summarize_set_request(req), writes = plan.len(), confirmed = all_seen,
-            not_applied = ?state.not_applied, "Bluetooth SET applied"
+            dumps, not_applied = ?state.not_applied, "Bluetooth SET applied"
         );
         Ok(ApplyOutcome::Applied {
             count: plan.len(),

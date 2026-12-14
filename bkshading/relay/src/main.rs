@@ -204,7 +204,7 @@ async fn shutdown_signal() {
 
 /// The Bluetooth session and its link (shading#45). The name the camera shows in its Bluetooth
 /// menu is `shading <hostname>`.
-#[cfg(feature = "ble")]
+#[cfg(all(feature = "ble", target_os = "linux"))]
 fn ble_backend(raw_address: &str, capture_fps: Option<i64>) -> Result<Backend> {
     use bkshading_relay::transport::ble::bluez::{parse_address, BluezLink};
     use bkshading_relay::transport::ble::BleSession;
@@ -224,12 +224,12 @@ fn ble_backend(raw_address: &str, capture_fps: Option<i64>) -> Result<Backend> {
     Ok(session.into())
 }
 
-#[cfg(not(feature = "ble"))]
+#[cfg(not(all(feature = "ble", target_os = "linux")))]
 fn ble_backend(_raw_address: &str, _capture_fps: Option<i64>) -> Result<Backend> {
-    anyhow::bail!("this relay was built without the `ble` feature")
+    anyhow::bail!("this relay was built without Bluetooth LE (the `ble` feature, Linux only)")
 }
 
-#[cfg(feature = "ble")]
+#[cfg(all(feature = "ble", target_os = "linux"))]
 async fn run_command(cmd: Command) -> Result<()> {
     use bkshading_relay::transport::ble::bluez::{pair, parse_address, scan, PinSource};
     match cmd {
@@ -256,7 +256,7 @@ async fn run_command(cmd: Command) -> Result<()> {
     Ok(())
 }
 
-#[cfg(not(feature = "ble"))]
+#[cfg(not(all(feature = "ble", target_os = "linux")))]
 async fn run_command(_cmd: Command) -> Result<()> {
-    anyhow::bail!("this relay was built without the `ble` feature")
+    anyhow::bail!("this relay was built without Bluetooth LE (the `ble` feature, Linux only)")
 }

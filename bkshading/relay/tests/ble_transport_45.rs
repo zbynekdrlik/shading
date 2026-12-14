@@ -1,9 +1,10 @@
 //! shading#45: the relay's Bluetooth LE session against a fake camera on the other side of the
-//! `BleLink` trait — the ONLY replaced part. The fake answers each written Camera Control packet
-//! the way the protocol says a camera does: it notifies the value it now holds (snapped to its own
-//! lens step for the iris), or nothing when it keeps its value.
+//! `BleLink` trait — the ONLY replaced part. The fake behaves like the live Pocket 4K (shading#45
+//! comment 7700327131): a write changes the camera but is NOT echoed; the camera reports its whole
+//! state (op 2, one packet per parameter) when asked for a state dump (BlueZ: a re-subscribe).
 
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -18,19 +19,27 @@ use bkshading_relay::transport::ApplyOutcome;
 struct Body {
     ladder: Vec<f64>,
     iris: usize,
+    /// The AV the camera reports (differs from the ladder while the iris travels).
+    av: f64,
+    iso: i32,
+    kelvin: i16,
     tint: i16,
-    /// Parameters the camera keeps (never applies, never notifies).
+    shutter: i32,
+    /// Parameters the camera keeps (a write of them changes nothing).
     keeps: BTreeSet<Param>,
-    /// How long after a write the camera notifies.
+    /// How long after a dump request the dump starts, and the pause between its packets.
     delay: Duration,
+    gap: Duration,
+    /// The camera never sends a dump.
+    silent: bool,
     fail_writes: bool,
     /// Writes accepted before every later one fails (None = all accepted).
     fail_after: Option<usize>,
-    /// The link drops on the next write (after the packet went out).
+    /// The link drops right after the next write.
     drop_on_write: bool,
-    /// An iris write first passes the f-number halfway (in AV), then lands `travel` later.
+    /// An iris write first leaves the iris halfway (in AV), landing `travel` later.
     travel: Option<Duration>,
-    /// Auto WB: the camera first sends an unrelated packet, then its new WB `settle` later.
+    /// Auto WB moves the white balance only `settle` after the write.
     wb_settle: Option<Duration>,
 }
 
@@ -38,27 +47,141 @@ struct FakeCam {
     sink: BleSink,
     body: Arc<Mutex<Body>>,
     written: Mutex<Vec<Vec<u8>>>,
+    dumps: AtomicUsize,
 }
 
 fn av(f: f64) -> f64 {
     2.0 * f.log2()
 }
 
-fn notify(sink: &BleSink, cmd: Command) {
-    sink.incoming(&cmd.encode().unwrap());
+fn report(p: Param, v: Value) -> Command {
+    Command {
+        destination: 255,
+        param: p,
+        operation: Operation::Report,
+        value: v,
+    }
+}
+
+impl Body {
+    /// The camera's whole state as its dump sends it (ISO first, as the in-flight test needs).
+    fn dump(&self) -> Vec<Command> {
+        vec![
+            report(params::ISO, Value::I32(vec![self.iso])),
+            report(params::APERTURE_FSTOP, Value::Fixed16(vec![self.av])),
+            report(
+                params::WHITE_BALANCE,
+                Value::I16(vec![self.kelvin, self.tint]),
+            ),
+            report(params::SHUTTER_SPEED, Value::I32(vec![self.shutter])),
+            report(
+                params::RECORDING_FORMAT,
+                Value::I16(vec![25, 0, 3840, 2160, 0]),
+            ),
+            report(params::FOCUS, Value::Fixed16(vec![0.25])),
+        ]
+    }
+
+    fn set_iris(body: &Arc<Mutex<Body>>, i: usize) {
+        let mut b = body.lock().unwrap();
+        let target = av(b.ladder[i]);
+        b.iris = i;
+        match b.travel {
+            None => b.av = target,
+            Some(t) => {
+                b.av = (b.av + target) / 2.0;
+                let body = body.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(t);
+                    body.lock().unwrap().av = target;
+                });
+            }
+        }
+    }
+
+    /// Applies one written command, like the camera.
+    fn apply(body: &Arc<Mutex<Body>>, cmd: &Command) {
+        if body.lock().unwrap().keeps.contains(&cmd.param) {
+            return;
+        }
+        match (cmd.param, cmd.operation, &cmd.value) {
+            (p, Operation::Assign, Value::Fixed16(v)) if p == params::APERTURE_FSTOP => {
+                let want = 2f64.powf(v[0] / 2.0);
+                let i = {
+                    let b = body.lock().unwrap();
+                    b.ladder
+                        .iter()
+                        .enumerate()
+                        .min_by(|a, c| {
+                            (a.1 / want)
+                                .log2()
+                                .abs()
+                                .total_cmp(&(c.1 / want).log2().abs())
+                        })
+                        .unwrap()
+                        .0
+                };
+                Body::set_iris(body, i);
+            }
+            (p, Operation::Offset, Value::I16(v)) if p == params::APERTURE_ORDINAL => {
+                let (cur, n) = {
+                    let b = body.lock().unwrap();
+                    (b.iris as i64, b.ladder.len() as i64)
+                };
+                let next = (cur + v[0] as i64).clamp(0, n - 1) as usize;
+                if next as i64 != cur {
+                    Body::set_iris(body, next);
+                }
+            }
+            (p, Operation::Assign, Value::I32(v)) if p == params::ISO => {
+                body.lock().unwrap().iso = v[0]
+            }
+            (p, Operation::Assign, Value::I32(v)) if p == params::SHUTTER_SPEED => {
+                body.lock().unwrap().shutter = v[0]
+            }
+            (p, Operation::Assign, Value::I16(v)) if p == params::WHITE_BALANCE => {
+                let mut b = body.lock().unwrap();
+                b.kelvin = v[0];
+                if let Some(&t) = v.get(1) {
+                    b.tint = t;
+                }
+            }
+            (p, Operation::Assign, _) if p == params::AUTO_WB => {
+                let settle = body.lock().unwrap().wb_settle;
+                match settle {
+                    None => body.lock().unwrap().kelvin = 4800,
+                    Some(t) => {
+                        let body = body.clone();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(t);
+                            body.lock().unwrap().kelvin = 4800;
+                        });
+                    }
+                }
+            }
+            other => panic!("the fake camera does not model {other:?}"),
+        }
+    }
 }
 
 impl FakeCam {
     fn new(sink: BleSink) -> Arc<Self> {
+        let ladder = vec![4.4, 5.2, 5.6, 6.2, 6.7, 7.3, 8.0]; // the live cam5 ladder at 108 mm
+        let av0 = av(ladder[2]);
         Arc::new(FakeCam {
             sink,
             body: Arc::new(Mutex::new(Body {
-                // The live cam5 ladder at 108 mm (shading#6).
-                ladder: vec![4.4, 5.2, 5.6, 6.2, 6.7, 7.3, 8.0],
+                ladder,
                 iris: 2,
+                av: av0,
+                iso: 1250,
+                kelvin: 5600,
                 tint: 0,
+                shutter: 100,
                 keeps: BTreeSet::new(),
                 delay: Duration::from_millis(5),
+                gap: Duration::from_millis(1),
+                silent: false,
                 fail_writes: false,
                 fail_after: None,
                 drop_on_write: false,
@@ -66,27 +189,16 @@ impl FakeCam {
                 wb_settle: None,
             })),
             written: Mutex::new(Vec::new()),
+            dumps: AtomicUsize::new(0),
         })
     }
 
-    /// The initial payload a camera sends once the link is up.
+    /// The link comes up and the subscribe's state dump arrives.
     fn power_up(&self) {
-        self.sink.connected(Some("Pocket Cinema Camera 6K".into()));
-        let b = self.body.lock().unwrap();
-        let f = b.ladder[b.iris];
-        drop(b);
-        for c in [
-            Command::assign(params::APERTURE_FSTOP, Value::Fixed16(vec![av(f)])),
-            Command::assign(params::ISO, Value::I32(vec![1250])),
-            Command::assign(params::WHITE_BALANCE, Value::I16(vec![5600, 0])),
-            Command::assign(params::SHUTTER_SPEED, Value::I32(vec![100])),
-            Command::assign(
-                params::RECORDING_FORMAT,
-                Value::I16(vec![25, 0, 3840, 2160, 0]),
-            ),
-            Command::assign(params::FOCUS, Value::Fixed16(vec![0.25])),
-        ] {
-            notify(&self.sink, c);
+        self.sink.connected(Some("Pocket Cinema Camera 4K".into()));
+        let dump = self.body.lock().unwrap().dump();
+        for c in dump {
+            self.sink.incoming(&c.encode().unwrap());
         }
     }
 
@@ -99,58 +211,18 @@ impl FakeCam {
             .collect()
     }
 
-    /// What the camera notifies for a written command (None = it keeps its value, says nothing).
-    fn answer(body: &mut Body, cmd: &Command) -> Option<Command> {
-        if body.keeps.contains(&cmd.param) {
-            return None;
-        }
-        match (cmd.param, cmd.operation, &cmd.value) {
-            (p, Operation::Assign, Value::Fixed16(v)) if p == params::APERTURE_FSTOP => {
-                let want = 2f64.powf(v[0] / 2.0);
-                let (i, _) = body
-                    .ladder
-                    .iter()
-                    .enumerate()
-                    .min_by(|a, b| {
-                        (a.1 / want)
-                            .log2()
-                            .abs()
-                            .total_cmp(&(b.1 / want).log2().abs())
-                    })
-                    .unwrap();
-                body.iris = i;
-                Some(Command::assign(
-                    params::APERTURE_FSTOP,
-                    Value::Fixed16(vec![av(body.ladder[i])]),
-                ))
-            }
-            (p, Operation::Offset, Value::I16(v)) if p == params::APERTURE_ORDINAL => {
-                let next = (body.iris as i64 + v[0] as i64).clamp(0, body.ladder.len() as i64 - 1);
-                if next as usize == body.iris {
-                    return None;
-                }
-                body.iris = next as usize;
-                Some(Command::assign(
-                    params::APERTURE_FSTOP,
-                    Value::Fixed16(vec![av(body.ladder[body.iris])]),
-                ))
-            }
-            (p, Operation::Assign, Value::I16(v)) if p == params::WHITE_BALANCE => {
-                if let Some(&t) = v.get(1) {
-                    body.tint = t;
-                }
-                Some(Command::assign(
-                    params::WHITE_BALANCE,
-                    Value::I16(vec![v[0], body.tint]),
-                ))
-            }
-            (p, Operation::Assign, _) if p == params::AUTO_WB => Some(Command::assign(
-                params::WHITE_BALANCE,
-                Value::I16(vec![4800, body.tint]),
-            )),
-            (_, Operation::Assign, _) => Some(cmd.clone()),
-            _ => None,
-        }
+    fn dumps(&self) -> usize {
+        self.dumps.load(Ordering::SeqCst)
+    }
+
+    /// A state dump, as the BlueZ link's periodic re-subscribe asks for it; waits until it is in.
+    fn dump_now(&self) {
+        self.request_state().unwrap();
+        let wait = {
+            let b = self.body.lock().unwrap();
+            b.delay + b.gap * 8 + Duration::from_millis(50)
+        };
+        std::thread::sleep(wait);
     }
 }
 
@@ -164,51 +236,37 @@ impl BleLink for FakeCam {
             }
         }
         self.written.lock().unwrap().push(packet.to_vec());
+        for c in decode_all(packet) {
+            Body::apply(&self.body, &c.unwrap());
+        }
         if self.body.lock().unwrap().drop_on_write {
             let sink = self.sink.clone();
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(20));
                 sink.disconnected("test: the link dropped");
             });
-            return Ok(());
         }
-        let cmds: Vec<Command> = decode_all(packet).into_iter().map(|r| r.unwrap()).collect();
+        // No echo: the camera does not notify a written value (live, comment 7700327131).
+        Ok(())
+    }
+
+    fn request_state(&self) -> Result<(), BleLinkError> {
+        self.dumps.fetch_add(1, Ordering::SeqCst);
         let body = self.body.clone();
         let sink = self.sink.clone();
         std::thread::spawn(move || {
-            let delay = body.lock().unwrap().delay;
+            let (delay, gap, silent) = {
+                let b = body.lock().unwrap();
+                (b.delay, b.gap, b.silent)
+            };
+            if silent {
+                return;
+            }
             std::thread::sleep(delay);
-            for c in cmds {
-                let before = {
-                    let b = body.lock().unwrap();
-                    b.ladder[b.iris]
-                };
-                let answer = FakeCam::answer(&mut body.lock().unwrap(), &c);
-                let Some(a) = answer else { continue };
-                let (travel, wb_settle) = {
-                    let b = body.lock().unwrap();
-                    (b.travel, b.wb_settle)
-                };
-                if let (Some(t), true) = (travel, a.param == params::APERTURE_FSTOP) {
-                    let Value::Fixed16(v) = &a.value else {
-                        unreachable!()
-                    };
-                    let mid = (av(before) + v[0]) / 2.0;
-                    notify(
-                        &sink,
-                        Command::assign(params::APERTURE_FSTOP, Value::Fixed16(vec![mid])),
-                    );
-                    std::thread::sleep(t);
-                }
-                if let (Some(t), true) = (wb_settle, c.param == params::AUTO_WB) {
-                    // Something else first (the gimbal's focus), the settled WB later.
-                    notify(
-                        &sink,
-                        Command::assign(params::FOCUS, Value::Fixed16(vec![0.25])),
-                    );
-                    std::thread::sleep(t);
-                }
-                notify(&sink, a);
+            let dump = body.lock().unwrap().dump();
+            for c in dump {
+                sink.incoming(&c.encode().unwrap());
+                std::thread::sleep(gap);
             }
         });
         Ok(())
@@ -257,13 +315,13 @@ fn no_link_is_offline_with_no_camera_link_and_writes_nothing_45() {
 }
 
 #[test]
-fn the_notified_values_are_the_relay_state_45() {
+fn the_state_dump_is_the_relay_state_45() {
     let (s, _cam) = online();
     let st = s.read_state();
     assert!(st.online);
     assert_eq!(st.offline_reason, None);
-    assert_eq!(st.camera.as_deref(), Some("Pocket Cinema Camera 6K"));
-    assert_eq!(s.detect().as_deref(), Some("Pocket Cinema Camera 6K"));
+    assert_eq!(st.camera.as_deref(), Some("Pocket Cinema Camera 4K"));
+    assert_eq!(s.detect().as_deref(), Some("Pocket Cinema Camera 4K"));
     assert!((st.params.aperture_av.unwrap() - av(5.6)).abs() < 1e-3);
     assert_eq!(st.params.iso, Some(1250));
     assert_eq!(st.params.kelvin, Some(5600));
@@ -277,8 +335,9 @@ fn the_notified_values_are_the_relay_state_45() {
 }
 
 #[test]
-fn a_write_is_the_packet_and_is_confirmed_by_the_cameras_notification_45() {
+fn a_write_is_the_packet_and_is_confirmed_by_a_fresh_state_dump_45() {
     let (s, cam) = online();
+    assert_eq!(cam.dumps(), 0);
     let t0 = Instant::now();
     let (count, st) = applied(
         s.submit(&SetRequest {
@@ -288,7 +347,9 @@ fn a_write_is_the_packet_and_is_confirmed_by_the_cameras_notification_45() {
         })
         .unwrap(),
     );
-    // Confirmed by the notifications, long before the 400 ms read-back bound.
+    // The camera echoes nothing: the relay asked for a state dump and judged the write from it,
+    // long before the 400 ms read-back bound.
+    assert_eq!(cam.dumps(), 1);
     assert!(
         t0.elapsed() < Duration::from_millis(300),
         "{:?}",
@@ -455,10 +516,8 @@ fn a_failed_gatt_write_is_camera_not_answering_45() {
 fn a_change_on_the_camera_body_is_an_outside_change_45() {
     let (s, cam) = online();
     assert!(s.read_state().outside_changes.is_empty()); // the baseline
-    notify(
-        &cam.sink,
-        Command::assign(params::ISO, Value::I32(vec![1000])),
-    );
+    cam.body.lock().unwrap().iso = 1000; // turned on the camera body
+    cam.dump_now(); // the link's periodic state dump
     let st = s.read_state();
     assert_eq!(st.outside_changes.len(), 1);
     let c = &st.outside_changes[0];
@@ -467,19 +526,22 @@ fn a_change_on_the_camera_body_is_an_outside_change_45() {
 }
 
 #[test]
-fn a_late_confirmation_of_the_relays_own_write_is_not_an_outside_change_45() {
+fn a_dump_after_the_read_back_bound_is_camera_not_answering_then_no_outside_change_45() {
     let (s, cam) = online();
     s.read_state(); // the baseline
     cam.body.lock().unwrap().delay = Duration::from_millis(700); // past the 400 ms read-back
-    let (_, st) = applied(
-        s.submit(&SetRequest {
+    let err = s
+        .submit(&SetRequest {
             iso: Some(3200),
             ..Default::default()
         })
-        .unwrap(),
+        .unwrap_err();
+    // No state to judge by: never "the camera kept its value" (it did take it).
+    assert_eq!(
+        set_error_reason(&err),
+        Some((NotAppliedReason::CameraNotAnswering, None))
     );
-    assert_eq!(st.not_applied, vec!["iso".to_string()]);
-    std::thread::sleep(Duration::from_millis(600));
+    std::thread::sleep(Duration::from_millis(600)); // the late dump arrives
     let st = s.read_state();
     assert_eq!(st.params.iso, Some(3200));
     assert!(st.outside_changes.is_empty(), "{:?}", st.outside_changes);
@@ -533,8 +595,12 @@ fn the_http_api_serves_a_ble_camera_like_a_rest_one_45() {
 fn a_read_during_the_relays_own_write_is_not_compared_45() {
     let (s, cam) = online();
     s.read_state(); // the baseline
-                    // ISO lands at once; the camera keeps Kelvin, so the write waits out its read-back bound.
-    cam.body.lock().unwrap().keeps.insert(params::WHITE_BALANCE);
+                    // ISO is the dump's first packet; the camera keeps Kelvin, so the write waits out its bound.
+    {
+        let mut b = cam.body.lock().unwrap();
+        b.keeps.insert(params::WHITE_BALANCE);
+        b.gap = Duration::from_millis(60);
+    }
     let s2 = s.clone();
     let w = std::thread::spawn(move || {
         s2.submit(&SetRequest {
@@ -567,6 +633,7 @@ fn an_iris_confirmed_mid_travel_is_not_an_outside_change_when_it_lands_45() {
     // Confirmed on the halfway value (it moved more than the 0.05 f-number tolerance).
     assert!(st.not_applied.is_empty(), "{:?}", st.not_applied);
     std::thread::sleep(Duration::from_millis(400)); // the iris lands on f/6.2
+    cam.dump_now();
     let st = s.read_state();
     assert!((st.params.aperture_av.unwrap() - av(6.2)).abs() < 1e-3);
     assert!(st.outside_changes.is_empty(), "{:?}", st.outside_changes);
@@ -583,6 +650,7 @@ fn auto_white_balance_settling_after_the_answer_is_not_an_outside_change_45() {
     })
     .unwrap();
     std::thread::sleep(Duration::from_millis(350)); // the camera settles on 4800 K
+    cam.dump_now();
     let st = s.read_state();
     assert_eq!(st.params.kelvin, Some(4800));
     assert!(st.outside_changes.is_empty(), "{:?}", st.outside_changes);
@@ -608,7 +676,7 @@ fn a_write_that_fails_halfway_is_not_an_outside_change_later_45() {
         set_error_reason(&err),
         Some((NotAppliedReason::CameraNotAnswering, None))
     );
-    std::thread::sleep(Duration::from_millis(100)); // the camera confirms the ISO it got
+    cam.dump_now(); // the camera took the ISO
     let st = s.read_state();
     assert_eq!(st.params.iso, Some(800));
     assert!(st.outside_changes.is_empty(), "{:?}", st.outside_changes);
@@ -617,7 +685,11 @@ fn a_write_that_fails_halfway_is_not_an_outside_change_later_45() {
 #[test]
 fn a_link_that_drops_during_a_write_is_camera_offline_45() {
     let (s, cam) = online();
-    cam.body.lock().unwrap().drop_on_write = true;
+    {
+        let mut b = cam.body.lock().unwrap();
+        b.drop_on_write = true;
+        b.silent = true; // the dump never comes: the link is gone
+    }
     let err = s
         .submit(&SetRequest {
             iso: Some(800),
@@ -638,4 +710,61 @@ fn a_link_before_the_cameras_first_values_is_not_online_45() {
     let st = s.read_state();
     assert!(!st.online);
     assert_eq!(st.offline_reason, Some(OfflineReason::NoCameraLink));
+}
+
+#[test]
+fn a_camera_that_sends_no_state_is_camera_not_answering_never_kept_value_45() {
+    let (s, cam) = online();
+    cam.body.lock().unwrap().silent = true;
+    let err = s
+        .submit(&SetRequest {
+            kelvin: Some(3200),
+            ..Default::default()
+        })
+        .unwrap_err();
+    assert_eq!(
+        set_error_reason(&err),
+        Some((NotAppliedReason::CameraNotAnswering, None))
+    );
+    assert_eq!(set_error_status(&err), axum::http::StatusCode::BAD_GATEWAY);
+    // The packet went out (the camera may well hold it).
+    assert_eq!(cam.written().len(), 1);
+}
+
+#[test]
+fn a_dump_that_misses_the_travelling_iris_is_asked_again_45() {
+    // The real read-back bound (1.5 s): room for a second dump after the first one's quiet gap.
+    let s = Arc::new(BleSession::new("0.2.20-test"));
+    let cam = FakeCam::new(s.sink());
+    s.set_link(cam.clone());
+    cam.power_up(); // f/5.6
+                    // The iris starts moving only after the first dump (~5-160 ms): the write itself is a no-op
+                    // in the fake, and the iris lands 200 ms after the press.
+    cam.body
+        .lock()
+        .unwrap()
+        .keeps
+        .insert(params::APERTURE_ORDINAL);
+    let body = cam.body.clone();
+    let lands = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        body.lock().unwrap().av = av(6.2);
+    });
+    let t0 = Instant::now();
+    let (_, st) = applied(
+        s.submit(&SetRequest {
+            aperture_step: Some(1),
+            ..Default::default()
+        })
+        .unwrap(),
+    );
+    lands.join().unwrap();
+    assert!(st.not_applied.is_empty(), "{:?}", st.not_applied);
+    assert!((st.params.aperture_av.unwrap() - av(6.2)).abs() < 1e-3);
+    assert_eq!(cam.dumps(), 2);
+    assert!(
+        t0.elapsed() < Duration::from_millis(1000),
+        "{:?}",
+        t0.elapsed()
+    );
 }

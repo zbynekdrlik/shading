@@ -33,7 +33,8 @@ impl BleModel {
     /// (or a device-specific operation) says nothing about the current value and is ignored.
     /// Returns whether the model changed.
     pub fn apply(&mut self, cmd: &Command) -> bool {
-        if cmd.operation != Operation::Assign {
+        // A value: an assign or the camera's report (op 2, its state dump). An offset is not one.
+        if !matches!(cmd.operation, Operation::Assign | Operation::Report) {
             return false;
         }
         self.seq += 1;

@@ -111,6 +111,10 @@ pub enum Operation {
     Assign,
     /// 1: the values are signed offsets added to the current values.
     Offset,
+    /// 2: the camera REPORTING its current value. Reserved in the PDF, but a Pocket 4K sends its
+    /// whole state this way on subscribe (live, shading#45 comment 7700327131: shutter
+    /// `01 0c 03 02 64 00 00 00`).
+    Report,
     /// Anything else (reserved / device specific), kept so a packet still decodes.
     Other(u8),
 }
@@ -120,6 +124,7 @@ impl Operation {
         match self {
             Operation::Assign => 0,
             Operation::Offset => 1,
+            Operation::Report => 2,
             Operation::Other(b) => b,
         }
     }
@@ -127,6 +132,7 @@ impl Operation {
         match b {
             0 => Operation::Assign,
             1 => Operation::Offset,
+            2 => Operation::Report,
             b => Operation::Other(b),
         }
     }
