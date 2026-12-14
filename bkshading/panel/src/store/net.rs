@@ -168,12 +168,16 @@ pub async fn ble_action(
     let started = now_ms();
     match fetch_text(method, &url, Some(body.to_string()), None).await {
         Ok(a) => {
+            // The service answers 200; the outcome is in the typed answer.
+            let answer: Option<bkshading_proto::bluetooth::BleActionAnswer> =
+                serde_json::from_str(&a.text).ok();
             leptos::logging::log!(
-                "[bluetooth] {id} {method} {tail} -> {} in {:.0} ms",
+                "[bluetooth] {id} {method} {tail} -> {} {:?} in {:.0} ms",
                 a.status,
+                answer.as_ref().map(|x| (x.ok, x.refusal, x.restarting)),
                 now_ms() - started
             );
-            serde_json::from_str(&a.text).ok()
+            answer
         }
         Err(e) => {
             leptos::logging::log!("[bluetooth] {id} {method} {tail} failed: {e}");

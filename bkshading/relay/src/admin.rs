@@ -28,7 +28,9 @@ use bkshading_proto::bluetooth::{
     TransportRequest,
 };
 
-use rootfs::{env_value, env_with_transport, with_rw_root, write_atomic, RootFs, WindowError};
+use rootfs::{
+    env_value, env_with_transport, with_rw_root, write_atomic, RootFs, RootMode, WindowError,
+};
 
 /// The relay's env file (camera-box writes it; the unit loads it with `EnvironmentFile=-`).
 pub const RELAY_ENV_FILE: &str = "/etc/bkshading/relay.env";
@@ -186,16 +188,20 @@ pub struct ScannedDevice {
     /// Its signal strength; BlueZ reports one only for a device heard during the running
     /// discovery, so `None` = a cached device that may be off or far away.
     pub rssi: Option<i16>,
+    /// BlueZ holds a link to it now (it keeps one after the relay exits): such a camera stops
+    /// advertising, so it has no RSSI, yet it is right here.
+    pub connected: bool,
 }
 
-/// The cameras a scan offers: Blackmagic cameras heard during this discovery, strongest first.
-/// A cached device that was not heard is left out (it would offer a false choice).
+/// The cameras a scan offers: Blackmagic cameras heard during this discovery (or connected now),
+/// strongest first, connected ones before the rest. A cached device that was neither heard nor is
+/// connected is left out (it would offer a false choice).
 pub fn cameras_in_range(devices: Vec<ScannedDevice>) -> Vec<BleCamera> {
     let mut heard: Vec<ScannedDevice> = devices
         .into_iter()
-        .filter(|d| d.camera_service && d.rssi.is_some())
+        .filter(|d| d.camera_service && (d.rssi.is_some() || d.connected))
         .collect();
-    heard.sort_by_key(|d| std::cmp::Reverse(d.rssi));
+    heard.sort_by_key(|d| (std::cmp::Reverse(d.connected), std::cmp::Reverse(d.rssi)));
     heard
         .into_iter()
         .map(|d| BleCamera {
@@ -241,6 +247,12 @@ impl PinGate {
                     timeout_s = timeout.as_secs(),
                     "no PIN from the panel in time"
                 );
+                // Off `waiting-for-pin` under the same lock: a PIN sent from now on is refused
+                // (`not-waiting-for-pin`), never accepted and dropped while BlueZ gives up.
+                if let Some(p) = g.pairing.as_mut().filter(|p| p.gen == self.gen) {
+                    p.phase = PairingPhase::Checking;
+                    p.since = Instant::now();
+                }
                 return None;
             }
             g = self
@@ -447,7 +459,18 @@ impl BleAdmin {
             }
             g.busy = true;
         }
-        let answer = self.switch_inner(req);
+        // A panic in the scan or the env write must not leave the relay busy for good (`with_rw_root`
+        // already closed its window before the panic left it).
+        let answer =
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.switch_inner(req)))
+            {
+                Ok(a) => a,
+                Err(p) => {
+                    tracing::error!("the transport switch panicked: the relay takes actions again");
+                    self.shared.lock().busy = false;
+                    std::panic::resume_unwind(p);
+                }
+            };
         if answer.1.restarting {
             // Stays busy: the process exits a moment later, and a pairing started in that gap
             // would be killed inside its rw window.
@@ -615,6 +638,8 @@ struct PairJob {
 struct PairGuard<'a> {
     job: &'a PairJob,
     done: bool,
+    /// The root's mode before the job (a root it found ro and left rw is named).
+    root_before: Option<RootMode>,
 }
 
 impl Drop for PairGuard<'_> {
@@ -626,10 +651,18 @@ impl Drop for PairGuard<'_> {
         if let Some(l) = &self.job.link {
             l.resume();
         }
+        let left_rw =
+            self.root_before == Some(RootMode::Ro) && self.job.root.mode() == Ok(RootMode::Rw);
+        let error = if left_rw {
+            tracing::error!("THE ROOT IS STILL READ-WRITE after the panicked pairing");
+            PairingError::RootLeftRw
+        } else {
+            PairingError::Other
+        };
         let mut g = self.job.shared.lock();
         if let Some(p) = g.pairing.as_mut().filter(|p| p.gen == self.job.gen) {
             p.phase = PairingPhase::Failed;
-            p.error = Some(PairingError::Other);
+            p.error = Some(error);
             p.since = Instant::now();
         }
         g.busy = false;
@@ -643,6 +676,7 @@ impl PairJob {
         let mut guard = PairGuard {
             job: &self,
             done: false,
+            root_before: self.root.mode().ok(),
         };
         if let Some(l) = &self.link {
             tracing::info!("pausing the relay's Bluetooth link for the pairing");

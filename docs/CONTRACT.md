@@ -98,6 +98,9 @@ floor camera-box's own CI builds had. A box with an older glibc cannot run them.
     `Restart=on-failure` (or `always`) and load relay.env with `EnvironmentFile=`, which systemd
     re-reads at every start. A unit without a restart on failure leaves the relay stopped.
   - The relay never restarts `bluetoothd`.
+  - **A cambox serves none of this:** a relay on a box with `/usr/local/bin/camera-box` has no
+    Bluetooth routes (404) and reports `"bluetooth": null`; it never remounts that root nor writes
+    its relay.env. Only the handheld Orange does.
 - **Camera transport (since v0.2.0, shading#6 — breaking).** The relay no longer uses `gphoto2`
   or PTP. It drives the camera through the official Blackmagic REST API, over the camera's own
   USB-C network link (CDC-NCM, Camera OS 9.x), with no authentication:

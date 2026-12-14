@@ -84,6 +84,10 @@ struct FakeRadio {
     bond_on_disk: bool,
     /// The radio glue panics at the PIN moment (a bug in it).
     panics: bool,
+    /// The scan panics.
+    scan_panics: bool,
+    /// How long BlueZ takes to give up after the PIN wait ran out.
+    after_timeout: Duration,
 }
 
 impl FakeRadio {
@@ -97,6 +101,8 @@ impl FakeRadio {
             during: Mutex::new(Vec::new()),
             bond_on_disk: true,
             panics: false,
+            scan_panics: false,
+            after_timeout: Duration::ZERO,
         })
     }
 }
@@ -116,13 +122,19 @@ impl BleRadio for FakeRadio {
             panic!("radio glue bug (test)");
         }
         match pin.wait(timeout) {
-            None => Err(PairFailure::PinTimeout),
+            None => {
+                std::thread::sleep(self.after_timeout);
+                Err(PairFailure::PinTimeout)
+            }
             Some(p) if p != PIN => Err(PairFailure::Rejected("AuthenticationFailed".into())),
             Some(_) if !self.bond_on_disk => Err(PairFailure::BondNotStored("no key".into())),
             Some(_) => Ok(()),
         }
     }
     fn scan(&self, _secs: u64) -> Result<Vec<BleCamera>, String> {
+        if self.scan_panics {
+            panic!("scan glue bug (test)");
+        }
         Ok(self.scan.clone())
     }
 }
@@ -815,6 +827,7 @@ fn a_scan_offers_only_cameras_heard_now_strongest_first_45() {
         name: format!("n{a}"),
         camera_service: svc,
         rssi,
+        connected: false,
     };
     let got = cameras_in_range(vec![
         dev("A", true, Some(-80)),
@@ -824,6 +837,90 @@ fn a_scan_offers_only_cameras_heard_now_strongest_first_45() {
     ]);
     assert_eq!(got, vec![cam("D", "nD"), cam("A", "nA")]);
     assert!(cameras_in_range(vec![dev("B", true, None)]).is_empty());
+    // A camera BlueZ still holds a link to (after the relay's restart) no longer advertises: it has
+    // no RSSI, yet it is the camera right here, offered first.
+    let held = ScannedDevice {
+        connected: true,
+        ..dev("E", true, None)
+    };
+    let got = cameras_in_range(vec![dev("A", true, Some(-50)), held]);
+    assert_eq!(got, vec![cam("E", "nE"), cam("A", "nA")]);
+}
+
+/// Re-review: a PIN sent after the wait ran out (while BlueZ still gives up) is refused, never
+/// accepted and dropped.
+#[test]
+fn a_pin_after_the_wait_ran_out_is_refused_45() {
+    let r = rig_with(RelayTransport::Ble, Some(CAM), FakeRoot::ro(), |c| {
+        c.after_timeout = Duration::from_millis(300)
+    });
+    let r = Rig {
+        admin: Arc::new(
+            BleAdmin::new(
+                RelayTransport::Ble,
+                Some(CAM.into()),
+                Some(r.radio.clone() as Arc<dyn BleRadio>),
+                r.root.clone(),
+            )
+            .with_env_file(&r.env)
+            .with_timing(AdminTiming {
+                pin_timeout: Duration::from_millis(50),
+                ..timing()
+            }),
+        ),
+        ..r
+    };
+    assert_eq!(
+        r.admin.start_pairing(&BlePairRequest { address: None }).0,
+        202
+    );
+    wait_phase(&r, PairingPhase::WaitingForPin);
+    wait_phase(&r, PairingPhase::Checking);
+    assert_eq!(pin(&r, "123456"), (409, Some(BleRefusal::NotWaitingForPin)));
+    assert_eq!(
+        wait_done(&r),
+        (PairingPhase::Failed, Some(PairingError::PinTimeout))
+    );
+}
+
+/// Re-review: a panicking scan does not leave the relay busy for good.
+#[test]
+fn a_panicking_switch_frees_the_relay_45() {
+    let r = rig_with(RelayTransport::Rest, Some(CAM), FakeRoot::ro(), |c| {
+        c.scan_panics = true
+    });
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        r.admin.switch_transport(&TransportRequest {
+            transport: RelayTransport::Ble,
+            ble_address: None,
+        })
+    }));
+    assert!(caught.is_err());
+    // Free again: a pairing starts.
+    assert_eq!(
+        r.admin.start_pairing(&BlePairRequest { address: None }).0,
+        202
+    );
+    wait_phase(&r, PairingPhase::WaitingForPin);
+    assert_eq!(pin(&r, "123456").0, 202);
+    assert_eq!(wait_done(&r).0, PairingPhase::Paired);
+}
+
+/// Re-review: a panicked pairing whose root stayed rw says so.
+#[test]
+fn a_panicked_pairing_that_left_the_root_rw_names_it_45() {
+    let root = FakeRoot::ro();
+    root.ro_fails.store(u32::MAX, Ordering::SeqCst);
+    let r = rig_with(RelayTransport::Ble, Some(CAM), root, |c| c.panics = true);
+    assert_eq!(
+        r.admin.start_pairing(&BlePairRequest { address: None }).0,
+        202
+    );
+    assert_eq!(
+        wait_done(&r),
+        (PairingPhase::Failed, Some(PairingError::RootLeftRw))
+    );
+    assert_eq!(r.link.events(), vec!["pause", "resume"]);
 }
 
 /// Review finding 7: a cambox serves no Bluetooth controls.

@@ -396,7 +396,8 @@ USB-C, so that ONE handheld's Orange Pi relay talks to the camera over Bluetooth
     present = off; its API is unauthenticated on the rig LAN, and its root/relay.env belong to
     camera-box). The pure halves of the BlueZ glue are `admin::pair_outcome` (a withheld PIN =
     `pin-timeout`, never `rejected`) and `admin::cameras_in_range` (only devices with an RSSI,
-    i.e. heard during the running discovery; strongest first). The pairing glue lives in
+    i.e. heard during the running discovery, or `connected`: BlueZ keeps a link after the relay
+    exits and a connected camera stops advertising; connected first, then strongest). The pairing glue lives in
     `transport/ble/bluez/pair.rs`; a pause also interrupts a connect in progress.
   - **The switch** writes `BKSHADING_TRANSPORT` + `BKSHADING_BLE_ADDRESS` into
     `/etc/bkshading/relay.env` in the same rw window (`env_with_transport`: first matching line
@@ -426,7 +427,8 @@ USB-C, so that ONE handheld's Orange Pi relay talks to the camera over Bluetooth
     `bluetooth.spec.js` on its OWN stub (`stub_relay.py --bluetooth`, :8778) + service (:8779,
     `e2e-ble-config.toml`). The stub answers `/api/state` 503 for 3 s after a restarting switch
     (so a post-switch wait needs 10 s: 3 s away + a 2 s poll) and `POST /__ble {"pinLate": true}`
-    answers the next PIN 409 `not-waiting-for-pin`. Ports 8780-8799 and 8810-8819 are taken on dev1 by other listeners:
+    answers the next PIN 409 `not-waiting-for-pin`. The 503 window lasts 3 s AND until one poll
+    saw it (`_ble_down_unseen`), so the away text is always observed. Ports 8780-8799 and 8810-8819 are taken on dev1 by other listeners:
     pick a free port with `ss -ltn` before adding an E2E instance. The service types an absent
     field as `null`, so the stub sees `{"address": null}` for a pair without an address.
   - UNVERIFIED in code: the live pairing on the Orange (main session, cam3-shading).

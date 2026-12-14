@@ -65,7 +65,7 @@ test("an Orange switches to Bluetooth and pairs by the PIN typed on the web, con
   await expect(dialog).toBeVisible();
   await expect(dialog.locator('[data-role="ble-note"]')).toContainText("Orange sa reštartuje a prejde na Bluetooth");
   await expect(dialog.locator('[data-role="ble-pair"]')).toBeDisabled();
-  await expect(dialog.locator('[data-role="ble-off"]')).toBeDisabled();
+  await expect(dialog.locator('[data-role="ble-on"]')).toBeDisabled();
   // Back: the next push shows the Orange on Bluetooth, on the block and in the dialog.
   await expect(dialog.locator('[data-role="ble-transport"]')).toHaveText(`Teraz: Bluetooth (kamera ${POCKET_4K})`, AFTER_RESTART);
   await expect(open).toHaveText("Bluetooth", AFTER_RESTART);

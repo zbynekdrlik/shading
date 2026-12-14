@@ -32,7 +32,8 @@ WITHOUT a camera or the real relay binary, so the E2E can drive the panel end-to
                          (switches at once instead of restarting; Bluetooth without an address takes
                          the one scanned camera or answers the `several-cameras` choice).
                          A switch that restarts the relay makes `GET /api/state` answer 503 for
-                         `BLE_RESTART_S` (the real relay exits and systemd starts it again).
+                         `BLE_RESTART_S` AND at least once (the real relay exits and systemd
+                         starts it again; "at least once" so a poller always sees it away).
   * GET  /__ble        -> the recorded Bluetooth action bodies `[[path, body], ...]`.
   * POST /__ble        -> `{"scan": [{address, name}, ...]}`: the cameras a scan finds;
                          `{"pinLate": true}`: the next PIN arrives after the relay stopped waiting
@@ -109,6 +110,8 @@ GOOD_PIN = "123456"
 # How long the relay is away after a switch (the real one exits 75, systemd restarts it in ~5 s).
 BLE_RESTART_S = 3.0
 _ble_down_until = 0.0
+# A restart window not yet seen by any `GET /api/state`.
+_ble_down_unseen = False
 _ble_pin_late = False
 
 
@@ -156,10 +159,11 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
-        global _gets
+        global _gets, _ble_down_unseen
         if self.path == "/api/state":
             with _lock:
-                if time.monotonic() < _ble_down_until:
+                if _ble_down_unseen or time.monotonic() < _ble_down_until:
+                    _ble_down_unseen = False
                     self._json(503, {"error": "relay restarting (stub)"})
                     return
                 _gets += 1
@@ -221,8 +225,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def _ble_restarting(self):
         """Under _lock: the relay goes away for BLE_RESTART_S and answers the switch."""
-        global _ble_down_until
+        global _ble_down_until, _ble_down_unseen
         _ble_down_until = time.monotonic() + BLE_RESTART_S
+        _ble_down_unseen = True
         self._json(200, {"ok": True, "restarting": True})
 
     def _ble_transport(self, body):
@@ -253,7 +258,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         global _state, _state_delay_ms, _write_delay_ms, _write_refuse, _write_reason, _step_av
-        global _ble_down_until, _ble_pin_late
+        global _ble_down_until, _ble_down_unseen, _ble_pin_late
         if _bluetooth and self.path == "/api/ble/pair":
             self._ble_pair(self._body())
         elif _bluetooth and self.path == "/api/ble/pin":
@@ -278,6 +283,7 @@ class Handler(BaseHTTPRequestHandler):
                 _ble_recorded.clear()
                 _ble_scan[:] = copy.deepcopy(BLE_SCAN)
                 _ble_down_until = 0.0
+                _ble_down_unseen = False
                 _ble_pin_late = False
                 _state_delay_ms = 0
                 _write_delay_ms = 0

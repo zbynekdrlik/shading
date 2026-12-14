@@ -37,7 +37,9 @@ pub fn dialog_state(
     if let Some(b) = controls(cam) {
         return Some((b.clone(), true));
     }
-    if cam.transport == Transport::SbcRelay {
+    // Only a relay that does not answer is waited for; one that answers without the controls
+    // (an older binary, no Bluetooth) closes the dialog.
+    if cam.transport == Transport::SbcRelay && cam.state.is_none() {
         return last.map(|b| (b.clone(), false));
     }
     None
@@ -296,6 +298,12 @@ mod tests {
             dialog_state(Some(&away), None),
             None,
             "never seen with the controls"
+        );
+        let no_controls = view("sbc-relay", serde_json::Value::Null);
+        assert_eq!(
+            dialog_state(Some(&no_controls), last.as_ref()),
+            None,
+            "a relay that answers without the controls closes the dialog"
         );
         let cambox = view("cambox-relay", serde_json::Value::Null);
         assert_eq!(dialog_state(Some(&cambox), last.as_ref()), None);

@@ -310,12 +310,21 @@ async fn scan_devices(secs: u64) -> Result<Vec<ScannedDevice>> {
     .await;
     let mut out = Vec::new();
     for a in adapter.device_addresses().await? {
-        let d = adapter.device(a)?;
+        // A device that vanishes mid-read is skipped, never the end of the scan.
+        let Ok(d) = adapter.device(a) else { continue };
+        let uuids = match d.uuids().await {
+            Ok(u) => u.unwrap_or_default(),
+            Err(e) => {
+                tracing::info!(device = %a, error = %e, "scan: device gone while read, skipped");
+                continue;
+            }
+        };
         out.push(ScannedDevice {
             address: a.to_string(),
             name: d.alias().await.unwrap_or_default(),
-            camera_service: d.uuids().await?.unwrap_or_default().contains(&svc),
+            camera_service: uuids.contains(&svc),
             rssi: d.rssi().await.ok().flatten(),
+            connected: d.is_connected().await.unwrap_or(false),
         });
     }
     // The discovery stops when `events` drops, after the list is read.
