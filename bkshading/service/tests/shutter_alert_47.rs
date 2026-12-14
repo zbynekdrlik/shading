@@ -121,6 +121,16 @@ fn the_alert_is_logged_once_per_transition_47() {
         )]
     );
     assert!(shutter_alert_transitions(&mut prev, &right).is_empty());
+    // A mismatching camera that goes offline ends the alert (its shutter is no longer known) and
+    // raises it again when it is back with the wrong shutter.
+    shutter_alert_transitions(&mut prev, &wrong);
+    let offline = [camera_view(cam6, None, false)];
+    let gone = shutter_alert_transitions(&mut prev, &offline);
+    assert_eq!(gone.len(), 1);
+    assert!(!gone[0].0, "INFO, not WARN: {gone:?}");
+    assert!(shutter_alert_transitions(&mut prev, &offline).is_empty());
+    assert_eq!(shutter_alert_transitions(&mut prev, &wrong).len(), 1);
+    shutter_alert_transitions(&mut prev, &right);
     // A camera that left the config is forgotten: back later, it logs afresh.
     shutter_alert_transitions(&mut prev, &wrong);
     assert!(shutter_alert_transitions(&mut prev, &[]).is_empty());

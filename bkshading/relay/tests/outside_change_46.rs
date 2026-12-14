@@ -139,3 +139,123 @@ fn a_change_made_while_a_value_was_unreadable_is_reported_when_it_is_back_46() {
     let st = read(&s);
     assert_eq!(keys(&st), vec![("iso".to_string(), 400.0, 1600.0)]);
 }
+
+#[test]
+fn a_read_while_a_write_is_in_flight_is_not_compared_46() {
+    // The ISO PUT lands at once, the kelvin PUT answers 400 ms later: a read in between sees the
+    // relay's own new ISO while its write is still in flight.
+    let cam = FakeCamera::start(Cam::default());
+    cam.cam()
+        .put_delay
+        .insert("/video/whiteBalance".into(), Duration::from_millis(400));
+    let s = session(&cam);
+    read(&s);
+    let writer = {
+        let s = s.clone();
+        std::thread::spawn(move || {
+            submit(
+                &s,
+                SetRequest {
+                    iso: Some(800),
+                    kelvin: Some(4800),
+                    ..Default::default()
+                },
+            )
+        })
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while cam.cam().iso != 800 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the ISO PUT never landed"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let mid = read(&s);
+    assert_eq!(
+        mid.params.iso,
+        Some(800),
+        "the read sees the half-done write"
+    );
+    assert!(mid.outside_changes.is_empty(), "{:?}", mid.outside_changes);
+    let done = writer.join().unwrap();
+    assert_eq!(done.params.kelvin, Some(4800));
+    assert!(read(&s).outside_changes.is_empty());
+}
+
+#[test]
+fn a_failed_write_leaves_no_baseline_46() {
+    // The ISO PUT lands, the kelvin PUT is refused: the write fails with the camera holding the
+    // relay's new ISO. That is no outside change.
+    let cam = FakeCamera::start(Cam::default());
+    cam.cam()
+        .refuse
+        .insert("/video/whiteBalance".into(), (500, "busy".into()));
+    let s = session(&cam);
+    read(&s);
+    assert!(s
+        .submit(&SetRequest {
+            iso: Some(800),
+            kelvin: Some(4800),
+            ..Default::default()
+        })
+        .is_err());
+    assert_eq!(cam.cam().iso, 800);
+    let after = read(&s);
+    assert!(
+        after.outside_changes.is_empty(),
+        "{:?}",
+        after.outside_changes
+    );
+    // The next read is the baseline again: a body change after it is reported.
+    cam.cam().iso = 1600;
+    assert_eq!(keys(&read(&s)), vec![("iso".to_string(), 800.0, 1600.0)]);
+}
+
+#[test]
+fn an_iris_still_travelling_at_the_read_back_is_no_outside_change_46() {
+    // The read-back reads at once (no iris wait), the iris lands 300 ms later.
+    let cam = FakeCamera::start(Cam {
+        aperture: 4.0,
+        lens_stops: vec![2.8, 4.0, 5.6, 8.0],
+        iris_latency: Duration::from_millis(300),
+        ..Cam::default()
+    });
+    let s = session(&cam);
+    read(&s);
+    let st = submit(
+        &s,
+        SetRequest {
+            aperture_norm: Some(1.0),
+            ..Default::default()
+        },
+    );
+    assert!(st.outside_changes.is_empty());
+    std::thread::sleep(Duration::from_millis(400));
+    let landed = read(&s);
+    assert_ne!(
+        landed.params.aperture_av, st.params.aperture_av,
+        "the iris landed after the read-back"
+    );
+    assert!(
+        landed.outside_changes.is_empty(),
+        "{:?}",
+        landed.outside_changes
+    );
+    // Watched again from the landing.
+    cam.cam().aperture = 2.8;
+    assert_eq!(keys(&read(&s)).len(), 1);
+}
+
+#[test]
+fn each_change_carries_its_age_on_the_relay_clock_46() {
+    let cam = FakeCamera::start(Cam::default());
+    let s = session(&cam);
+    read(&s);
+    cam.cam().iso = 1600;
+    let first = read(&s);
+    assert!(first.outside_changes[0].age_ms.unwrap() < 1_000);
+    std::thread::sleep(Duration::from_millis(250));
+    let later = read(&s);
+    assert!(later.outside_changes[0].age_ms.unwrap() >= 250);
+}

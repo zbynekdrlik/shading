@@ -23,7 +23,9 @@ bind = "0.0.0.0:8770"
 # The shutter every camera must run (shading#47), a denominator: 100 = 1/100 s. Optional, no
 # default: without it (and without a camera's own `expected_shutter`) nothing is checked. A camera
 # that reads another shutter gets a red alert on the panel and one WARN line in the service log.
-# A camera's own `expected_shutter = N` in its [[camera]] block wins over this one.
+# A camera's own `expected_shutter = N` in its [[camera]] block wins over this one. This line
+# must stay ABOVE the first table: below `[preview]` or `[tally]` it belongs to that table and
+# is ignored. The service logs `shutter check: expected 1/N` or `off` per camera at start.
 # expected_shutter = 100
 
 # Live-preview tuning (M2, issue 808). Optional — every field defaults sensibly. Each camera

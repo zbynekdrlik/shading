@@ -65,23 +65,25 @@ test("the shutter alert and the last outside change show in the card without mov
       expected: 100,
       shutter: 60,
       changes: [
-        { key: "aperture", from: 4.0, to: 3.7, atMs: at - 4000 },
-        { key: "iso", from: 1250, to: 1000, atMs: at },
+        { key: "aperture", from: 4.0, to: 3.7, atMs: at - 4000, ageMs: 184000 },
+        { key: "iso", from: 1250, to: 1000, atMs: at, ageMs: 180000 },
       ],
     })
   );
   await expect(shutter).toBeVisible();
   await expect(shutter).toHaveText("Uzávierka 1/60 — má byť 1/100");
   await expect(shutter).toHaveCSS("color", /rgb\(255, 143, 153\)/); // --bad-text (dark mode)
-  await expect(outside).toHaveText("Zmenené mimo shadingu 18:36:01: ISO 1250 → 1000");
+  // The age is the relay's own (monotonic) count: a handheld's wall clock may be days off.
+  await expect(outside).toHaveText("Zmenené mimo shadingu pred 3 min: ISO 1250 → 1000");
   // The tooltip lists every kept change, newest first.
-  await expect(outside).toHaveAttribute("title", "18:36:01 ISO 1250 → 1000\n18:35:57 clona f/4.0 → f/3.7");
+  await expect(outside).toHaveAttribute("title", "pred 3 min: ISO 1250 → 1000\npred 3 min: clona f/4.0 → f/3.7");
   expect(await geometry(page), "the alert line is always there: nothing moves").toEqual(before);
 
-  // The camera back on the expected shutter: the red alert goes, the last change stays.
+  // The camera back on the expected shutter: the red alert goes, the last change stays. A change
+  // without `ageMs` (no relay sends that) shows the relay's clock in the browser's local time.
   await pushState(page, withAlerts({ expected: 100, shutter: 100, changes: [{ key: "iso", from: 1250, to: 1000, atMs: at }] }));
   await expect(shutter).toBeHidden();
-  await expect(outside).toBeVisible();
+  await expect(outside).toHaveText("Zmenené mimo shadingu o 18:36:01: ISO 1250 → 1000");
   gate.assertClean();
 });
 
@@ -104,11 +106,11 @@ test("the real service raises the shutter alert from its config and passes the r
     await page.request.post(`${STUB}/__state`, {
       data: {
         params: { ...state.params, shutter: 60 },
-        outsideChanges: [{ key: "shutter", from: 50, to: 60, atMs: at }],
+        outsideChanges: [{ key: "shutter", from: 50, to: 60, atMs: at, ageMs: 5000 }],
       },
     });
     await expect(shutter).toHaveText("Uzávierka 1/60 — má byť 1/50", { timeout: 15000 });
-    await expect(outside).toHaveText("Zmenené mimo shadingu 18:36:01: uzávierka 1/50 → 1/60");
+    await expect(outside).toHaveText("Zmenené mimo shadingu pred chvíľou: uzávierka 1/50 → 1/60");
 
     await page.request.post(`${STUB}/__reset`);
     await expect(shutter).toBeHidden({ timeout: 15000 });

@@ -51,10 +51,31 @@ pub fn change_text(c: &OutsideChange) -> String {
     )
 }
 
-/// The card's line for the last outside change: `Zmenené mimo shadingu 18:36:01: ISO 1250 → 1000`.
-/// `clock` is the change's time in the browser's local time (`HH:MM:SS`).
-pub fn outside_change_line(c: &OutsideChange, clock: &str) -> String {
-    format!("Zmenené mimo shadingu {clock}: {}", change_text(c))
+/// How long ago, from the relay's monotonic `ageMs`: `pred chvíľou`, `pred 3 min`, `pred 1 h 07 min`.
+/// The age is as old as the relay's last read (the read floor, ~10 s), so seconds are not shown.
+pub fn age_text(age_ms: u64) -> String {
+    let min = age_ms / 60_000;
+    match min {
+        0 => "pred chvíľou".to_string(),
+        1..=59 => format!("pred {min} min"),
+        _ => format!("pred {} h {:02} min", min / 60, min % 60),
+    }
+}
+
+/// When the change happened, the way the card says it: its age (`ageMs`, the relay's monotonic
+/// clock), or for a relay that does not send it, `clock(atMs)` = the relay's wall-clock time in the
+/// browser's local time (`o 18:36:01`). A handheld SBC has no RTC, so the age is preferred.
+pub fn when_text(c: &OutsideChange, clock: impl Fn(u64) -> String) -> String {
+    match c.age_ms {
+        Some(age) => age_text(age),
+        None => format!("o {}", clock(c.at_ms)),
+    }
+}
+
+/// The card's line for the last outside change: `Zmenené mimo shadingu pred 3 min: ISO 1250 → 1000`
+/// (`when` from [`when_text`]).
+pub fn outside_change_line(c: &OutsideChange, when: &str) -> String {
+    format!("Zmenené mimo shadingu {when}: {}", change_text(c))
 }
 
 /// `HH:MM:SS`.
@@ -99,6 +120,7 @@ mod tests {
             from,
             to,
             at_ms: 1,
+            age_ms: None,
         }
     }
 
@@ -141,8 +163,25 @@ mod tests {
         );
         assert_eq!(change_text(&change("tint", 0.0, 3.0)), "tint 0 → 3");
         assert_eq!(
-            outside_change_line(&change("iso", 1250.0, 1000.0), &clock_text(18, 36, 1)),
-            "Zmenené mimo shadingu 18:36:01: ISO 1250 → 1000"
+            outside_change_line(&change("iso", 1250.0, 1000.0), "pred 3 min"),
+            "Zmenené mimo shadingu pred 3 min: ISO 1250 → 1000"
         );
+    }
+
+    #[test]
+    fn the_time_is_the_relay_age_else_its_clock_46() {
+        assert_eq!(age_text(0), "pred chvíľou");
+        assert_eq!(age_text(59_999), "pred chvíľou");
+        assert_eq!(age_text(180_000), "pred 3 min");
+        assert_eq!(age_text(3_599_999), "pred 59 min");
+        assert_eq!(age_text(4_020_000), "pred 1 h 07 min");
+        let clock = |ms: u64| {
+            assert_eq!(ms, 1);
+            clock_text(18, 36, 1)
+        };
+        let mut c = change("iso", 1250.0, 1000.0);
+        assert_eq!(when_text(&c, clock), "o 18:36:01");
+        c.age_ms = Some(120_000);
+        assert_eq!(when_text(&c, clock), "pred 2 min");
     }
 }

@@ -183,8 +183,13 @@ pub struct OutsideChange {
     pub from: f64,
     /// The value the camera reported instead.
     pub to: f64,
-    /// When the relay read it: Unix milliseconds, the relay box's wall clock.
+    /// When the relay read it: Unix milliseconds, the relay box's wall clock. A handheld SBC has
+    /// no RTC, so before NTP this clock can be days off: show [`Self::age_ms`] when present.
     pub at_ms: u64,
+    /// How long ago, in ms, when the relay read the state that carries it (the relay's monotonic
+    /// clock, so right even when its wall clock is not). `None` from a relay before 0.2.19.
+    #[serde(default)]
+    pub age_ms: Option<u64>,
 }
 
 /// Why a write was not applied (shading#17). Wire: kebab-case. In a state's

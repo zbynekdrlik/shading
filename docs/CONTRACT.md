@@ -177,17 +177,25 @@ UseDomains=no
     changed with NO write of this relay in between (something outside shading moved them: the
     camera body, a Bluetooth app, ATEM camera control). A list, oldest first, at most 10, kept for
     the relay's lifetime; `[]` when nothing changed that way. Each entry is
-    `{"key", "from", "to", "atMs"}`:
+    `{"key", "from", "to", "atMs", "ageMs"}`:
     - `key`: `aperture` (f-number, two decimals), `iso`, `shutter` (denominator, 100 = 1/100 s),
       `kelvin` or `tint`. ND and gain are not read. A reader must ignore a key it does not know.
     - `from` / `to`: numbers; `from` is the relay's last write read-back or last read, `to` the
       value the camera reported instead.
-    - `atMs`: when the relay read it, Unix milliseconds on the relay box's clock.
+    - `atMs`: when the relay read it, Unix milliseconds on the relay box's wall clock. A handheld
+      SBC has no RTC: before NTP this can be days off.
+    - `ageMs`: how long ago, in milliseconds, when the relay read the state that carries it (the
+      relay's monotonic clock, right even when its wall clock is not; as old as that read). Prefer
+      it to `atMs` for display. Optional for a reader (`null` = not sent).
     - Each new entry is also one WARN journal line:
       `camera value changed outside shading key=<key> from=<from> to=<to>`.
     - Compared on every plain read (every ~10 s, the read floor); a write's read-back and a read
-      during a write are never compared. A value the read does not report keeps its last value, so
-      a change made while the camera was unreadable is reported when it is back.
+      during a write are never compared, and a failed write leaves no value to compare with. A
+      value a read-back may have read before it settled (the iris after a press or an absolute
+      iris write without the iris wait; kelvin and tint after an auto white balance; the shutter
+      after a frame-rate write) is taken quietly by the next read. The f-number is compared with
+      a 0.05 tolerance. A value the read does not report keeps its last value, so a change made
+      while the camera was unreadable is reported when it is back.
     - An older relay does not send it. A reader that does not know it ignores it.
   - `caps.fNumberChoices` is NOT the lens's steps. It is only the positions the absolute aperture
     slider writes: the nominal 1/3-stop marks between the ends of `lens/iris/description` (the
@@ -421,8 +429,11 @@ UseDomains=no
   without one); `shutterMismatch` is `true` when the camera's read `state.params.shutter` differs
   from it (`false` when either is unknown). The panel shows a red Slovak alert
   (`Uzávierka 1/60 — má byť 1/100`); the service logs one WARN when a camera enters the mismatch
-  and one INFO when it matches again. `CameraView.state.outsideChanges` is the relay's field
-  (shading#46) passed through; the panel shows the newest one in the card.
+  and one INFO when it matches again (also when the camera goes offline). `expected_shutter`
+  must stand above the first table: under `[preview]` or `[tally]` it belongs to that table and
+  is ignored; the service logs `shutter check: expected 1/N` or `off` per camera at start.
+  `CameraView.state.outsideChanges` is the relay's field (shading#46) passed through; the panel
+  shows the newest one in the card with its age (`pred 3 min`).
 - **A failed `PUT /api/cameras/<id>/params` names its reason (v0.2.14, shading#17, additive).**
   The answer stays `502 <text>`; it now carries the relay's `x-bkshading-reason` (and
   `x-bkshading-camera-status`) header, or `x-bkshading-reason: relay-unreachable` when the relay

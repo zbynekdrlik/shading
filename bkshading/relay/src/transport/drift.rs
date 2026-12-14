@@ -10,18 +10,34 @@
 //! - a plain read ([`DriftTracker::observe`]) compares and re-bases;
 //! - a write's read-back ([`DriftTracker::rebase`]) only re-bases: the relay moved the values;
 //! - a read while a write is in flight is neither (the relay's own half-done write);
-//! - a failed write [`DriftTracker::forget`]s the baseline (the camera may hold part of it).
+//! - a failed write [`DriftTracker::forget`]s the baseline (the camera may hold part of it);
+//! - a read-back that cannot have seen a value settle drops that value's baseline
+//!   ([`Unsettled`]): the next plain read takes it quietly.
 
 use std::collections::VecDeque;
+use std::time::Instant;
 
+use bkshading_proto::read::iris_moved;
 use bkshading_proto::wire::{OutsideChange, ShadingParams, OUTSIDE_CHANGES_MAX};
 
 /// The watched values, in [`DriftTracker`]'s slot order. ND and gain are not read by the relay.
 pub const DRIFT_KEYS: [&str; 5] = ["aperture", "iso", "shutter", "kelvin", "tint"];
 
-/// The f-number is compared at two decimals: `apertureAv` round-trips through `2 log2 f`, so the
-/// same f-stop can differ in the last bits; a real lens step is >= 0.1.
+/// The f-number is kept at two decimals (`apertureAv` round-trips through `2 log2 f`) and
+/// compared with the relay's own iris tolerance ([`iris_moved`], 0.05): a real lens step is >= 0.1.
 const APERTURE_DECIMALS: f64 = 100.0;
+
+/// The values a write's read-back may have read before they settled on the camera (shading#46).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Unsettled {
+    /// The iris may still travel: an iris press (its walk can end on an unagreed read or a probe
+    /// the iris follows late), or an absolute iris write read back without the iris wait.
+    pub aperture: bool,
+    /// An auto white balance settles after its PUT answered: kelvin and tint.
+    pub white_balance: bool,
+    /// A frame-rate write: in shutter-angle mode the denominator follows the new rate.
+    pub shutter: bool,
+}
 
 /// The watched values of one read, `None` where the camera did not report it.
 pub fn drift_values(p: &ShadingParams) -> [Option<f64>; 5] {
@@ -38,11 +54,22 @@ pub fn drift_values(p: &ShadingParams) -> [Option<f64>; 5] {
     ]
 }
 
-/// The baseline of the watched values and the last outside changes.
+/// Whether two reads of watched value `i` differ: the aperture within the iris tolerance is the
+/// same stop.
+fn differs(i: usize, before: f64, now: f64) -> bool {
+    if i == 0 {
+        iris_moved(Some(before), Some(now)) == Some(true)
+    } else {
+        before != now
+    }
+}
+
+/// The baseline of the watched values and the last outside changes (each with the monotonic
+/// instant it was seen, for its age).
 #[derive(Debug, Default, Clone)]
 pub struct DriftTracker {
     base: [Option<f64>; 5],
-    changes: VecDeque<OutsideChange>,
+    changes: VecDeque<(OutsideChange, Instant)>,
 }
 
 impl DriftTracker {
@@ -50,39 +77,49 @@ impl DriftTracker {
     /// newest last, and kept); then the read becomes the baseline. A value the read does not
     /// report keeps its baseline, so a change made while the camera was offline (USB-C out) is
     /// reported when it is back.
-    pub fn observe(&mut self, p: &ShadingParams, at_ms: u64) -> Vec<OutsideChange> {
+    /// An aperture within the tolerance keeps its baseline, so a slow creep still adds up.
+    pub fn observe(&mut self, p: &ShadingParams, at_ms: u64, now: Instant) -> Vec<OutsideChange> {
         let mut found = Vec::new();
-        for (i, now) in drift_values(p).into_iter().enumerate() {
-            let Some(now) = now else { continue };
-            if let Some(before) = self.base[i] {
-                if before != now {
+        for (i, value) in drift_values(p).into_iter().enumerate() {
+            let Some(value) = value else { continue };
+            match self.base[i] {
+                Some(before) if differs(i, before, value) => {
                     found.push(OutsideChange {
                         key: DRIFT_KEYS[i].to_string(),
                         from: before,
-                        to: now,
+                        to: value,
                         at_ms,
+                        age_ms: Some(0),
                     });
+                    self.base[i] = Some(value);
                 }
+                Some(_) => {}
+                None => self.base[i] = Some(value),
             }
-            self.base[i] = Some(now);
         }
         for c in &found {
             if self.changes.len() == OUTSIDE_CHANGES_MAX {
                 self.changes.pop_front();
             }
-            self.changes.push_back(c.clone());
+            self.changes.push_back((c.clone(), now));
         }
         found
     }
 
     /// A write's read-back: the read becomes the baseline, nothing is reported. A value the
-    /// read-back did not report has no baseline (the write may have moved it). `iris_settled` =
-    /// the read-back waited for the iris; without that wait the iris may still travel, so the
-    /// aperture has no baseline and the next read takes it quietly.
-    pub fn rebase(&mut self, p: &ShadingParams, iris_settled: bool) {
+    /// read-back did not report, or one it may have read before it settled (`unsettled`), has no
+    /// baseline, so the next plain read takes it quietly.
+    pub fn rebase(&mut self, p: &ShadingParams, unsettled: Unsettled) {
         self.base = drift_values(p);
-        if !iris_settled {
+        if unsettled.aperture {
             self.base[0] = None;
+        }
+        if unsettled.shutter {
+            self.base[2] = None;
+        }
+        if unsettled.white_balance {
+            self.base[3] = None;
+            self.base[4] = None;
         }
     }
 
@@ -91,9 +128,15 @@ impl DriftTracker {
         self.base = [None; 5];
     }
 
-    /// The kept outside changes, oldest first.
-    pub fn changes(&self) -> Vec<OutsideChange> {
-        self.changes.iter().cloned().collect()
+    /// The kept outside changes, oldest first, each with its age at `now`.
+    pub fn changes(&self, now: Instant) -> Vec<OutsideChange> {
+        self.changes
+            .iter()
+            .map(|(c, seen)| OutsideChange {
+                age_ms: Some(now.saturating_duration_since(*seen).as_millis() as u64),
+                ..c.clone()
+            })
+            .collect()
     }
 }
 
@@ -109,6 +152,20 @@ pub fn drift_value_text(key: &str, v: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::OnceLock;
+    use std::time::Duration;
+
+    const IRIS: Unsettled = Unsettled {
+        aperture: true,
+        white_balance: false,
+        shutter: false,
+    };
+
+    /// One fixed instant, so `ageMs` is 0 unless a test moves the clock.
+    fn t0() -> Instant {
+        static T: OnceLock<Instant> = OnceLock::new();
+        *T.get_or_init(Instant::now)
+    }
 
     fn params(f: Option<f64>, iso: Option<i64>, shutter: Option<i64>) -> ShadingParams {
         ShadingParams {
@@ -125,9 +182,9 @@ mod tests {
     fn the_first_read_is_only_the_baseline_46() {
         let mut t = DriftTracker::default();
         assert!(t
-            .observe(&params(Some(4.0), Some(1250), Some(100)), 1)
+            .observe(&params(Some(4.0), Some(1250), Some(100)), 1, t0())
             .is_empty());
-        assert!(t.changes().is_empty());
+        assert!(t.changes(t0()).is_empty());
     }
 
     #[test]
@@ -135,8 +192,11 @@ mod tests {
         // 12.12. cam6: landed f/4.0 at 18:35:48, read f/3.7 at 18:35:57 with zero PUTs; ISO
         // 1250 -> 1000 at 18:36:01.
         let mut t = DriftTracker::default();
-        t.rebase(&params(Some(4.0), Some(1250), Some(100)), true);
-        let found = t.observe(&params(Some(3.7), Some(1000), Some(100)), 1_000);
+        t.rebase(
+            &params(Some(4.0), Some(1250), Some(100)),
+            Unsettled::default(),
+        );
+        let found = t.observe(&params(Some(3.7), Some(1000), Some(100)), 1_000, t0());
         let keys: Vec<_> = found
             .iter()
             .map(|c| (c.key.as_str(), c.from, c.to, c.at_ms))
@@ -148,35 +208,38 @@ mod tests {
                 ("iso", 1250.0, 1000.0, 1_000)
             ]
         );
-        assert_eq!(t.changes(), found);
+        assert_eq!(t.changes(t0()), found, "age 0 at the read");
         // The new value is the baseline: the same read again is no change.
         assert!(t
-            .observe(&params(Some(3.7), Some(1000), Some(100)), 2_000)
+            .observe(&params(Some(3.7), Some(1000), Some(100)), 2_000, t0())
             .is_empty());
-        assert_eq!(t.changes().len(), 2);
+        assert_eq!(t.changes(t0()).len(), 2);
     }
 
     #[test]
     fn a_write_read_back_rebases_without_a_change_46() {
         let mut t = DriftTracker::default();
-        t.observe(&params(Some(4.0), Some(1250), Some(100)), 1);
-        t.rebase(&params(Some(4.4), Some(1600), Some(50)), true);
+        t.observe(&params(Some(4.0), Some(1250), Some(100)), 1, t0());
+        t.rebase(
+            &params(Some(4.4), Some(1600), Some(50)),
+            Unsettled::default(),
+        );
         assert!(t
-            .observe(&params(Some(4.4), Some(1600), Some(50)), 2)
+            .observe(&params(Some(4.4), Some(1600), Some(50)), 2, t0())
             .is_empty());
-        assert!(t.changes().is_empty());
+        assert!(t.changes(t0()).is_empty());
     }
 
     #[test]
     fn an_unsettled_iris_read_back_does_not_flag_the_landing_46() {
         let mut t = DriftTracker::default();
-        t.rebase(&params(Some(4.2), Some(800), Some(50)), false);
+        t.rebase(&params(Some(4.2), Some(800), Some(50)), IRIS);
         // The iris finished travelling after the read-back: no outside change.
         assert!(t
-            .observe(&params(Some(4.4), Some(800), Some(50)), 2)
+            .observe(&params(Some(4.4), Some(800), Some(50)), 2, t0())
             .is_empty());
         // From now on it is watched again.
-        let found = t.observe(&params(Some(3.7), Some(800), Some(50)), 3);
+        let found = t.observe(&params(Some(3.7), Some(800), Some(50)), 3, t0());
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].key, "aperture");
     }
@@ -184,19 +247,19 @@ mod tests {
     #[test]
     fn a_value_missing_from_a_read_back_has_no_baseline_46() {
         let mut t = DriftTracker::default();
-        t.observe(&params(Some(4.0), Some(1250), Some(100)), 1);
-        t.rebase(&params(Some(4.0), None, Some(100)), true);
+        t.observe(&params(Some(4.0), Some(1250), Some(100)), 1, t0());
+        t.rebase(&params(Some(4.0), None, Some(100)), Unsettled::default());
         assert!(t
-            .observe(&params(Some(4.0), Some(1600), Some(100)), 2)
+            .observe(&params(Some(4.0), Some(1600), Some(100)), 2, t0())
             .is_empty());
     }
 
     #[test]
     fn an_offline_read_keeps_the_baseline_46() {
         let mut t = DriftTracker::default();
-        t.observe(&params(Some(4.0), Some(1250), Some(100)), 1);
-        assert!(t.observe(&ShadingParams::default(), 2).is_empty());
-        let found = t.observe(&params(Some(4.0), Some(1250), Some(60)), 3);
+        t.observe(&params(Some(4.0), Some(1250), Some(100)), 1, t0());
+        assert!(t.observe(&ShadingParams::default(), 2, t0()).is_empty());
+        let found = t.observe(&params(Some(4.0), Some(1250), Some(60)), 3, t0());
         assert_eq!(found.len(), 1);
         assert_eq!((found[0].from, found[0].to), (100.0, 60.0));
     }
@@ -204,10 +267,10 @@ mod tests {
     #[test]
     fn forget_drops_every_baseline_46() {
         let mut t = DriftTracker::default();
-        t.observe(&params(Some(4.0), Some(1250), Some(100)), 1);
+        t.observe(&params(Some(4.0), Some(1250), Some(100)), 1, t0());
         t.forget();
         assert!(t
-            .observe(&params(Some(2.8), Some(400), Some(50)), 2)
+            .observe(&params(Some(2.8), Some(400), Some(50)), 2, t0())
             .is_empty());
     }
 
@@ -223,23 +286,90 @@ mod tests {
             aperture_av: Some(av + 1e-9),
             ..Default::default()
         };
-        t.observe(&a, 1);
-        assert!(t.observe(&b, 2).is_empty());
+        t.observe(&a, 1, t0());
+        assert!(t.observe(&b, 2, t0()).is_empty());
     }
 
     #[test]
     fn only_the_last_changes_are_kept_46() {
         let mut t = DriftTracker::default();
         for i in 0..(OUTSIDE_CHANGES_MAX as i64 + 5) {
-            t.observe(&params(None, Some(100 + i), None), i as u64);
+            t.observe(&params(None, Some(100 + i), None), i as u64, t0());
         }
-        let kept = t.changes();
+        let kept = t.changes(t0());
         assert_eq!(kept.len(), OUTSIDE_CHANGES_MAX);
         assert_eq!(
             kept.last().unwrap().to,
             (100 + OUTSIDE_CHANGES_MAX as i64 + 4) as f64
         );
         assert!(kept.windows(2).all(|w| w[0].at_ms < w[1].at_ms));
+    }
+
+    #[test]
+    fn an_aperture_within_the_iris_tolerance_is_no_change_but_a_creep_adds_up_46() {
+        let mut t = DriftTracker::default();
+        t.observe(&params(Some(4.0), None, None), 1, t0());
+        assert!(t
+            .observe(&params(Some(4.01), None, None), 2, t0())
+            .is_empty());
+        assert!(t
+            .observe(&params(Some(4.04), None, None), 3, t0())
+            .is_empty());
+        // The baseline stayed 4.0, so 4.06 is a change from 4.0.
+        let found = t.observe(&params(Some(4.06), None, None), 4, t0());
+        assert_eq!((found[0].from, found[0].to), (4.0, 4.06));
+    }
+
+    #[test]
+    fn an_unsettled_white_balance_or_shutter_drops_only_those_baselines_46() {
+        let p = |k: i64, tint: i64, shutter: i64| ShadingParams {
+            aperture_av: Some(4.0),
+            iso: Some(800),
+            shutter: Some(shutter),
+            kelvin: Some(k),
+            tint: Some(tint),
+            ..Default::default()
+        };
+        let mut t = DriftTracker::default();
+        let wb = Unsettled {
+            white_balance: true,
+            ..Default::default()
+        };
+        t.rebase(&p(5600, 0, 50), wb);
+        // Auto WB landed after the read-back: kelvin and tint taken quietly.
+        assert!(t.observe(&p(4300, 2, 50), 1, t0()).is_empty());
+        let shutter = Unsettled {
+            shutter: true,
+            ..Default::default()
+        };
+        t.rebase(&p(4300, 2, 50), shutter);
+        assert!(t.observe(&p(4300, 2, 60), 2, t0()).is_empty());
+        // The ISO kept its baseline through both.
+        let found = t.observe(&p(4300, 2, 60), 3, t0());
+        assert!(found.is_empty());
+        t.rebase(&p(4300, 2, 60), shutter);
+        let found = t.observe(
+            &ShadingParams {
+                iso: Some(1600),
+                ..p(4300, 2, 60)
+            },
+            4,
+            t0(),
+        );
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].key, "iso");
+    }
+
+    #[test]
+    fn the_age_is_counted_on_the_monotonic_clock_46() {
+        let mut t = DriftTracker::default();
+        t.observe(&params(None, Some(800), None), 1, t0());
+        t.observe(&params(None, Some(1600), None), 0, t0());
+        let later = t0() + Duration::from_millis(90_000);
+        let c = t.changes(later);
+        assert_eq!(c[0].age_ms, Some(90_000));
+        // at_ms 0 = a relay wall clock before NTP: the age does not depend on it.
+        assert_eq!(c[0].at_ms, 0);
     }
 
     #[test]

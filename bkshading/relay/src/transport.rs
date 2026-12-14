@@ -42,7 +42,7 @@ pub use discover::{
     camera_links, parse_inet, parse_lease, peer_of, CameraLink, DiscoverPaths,
     BLACKMAGIC_USB_VENDOR, CAMERA_LINK_DRIVER,
 };
-pub use drift::{DriftTracker, DRIFT_KEYS};
+pub use drift::{DriftTracker, Unsettled, DRIFT_KEYS};
 pub use lens_memory::{FocalKey, LensMemory};
 pub use reads::{
     parse_capture_fps_env, parse_min_read_interval_env, read_is_fresh, wall_clock_ms, InstantClock,
@@ -692,7 +692,7 @@ impl CameraSession {
     fn note_drift(&self, state: &mut RelayState, compare: bool) {
         let mut drift = lock(&self.drift);
         if compare {
-            for c in drift.observe(&state.params, wall_clock_ms()) {
+            for c in drift.observe(&state.params, wall_clock_ms(), std::time::Instant::now()) {
                 let from = drift::drift_value_text(&c.key, c.from);
                 let to = drift::drift_value_text(&c.key, c.to);
                 tracing::warn!(
@@ -703,7 +703,7 @@ impl CameraSession {
         } else {
             tracing::debug!("read during an in-flight write: not compared for outside changes");
         }
-        state.outside_changes = drift.changes();
+        state.outside_changes = drift.changes(std::time::Instant::now());
     }
 
     /// What a write plans on, and the camera it goes to: the cached read's basis while it is inside
@@ -803,10 +803,12 @@ impl CameraSession {
                         }
                     }
                     Err(e) => {
-                        guard.disarm_and_abort("a camera write failed");
-                        *lock(&self.read_cache) = None;
-                        // shading#46: the camera may hold part of the write; no baseline.
+                        // shading#46: the camera may hold part of the write, so no baseline. Both
+                        // BEFORE the gate opens: a read that takes the cache once `in_flight` is
+                        // false must already compare against nothing.
                         lock(&self.drift).forget();
+                        *lock(&self.read_cache) = None;
+                        guard.disarm_and_abort("a camera write failed");
                         return Err(e);
                     }
                 }
@@ -1331,12 +1333,18 @@ impl CameraSession {
             state.not_applied = not_applied;
             state.not_applied_reason = reasons;
         }
-        // shading#46: the relay moved these values; the read-back is the new baseline. Without the
-        // iris wait the iris may still travel, so its landing is not taken for an outside change.
+        // shading#46: the relay moved these values; the read-back is the new baseline, except for
+        // a value it may have read before it settled, which the next plain read takes quietly.
         {
+            let iris_waited = settle && self.aperture_readback_delay_ms > 0;
+            let unsettled = Unsettled {
+                aperture: log.stepped || (log.aperture_written && !iris_waited),
+                white_balance: log.written.auto_wb == Some(true),
+                shutter: log.written.fps.is_some(),
+            };
             let mut drift = lock(&self.drift);
-            drift.rebase(&state.params, !log.aperture_written || settle);
-            state.outside_changes = drift.changes();
+            drift.rebase(&state.params, unsettled);
+            state.outside_changes = drift.changes(std::time::Instant::now());
         }
         *cache = Some(CachedRead {
             state: state.clone(),

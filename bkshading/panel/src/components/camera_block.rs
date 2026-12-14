@@ -11,7 +11,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 
 use crate::behave::alerts::{
-    change_text, clock_text, last_outside_change, outside_change_line, shutter_alert,
+    change_text, clock_text, last_outside_change, outside_change_line, shutter_alert, when_text,
 };
 use crate::behave::arrange_drag::{Note, Tone};
 use crate::behave::block::{
@@ -190,7 +190,7 @@ pub fn CameraBlock(id: String) -> impl IntoView {
     let outside = move || {
         cam.with(|c| {
             c.as_ref().and_then(|c| {
-                last_outside_change(c).map(|o| outside_change_line(o, &local_clock(o.at_ms)))
+                last_outside_change(c).map(|o| outside_change_line(o, &when_text(o, local_clock)))
             })
         })
     };
@@ -202,7 +202,7 @@ pub fn CameraBlock(id: String) -> impl IntoView {
                     s.outside_changes
                         .iter()
                         .rev()
-                        .map(|o| format!("{} {}", local_clock(o.at_ms), change_text(o)))
+                        .map(|o| format!("{}: {}", when_text(o, local_clock), change_text(o)))
                         .collect::<Vec<_>>()
                         .join("\n")
                 })
