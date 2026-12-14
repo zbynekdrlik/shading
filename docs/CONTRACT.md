@@ -173,6 +173,22 @@ UseDomains=no
       OFF** (live on PP cam7: 307, then 404).
     - Values may be added later; a reader must treat an unknown value as "offline, reason
       unknown".
+  - **New field `outsideChanges` (v0.2.19, shading#46, additive).** The camera values that
+    changed with NO write of this relay in between (something outside shading moved them: the
+    camera body, a Bluetooth app, ATEM camera control). A list, oldest first, at most 10, kept for
+    the relay's lifetime; `[]` when nothing changed that way. Each entry is
+    `{"key", "from", "to", "atMs"}`:
+    - `key`: `aperture` (f-number, two decimals), `iso`, `shutter` (denominator, 100 = 1/100 s),
+      `kelvin` or `tint`. ND and gain are not read. A reader must ignore a key it does not know.
+    - `from` / `to`: numbers; `from` is the relay's last write read-back or last read, `to` the
+      value the camera reported instead.
+    - `atMs`: when the relay read it, Unix milliseconds on the relay box's clock.
+    - Each new entry is also one WARN journal line:
+      `camera value changed outside shading key=<key> from=<from> to=<to>`.
+    - Compared on every plain read (every ~10 s, the read floor); a write's read-back and a read
+      during a write are never compared. A value the read does not report keeps its last value, so
+      a change made while the camera was unreadable is reported when it is back.
+    - An older relay does not send it. A reader that does not know it ignores it.
   - `caps.fNumberChoices` is NOT the lens's steps. It is only the positions the absolute aperture
     slider writes: the nominal 1/3-stop marks between the ends of `lens/iris/description` (the
     first and last entries are those ends). The camera snaps such a write to its nearest own step.
@@ -395,6 +411,18 @@ UseDomains=no
   client's last attempt (Unix seconds, `null` before any) and the reason HTTPS is not right (a
   taken port first, then the ACME client's failure, then an unusable stored certificate; `null`
   when all is well). The panel shows it as one Slovak line in the top bar.
+- **Service config `expected_shutter` (v0.2.19, shading#47, optional, additive).** The shutter a
+  camera must run, as a denominator (`100` = 1/100 s): `expected_shutter = 100` in a `[[camera]]`
+  block, or top-level (before the first table) as the venue-wide value; a camera's own key wins.
+  Absent everywhere = no check, nothing changes. `0` or a negative value is refused at load
+  (`--check-config` reports it). No value is built in.
+- **`CameraView.expectedShutter` + `CameraView.shutterMismatch` (v0.2.19, shading#47, additive,
+  `GET /api/cameras` and `/ws`).** `expectedShutter` is the effective `expected_shutter` (`null`
+  without one); `shutterMismatch` is `true` when the camera's read `state.params.shutter` differs
+  from it (`false` when either is unknown). The panel shows a red Slovak alert
+  (`Uzávierka 1/60 — má byť 1/100`); the service logs one WARN when a camera enters the mismatch
+  and one INFO when it matches again. `CameraView.state.outsideChanges` is the relay's field
+  (shading#46) passed through; the panel shows the newest one in the card.
 - **A failed `PUT /api/cameras/<id>/params` names its reason (v0.2.14, shading#17, additive).**
   The answer stays `502 <text>`; it now carries the relay's `x-bkshading-reason` (and
   `x-bkshading-camera-status`) header, or `x-bkshading-reason: relay-unreachable` when the relay
