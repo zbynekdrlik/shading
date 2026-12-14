@@ -122,7 +122,12 @@ impl BleLink for BluezLink {
         // Callers run in `spawn_blocking` (http.rs: every `submit`), where blocking on the handle is
         // allowed. Called from async code this would panic, so keep it out of async paths.
         self.handle.block_on(async move {
-            match tokio::time::timeout(WRITE_TIMEOUT, ch.write(&packet)).await {
+            match tokio::time::timeout(
+                WRITE_TIMEOUT,
+                ch.write_ext(&packet, &control_write_request()),
+            )
+            .await
+            {
                 Ok(Ok(())) => Ok(()),
                 Ok(Err(e)) => Err(BleLinkError::Write(e.to_string())),
                 Err(_) => Err(BleLinkError::Write(format!(
@@ -620,8 +625,13 @@ pub async fn scan(secs: u64) -> Result<Vec<(Address, String)>> {
 }
 
 /// How a control packet is written to the Outgoing Camera Control characteristic.
+/// A write REQUEST (with response): the Pocket silently drops a write without response
+/// (bluer's default `WriteOp::Command`), live 14.12.2026, shading#45.
 fn control_write_request() -> bluer::gatt::remote::CharacteristicWriteRequest {
-    bluer::gatt::remote::CharacteristicWriteRequest::default()
+    bluer::gatt::remote::CharacteristicWriteRequest {
+        op_type: bluer::gatt::WriteOp::Request,
+        ..Default::default()
+    }
 }
 
 #[cfg(test)]
@@ -634,7 +644,11 @@ mod tests {
     #[test]
     fn the_control_write_is_a_write_request_45() {
         let req = control_write_request();
-        assert!(matches!(req.op_type, bluer::gatt::WriteOp::Request), "{:?}", req.op_type);
+        assert!(
+            matches!(req.op_type, bluer::gatt::WriteOp::Request),
+            "{:?}",
+            req.op_type
+        );
         assert_eq!(req.offset, 0);
     }
 
