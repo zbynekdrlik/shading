@@ -154,6 +154,9 @@ async fn main() -> Result<()> {
                 .as_deref()
                 .filter(|a| !a.trim().is_empty())
                 .ok_or_else(|| anyhow::anyhow!("--transport ble needs --ble-address"))?;
+            if args.camera.as_deref().is_some_and(|c| !c.trim().is_empty()) {
+                tracing::warn!("--camera / BKSHADING_CAMERA is ignored with --transport ble");
+            }
             ble_backend(raw, capture_fps)?
         }
     };

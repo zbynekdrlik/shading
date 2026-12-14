@@ -486,20 +486,3 @@ fn a_zero_step_and_an_empty_request_plan_nothing_45() {
     .unwrap();
     assert!(plan.is_empty());
 }
-
-#[test]
-fn written_values_seen_uses_the_rest_rule_45() {
-    let m = sample_model();
-    let grid = ble_fnumber_grid(None);
-    let (p, _) = ble_params_and_caps(&m, &grid);
-    let iso = SetRequest {
-        iso: Some(1250),
-        ..Default::default()
-    };
-    assert!(ble_written_values_seen(&iso, &p, &grid));
-    let iso2 = SetRequest {
-        iso: Some(800),
-        ..Default::default()
-    };
-    assert!(!ble_written_values_seen(&iso2, &p, &grid));
-}

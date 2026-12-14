@@ -310,8 +310,12 @@ USB-C, so that ONE handheld's Orange Pi relay talks to the camera over Bluetooth
   be called from `spawn_blocking` (the HTTP handlers already are). `ble-pair` registers a BlueZ
   agent whose passkey comes from stdin or `--pin-file`, then trusts the camera.
 - **Tests** `relay/tests/ble_transport_45.rs`: a fake camera behind `BleLink` (the only replaced
-  part) that notifies like a camera; every session guard mutation-checked. CI also runs the relay
-  `--no-default-features` (REST only) clippy + tests.
+  part) that notifies like a camera (an iris that passes a halfway value, an auto WB that settles
+  after an unrelated packet, a write that fails halfway, a link that drops mid-write). Each drift /
+  not-applied guard is mutation-checked, except the `write_gen` read race (a read whose snapshot
+  predates a whole write), which no deterministic test reaches. A link is online only after the
+  camera's first values (`model` non-empty). CI also runs the relay `--no-default-features` (REST
+  only) clippy + tests.
 
 ## Values changed outside shading + the expected-shutter alert (shading#46, shading#47, v0.2.19)
 12.12.2026 SNV cam6: iris f/4.0 -> f/3.7 and ISO 1250 -> 1000 with ZERO relay PUTs (a camera-side

@@ -81,8 +81,8 @@ impl BleLink for BluezLink {
             .clone()
             .ok_or(BleLinkError::NotConnected)?;
         let packet = packet.to_vec();
-        // Called from `spawn_blocking` (never on a runtime worker), so blocking on the handle is
-        // allowed.
+        // Callers run in `spawn_blocking` (http.rs: every `submit`), where blocking on the handle is
+        // allowed. Called from async code this would panic, so keep it out of async paths.
         self.handle.block_on(async move {
             match tokio::time::timeout(WRITE_TIMEOUT, ch.write(&packet)).await {
                 Ok(Ok(())) => Ok(()),
@@ -359,11 +359,23 @@ pub async fn pair(address: Address, pin: PinSource, timeout: Duration) -> Result
         request_passkey: Some(Box::new(move |req| {
             let pin = pin.clone();
             Box::pin(async move {
+                if req.device != address {
+                    // Only the camera being paired gets an answer, never another device in range.
+                    tracing::warn!(device = %req.device, "refused a PIN request from another device");
+                    return Err(bluer::agent::ReqError::Rejected);
+                }
                 tracing::info!(device = %req.device, "the camera asks for its PIN");
-                read_pin(pin, pin_timeout).await.map_err(|e| {
-                    eprintln!("{e:#}");
-                    bluer::agent::ReqError::Rejected
-                })
+                match tokio::time::timeout(pin_timeout, read_pin(pin, pin_timeout)).await {
+                    Ok(Ok(pin)) => Ok(pin),
+                    Ok(Err(e)) => {
+                        eprintln!("{e:#}");
+                        Err(bluer::agent::ReqError::Rejected)
+                    }
+                    Err(_) => {
+                        eprintln!("no PIN within {} s", pin_timeout.as_secs());
+                        Err(bluer::agent::ReqError::Canceled)
+                    }
+                }
             })
         })),
         ..Default::default()
@@ -374,9 +386,15 @@ pub async fn pair(address: Address, pin: PinSource, timeout: Duration) -> Result
     if device.is_paired().await? {
         eprintln!("{address} is already paired");
     } else {
-        device
-            .pair()
+        // BlueZ's own pairing timeout is long; bound it by the PIN wait plus a connect.
+        tokio::time::timeout(timeout + CONNECT_TIMEOUT, device.pair())
             .await
+            .map_err(|_| {
+                anyhow!(
+                    "pairing did not finish in {} s",
+                    (timeout + CONNECT_TIMEOUT).as_secs()
+                )
+            })?
             .context("pairing failed (wrong PIN, or the camera's Bluetooth menu closed)")?;
     }
     device.set_trusted(true).await?;

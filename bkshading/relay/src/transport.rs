@@ -643,12 +643,7 @@ impl CameraSession {
                 None => (f, f),
             });
         }
-        let (lo, hi) = bkshading_proto::mapping::DEFAULT_APERTURE_RANGE;
-        let (lo, hi) = match *seen {
-            Some((a, b)) => (lo.min(a), hi.max(b)),
-            None => (lo, hi),
-        };
-        let grid = bkshading_proto::mapping::fnumber_grid(Some(lo), Some(hi));
+        let grid = bkshading_proto::mapping::widened_fnumber_grid(*seen);
         params.aperture_norm =
             stop.and_then(|f| bkshading_proto::mapping::nearest_choice_norm(f, &grid));
         caps.fnumber_choices = grid.clone();

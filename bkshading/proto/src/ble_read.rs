@@ -130,16 +130,7 @@ impl BleModel {
 /// link (`seen` = (smallest, largest) or `None`), the REST relay's sticky widening. BLE gives no
 /// lens description, so these are the slider's positions, never the lens's own steps.
 pub fn ble_fnumber_grid(seen: Option<(f64, f64)>) -> Vec<f64> {
-    let (mut lo, mut hi) = DEFAULT_APERTURE_RANGE;
-    if let Some((s_lo, s_hi)) = seen {
-        if s_lo > 0.0 && s_lo.is_finite() {
-            lo = lo.min(s_lo);
-        }
-        if s_hi > 0.0 && s_hi.is_finite() {
-            hi = hi.max(s_hi);
-        }
-    }
-    fnumber_grid(Some(lo), Some(hi))
+    widened_fnumber_grid(seen)
 }
 
 /// The wire state from the model (shading#45). The same fields the REST relay fills:
@@ -244,10 +235,9 @@ pub enum BleWrite {
 impl BleWrite {
     pub fn command(&self) -> Command {
         match *self {
-            BleWrite::Aperture(f) => Command::assign(
-                params::APERTURE_FSTOP,
-                Value::Fixed16(vec![fnumber_to_av(f).unwrap_or(0.0)]),
-            ),
+            BleWrite::Aperture(f) => {
+                Command::assign(params::APERTURE_FSTOP, Value::Fixed16(vec![2.0 * f.log2()]))
+            }
             BleWrite::ApertureStep(dir) => {
                 Command::offset(params::APERTURE_ORDINAL, Value::I16(vec![dir]))
             }
@@ -301,7 +291,12 @@ pub fn plan_ble_writes(
     let mut out = Vec::new();
     if let Some(norm) = req.aperture_norm {
         let idx = norm_to_choice_index(norm, basis.fnumber_choices.len() as i64);
-        if let Some(&f) = basis.fnumber_choices.get(idx as usize) {
+        // Only a real f-number (no 0, negative or NaN choice is ever written as AV 0 = f/1.0).
+        if let Some(&f) = basis
+            .fnumber_choices
+            .get(idx as usize)
+            .filter(|f| fnumber_to_av(**f).is_some_and(f64::is_finite))
+        {
             out.push(BleWrite::Aperture(f));
         }
     }
@@ -332,11 +327,4 @@ pub fn plan_ble_writes(
         out.push(BleWrite::AutoWhiteBalance);
     }
     Ok(out)
-}
-
-/// Whether every value a request wrote shows in `params` (the read-back), by the same rule as
-/// the REST check ([`crate::read::not_applied_keys`]); used to stop waiting for notifications
-/// early. An `apertureStep` is judged by the caller (it needs the f-number before the press).
-pub fn ble_written_values_seen(req: &SetRequest, params: &ShadingParams, grid: &[f64]) -> bool {
-    crate::read::not_applied_keys(req, params, grid).is_empty()
 }

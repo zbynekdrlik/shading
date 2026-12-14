@@ -16,7 +16,7 @@
 pub mod bluez;
 
 use std::fmt;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -193,6 +193,8 @@ pub struct BleSession {
     /// One write at a time: a second SET waits for the first one's read-back.
     write_gate: Mutex<()>,
     in_flight: AtomicBool,
+    /// Bumped at the start and the end of every write, so a read can tell a write ran meanwhile.
+    write_gen: AtomicU64,
     drift: Mutex<DriftTracker>,
     last_online: Mutex<Option<bool>>,
 }
@@ -210,6 +212,7 @@ impl BleSession {
             link: Mutex::new(None),
             write_gate: Mutex::new(()),
             in_flight: AtomicBool::new(false),
+            write_gen: AtomicU64::new(0),
             drift: Mutex::new(DriftTracker::default()),
             last_online: Mutex::new(None),
         }
@@ -255,8 +258,9 @@ impl BleSession {
     fn state_of(&self, s: &LinkState) -> RelayState {
         let mut st = RelayState::offline(self.version.clone());
         st.capture_fps = self.capture_fps;
-        if !s.connected {
-            // The panel's "no link" text; BLE has no finer reason to give.
+        if !s.connected || s.model.is_empty() {
+            // The panel's "no link" text; BLE has no finer reason to give. A link whose camera has
+            // not sent its initial payload yet has no values to show, so it is not online either.
             st.offline_reason = Some(OfflineReason::NoCameraLink);
             return st;
         }
@@ -285,13 +289,18 @@ impl BleSession {
     /// The camera's state as it last reported it. Compared for outside changes unless a write of
     /// this relay is in flight (shading#46). Never blocks on the radio.
     pub fn read_state(&self) -> RelayState {
+        let gen = self.write_gen.load(Ordering::SeqCst);
         let mut state = {
             let s = lock(&self.shared.state);
             self.state_of(&s)
         };
         self.note_online_transition(&state);
-        let compare = state.online && !self.in_flight.load(Ordering::SeqCst);
         let mut drift = lock(&self.drift);
+        // Not while a write runs, and not when one started or ended since the snapshot: its rebase
+        // may be newer than this snapshot, which would then read as an outside change.
+        let compare = state.online
+            && !self.in_flight.load(Ordering::SeqCst)
+            && self.write_gen.load(Ordering::SeqCst) == gen;
         if compare {
             for c in drift.observe(&state.params, wall_clock_ms(), Instant::now()) {
                 let from = drift::drift_value_text(&c.key, c.from);
@@ -312,7 +321,9 @@ impl BleSession {
     pub fn submit(&self, req: &SetRequest) -> Result<ApplyOutcome> {
         let _gate = lock(&self.write_gate);
         self.in_flight.store(true, Ordering::SeqCst);
+        self.write_gen.fetch_add(1, Ordering::SeqCst);
         let out = self.write_and_confirm(req);
+        self.write_gen.fetch_add(1, Ordering::SeqCst);
         self.in_flight.store(false, Ordering::SeqCst);
         if out.is_err() {
             // The camera may hold part of the write.
@@ -372,6 +383,11 @@ impl BleSession {
                 .unwrap_or_else(|p| p.into_inner())
                 .0;
         }
+        if !s.connected {
+            // The link dropped while the camera confirmed: offline, like REST, never "kept value".
+            tracing::warn!(set = %summarize_set_request(req), "Bluetooth link dropped during a write");
+            return Err(BleLinkError::NotConnected.into());
+        }
         let all_seen = plan.is_empty() || confirmed(&s);
         let after_f = s.model.fnumber();
         let mut state = self.state_of(&s);
@@ -404,7 +420,9 @@ impl BleSession {
             drift.rebase(
                 &state.params,
                 Unsettled {
-                    aperture: false,
+                    // A travelling iris can be confirmed on a value it passes on the way (REST
+                    // marks every step and every unwaited iris write the same way).
+                    aperture: stepped || req.aperture_norm.is_some(),
                     white_balance: req.auto_wb == Some(true),
                     shutter: false,
                 },

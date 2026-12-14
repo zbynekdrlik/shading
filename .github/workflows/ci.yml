@@ -159,7 +159,7 @@ jobs:
       # REST-only relay (`--no-default-features`) clippy-clean and tested so it cannot bit-rot.
       - name: Clippy + test (bkshading relay, --no-default-features — REST only)
         run: |
-          cargo clippy -p bkshading-relay --no-default-features --all-targets -- -D warnings
+          cargo clippy --locked -p bkshading-relay --no-default-features --all-targets -- -D warnings
           cargo test --locked -p bkshading-relay --no-default-features
 
       # Relay = default features (drives the camera via its REST API, no ndi); service =
@@ -195,7 +195,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y gcc-aarch64-linux-gnu
           cargo build --locked --release --target aarch64-unknown-linux-gnu --bins -p bkshading-relay
-          if aarch64-linux-gnu-readelf -d target/aarch64-unknown-linux-gnu/release/bkshading-relay | grep -q 'libdbus'; then
+          aarch64-linux-gnu-readelf -d target/aarch64-unknown-linux-gnu/release/bkshading-relay > relay-arm64-dynamic.txt
+          grep -q 'libc.so' relay-arm64-dynamic.txt || { echo "::error::readelf shows no NEEDED libc: not a dynamic arm64 ELF?"; exit 1; }
+          if grep -q 'libdbus' relay-arm64-dynamic.txt; then
             echo "::error::the arm64 relay links libdbus dynamically (the vendored build was not used)"; exit 1
           fi
         env:

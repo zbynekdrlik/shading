@@ -146,6 +146,22 @@ pub fn shutter_choices_for_fps(fps100: i64) -> Vec<i64> {
 /// `max`, plus every [`THIRD_STOP_FNUMBERS`] value strictly between them that is at least 1/6 stop
 /// ([`FNUMBER_GRID_MIN_RATIO`]) away from both ends. Ascending. With no usable range (the camera
 /// did not describe its iris, or a nonsense range) the whole nominal list is the grid.
+/// The slider grid of a camera that reports no lens range: [`DEFAULT_APERTURE_RANGE`] widened to
+/// the f-stops seen on this link (`seen` = lowest, highest). One rule for the REST and the BLE
+/// relay (shading#9, shading#45). A non-finite or non-positive end is ignored.
+pub fn widened_fnumber_grid(seen: Option<(f64, f64)>) -> Vec<f64> {
+    let (mut lo, mut hi) = DEFAULT_APERTURE_RANGE;
+    if let Some((s_lo, s_hi)) = seen {
+        if s_lo > 0.0 && s_lo.is_finite() {
+            lo = lo.min(s_lo);
+        }
+        if s_hi > 0.0 && s_hi.is_finite() {
+            hi = hi.max(s_hi);
+        }
+    }
+    fnumber_grid(Some(lo), Some(hi))
+}
+
 pub fn fnumber_grid(min: Option<f64>, max: Option<f64>) -> Vec<f64> {
     let (lo, hi) = match (min, max) {
         (Some(lo), Some(hi)) if lo > 0.0 && hi >= lo && lo.is_finite() && hi.is_finite() => {
