@@ -39,7 +39,8 @@ floor camera-box's own CI builds had. A box with an older glibc cannot run them.
 - **Version:** `bkshading-relay --version` prints exactly one line, `bkshading-relay X.Y.Z`. The
   last word is the version (camera-box `scripts/lib/bkshading-relay-version.sh`).
 - **Listen:** `0.0.0.0:8771` by default (`--bind`). HTTP routes: `GET /api/state`,
-  `PUT /api/params`, `GET /api/detect`, `GET /healthz`.
+  `PUT /api/params`, `GET /api/detect`, `GET /healthz` (since v0.2.24 also the Bluetooth
+  controls, below).
 - **Install path:** camera-box installs it as `/usr/local/bin/bkshading-relay` and owns the unit
   (`systemd/bkshading-relay.service` stays in camera-box).
 - **Environment** (camera-box writes it into the `relay.env` the unit loads):
@@ -65,7 +66,7 @@ floor camera-box's own CI builds had. A box with an older glibc cannot run them.
     cameras in range. The bond is BlueZ's (`/var/lib/bluetooth`), so a read-only root needs that
     directory writable or the pairing done before the root goes read-only.
   - The HTTP API, `RelayState` and the `notApplied`/`notAppliedReason`/`outsideChanges` meanings
-    are unchanged (no new field). Over BLE: `offlineReason` is `no-camera-link` while the link is
+    are unchanged (no new field in v0.2.20; v0.2.24 adds the Bluetooth controls below). Over BLE: `offlineReason` is `no-camera-link` while the link is
     down; a failed GATT write answers 502 `x-bkshading-reason: camera-not-answering`; `fps` is
     read-only (`caps.fpsChoices` is `[]`, an `fps` SET answers 422); `irisRangePos` is `null`;
     the camera does not echo a write, so since v0.2.21 a SET answers 200 at once with the written
@@ -76,6 +77,27 @@ floor camera-box's own CI builds had. A box with an older glibc cannot run them.
     `camera-not-answering` when no dump came (on the real camera: always);
     `apertureStep` is one step of the lens's own aperture ordinal.
   - `--version` and every other flag are unchanged; the subcommands are new.
+- **Bluetooth from the panel (since v0.2.24, shading#45, additive).** The operator switches an
+  Orange between USB-C and Bluetooth and pairs the camera by typing its PIN in the panel; no
+  terminal step. New relay routes: `POST /api/ble/pair` (`{"address"?}`), `POST /api/ble/pin`
+  (`{"pin":"123456"}`), `PUT /api/transport` (`{"transport":"rest"|"ble","bleAddress"?}`); each
+  answers `{ok, refusal?, cameras[], restarting}`. `RelayState.bluetooth` (new, `null` from an
+  older relay): `{transport, address, supported, pairing: {phase, address, error, ageMs} | null}`.
+  The service forwards them at `POST /api/cameras/<id>/ble/pair`, `.../ble/pin` and
+  `PUT /api/cameras/<id>/transport`, only for an `sbc-relay` camera. What it means for the box:
+  - **The relay itself remounts the read-only root** (`mount -o remount,rw /` .. `remount,ro`,
+    `findmnt -no OPTIONS /` read back) for a pairing (BlueZ writes the bond to
+    `/var/lib/bluetooth` only then) and for a transport switch. It runs as root (the unit already
+    does). A root it could not make ro again is an ERROR in its journal and `root-left-rw` in the
+    answer.
+  - **The relay writes `/etc/bkshading/relay.env`**: a switch sets `BKSHADING_TRANSPORT=rest|ble`
+    and `BKSHADING_BLE_ADDRESS=<MAC>` (replaced in place or appended), every other line byte for
+    byte, through a temp file + rename. A provisioning check that grades relay.env byte for byte
+    must accept those two lines.
+  - **A switch restarts the relay by exiting with code 75** after its answer: the unit must stay
+    `Restart=on-failure` (or `always`) and load relay.env with `EnvironmentFile=`, which systemd
+    re-reads at every start. A unit without a restart on failure leaves the relay stopped.
+  - The relay never restarts `bluetoothd`.
 - **Camera transport (since v0.2.0, shading#6 — breaking).** The relay no longer uses `gphoto2`
   or PTP. It drives the camera through the official Blackmagic REST API, over the camera's own
   USB-C network link (CDC-NCM, Camera OS 9.x), with no authentication:
