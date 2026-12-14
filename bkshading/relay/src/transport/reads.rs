@@ -1,7 +1,7 @@
 //! The relay's read constants and pure read helpers: the capture-fps and read-floor env parsers
 //! and the read-throttle clock seam (issue 1229). Re-exported from `transport`.
 
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 /// Parses the box's capture-mode fps from the raw `CAMERA_BOX_CAPTURE_FPS` environment value
 /// (issue 809). The appliance uses this SAME env to request its `/dev/videoN` capture rate
@@ -91,4 +91,13 @@ pub fn parse_min_read_interval_env(raw: Option<String>) -> Option<u64> {
     } else {
         None
     }
+}
+
+/// The box's wall clock in Unix milliseconds (shading#46: when an outside change was read). A
+/// clock before 1970 reads as 0, never a panic.
+pub fn wall_clock_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }

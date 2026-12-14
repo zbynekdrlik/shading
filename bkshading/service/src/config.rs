@@ -38,6 +38,10 @@ pub struct ServiceConfig {
     /// Absent = no HTTPS listener, no ACME client, no `tls` in `/api/cameras` (today's behaviour).
     #[serde(default)]
     pub tls: Option<TlsConfig>,
+    /// The venue-wide expected shutter (shading#47): a denominator, `100` = 1/100 s. A camera's
+    /// own `expected_shutter` wins. Absent = no venue-wide expectation (no alert).
+    #[serde(default)]
+    pub expected_shutter: Option<i64>,
 }
 
 /// The longest `[tls] propagation_s` (10 min): a longer wait means a misconfiguration.
@@ -176,12 +180,23 @@ pub struct CameraConfig {
     /// cameras (owner 26.10.2026). Needs a `register:<id>` address.
     #[serde(default)]
     pub visiting: bool,
+    /// The shutter this camera must run (shading#47): a denominator, `100` = 1/100 s. When the
+    /// camera reads another one, the panel shows a red alert and the service logs it. Absent =
+    /// the venue-wide `expected_shutter`, else no alert. After loading it holds the EFFECTIVE value
+    /// (the venue-wide one filled in).
+    #[serde(default)]
+    pub expected_shutter: Option<i64>,
 }
 
 impl ServiceConfig {
     pub fn from_toml_str(s: &str) -> anyhow::Result<Self> {
-        let cfg: ServiceConfig = toml::from_str(s)?;
+        let mut cfg: ServiceConfig = toml::from_str(s)?;
         cfg.validate()?;
+        // shading#47: a camera without its own expected shutter takes the venue-wide one.
+        let venue = cfg.expected_shutter;
+        for cam in &mut cfg.cameras {
+            cam.expected_shutter = cam.expected_shutter.or(venue);
+        }
         Ok(cfg)
     }
 
@@ -191,7 +206,16 @@ impl ServiceConfig {
         if let Some(tls) = &self.tls {
             tls.validate()?;
         }
+        if let Some(s) = self.expected_shutter.filter(|s| *s <= 0) {
+            anyhow::bail!("expected_shutter {s} must be a positive denominator (100 = 1/100 s)");
+        }
         for cam in &self.cameras {
+            if let Some(s) = cam.expected_shutter.filter(|s| *s <= 0) {
+                anyhow::bail!(
+                    "camera '{}' expected_shutter {s} must be a positive denominator (100 = 1/100 s)",
+                    cam.id
+                );
+            }
             if cam.visiting && crate::registry::registered_id(&cam.address).is_none() {
                 anyhow::bail!(
                     "camera '{}' is visiting = true but its address '{}' is not register:<id> \
@@ -219,6 +243,7 @@ impl ServiceConfig {
             preview: PreviewConfig::default(),
             tally: TallyConfig::default(),
             tls: None,
+            expected_shutter: None,
         }
     }
 }

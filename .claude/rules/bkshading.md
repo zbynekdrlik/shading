@@ -277,6 +277,41 @@ knowing a part:
   the page: `notAppliedReason {apertureStep: lens-end}` and the f-number tooltip show for ~1.5 s
   (the header note needs a refused press of the panel itself). Never on the PGM camera (tally).
 
+## Values changed outside shading + the expected-shutter alert (shading#46, shading#47, v0.2.19)
+12.12.2026 SNV cam6: iris f/4.0 -> f/3.7 and ISO 1250 -> 1000 with ZERO relay PUTs (a camera-side
+writer: body, Bluetooth app, ATEM). Nothing logged it; the panel just "jumped".
+- **Relay** `transport/drift.rs` (pure `DriftTracker`, a leaf `Mutex` in `CameraSession`): a PLAIN
+  read is compared with the baseline (`observe`), a write's `read_back` only re-bases (`rebase`),
+  a `read_state` read while `SetQueue::in_flight()` is NOT compared (the relay's own half-done
+  write), the drain's write-error path `forget()`s the baseline BEFORE `disarm_and_abort` opens the
+  gate, and a read-back drops the baseline of a value it may have read unsettled (`Unsettled`):
+  aperture after ANY `apertureStep` (a walk can end on an unagreed read) or an absolute iris write
+  without the iris wait (`settle && aperture_readback_delay_ms > 0` -- a 0 ms delay never waits),
+  kelvin+tint after auto WB (the body settles after the PUT answer), shutter after an fps write
+  (shutter-angle mode). The f-number compare uses `iris_moved` (0.05), never exact. `write_basis`'s refresh read
+  IS compared (it runs before the drain's first write). A key the read does not report keeps its
+  baseline (a change during an outage is reported when it is back). WARN line
+  `camera value changed outside shading key=… from=… to=…`; `RelayState.outsideChanges` (last 10,
+  `{key, from, to, atMs, ageMs}`; `ageMs` is the relay's MONOTONIC age at the read, because the
+  Orange SBC has no RTC and its wall clock can be days off before NTP -- the panel shows the age
+  `pred 3 min`, the `atMs` clock only for a change without `ageMs`). Watched: aperture (f-number at 2 decimals), iso,
+  shutter, kelvin, tint. ND and gain are NOT read by the relay at all.
+- **Service** `expected_shutter` per `[[camera]]` or top-level (venue default, filled into each
+  camera at load; must be > 0). `CameraView.expectedShutter` + `shutterMismatch` (pure
+  `wire::shutter_mismatch`, both values known), copied in `merge_fresher` (derived from the relay
+  state). `monitor::shutter_alert_transitions` = one WARN in, one INFO out. No built-in value: the
+  owner decides it per venue (#47).
+- **Panel** `behave/alerts.rs` + one ALWAYS-present `.alerts` line above `.foot` (no layout shift):
+  red `Uzávierka 1/60 — má byť 1/100`, amber `Zmenené mimo shadingu pred 3 min: ISO 1250 → 1000`
+  (every kept change in the tooltip). The line adds 26 units to every card (the approved v4d
+  card is that much taller; it moves nothing between pushes). E2E `alerts.spec.js`; the
+  stub relay's `/__state` replaces `params` WHOLE (spread the current params when changing one).
+  `e2e-config.toml` sets `expected_shutter = 50` = the stub's shutter.
+- Tests: `relay/tests/outside_change_46.rs` (fake camera; a 1 ms read floor makes every
+  `read_state` real; the fake applies a PUT only AFTER its `put_delay`, so an in-flight read needs
+  TWO PUTs -- iso fast, kelvin delayed -- and an unsettled read-back needs `iris_latency`; each
+  guard mutation-checked), the unit tests in `drift.rs`, `service/tests/shutter_alert_47.rs`.
+
 ## The panel: Leptos CSR at /, ARRANGE, the venue layout (shading#16 v0.2.7, switch + theme shading#24 v0.2.10)
 Owner decision A (15.11.2026): the panel is rebuilt on fohmixer-ui's stack (Leptos 0.7.8 CSR, Trunk,
 the house app stack airuleset#1333); mockup `docs/mockups/arrange-v1.html` approved as is.
@@ -479,6 +514,10 @@ the house app stack airuleset#1333); mockup `docs/mockups/arrange-v1.html` appro
   Playwright E2E, aarch64 relay cross-build, `--version` contract), `bkshading-windows` (check +
   release exe), `coverage` (`cargo llvm-cov nextest --fail-under-lines`, 71 = first run 73.98 % minus 2; ratchet up only), `python-tests` (ruff 0.16.2
   + pytest; carries the Rust toolchain for the `cargo metadata` version test), `version-check` (PRs).
+- **`cargo deny` goes red on a NEW RustSec advisory with no change of ours** (PR #48, 14.12.2026:
+  RUSTSEC-2026-0649 serde_json < 1.0.157). Fix = `cargo update -p <crate>` (lockfile only) in the
+  same PR. Run `cargo deny --locked check` locally before the push (installed on dev1); it is the
+  one gate the build and test runs cannot predict.
 - **ruff in CI is pinned (0.16.2, no project config = its defaults).** Those defaults include
   `EXE001`: a `.py` with a shebang must be executable (`chmod +x`), and `PLW1510`: every
   `subprocess.run` names `check=`. Run `ruff check scripts tests` locally before pushing.
@@ -1925,6 +1964,8 @@ cert info, token file, TlsState, start), acme.rs (+ acme/double.rs, acme/tests.r
   sideways at 1100 px (theme.spec.js checks 1920..1000).
 - **Commit-message gotcha:** the design-gate hook reads EVERY `#N` in a commit message as a ticket
   of THIS repo — write foreign refs without the hash ("airuleset 1414"), or the commit is blocked.
+- **PR-body gotcha:** a sentence like "this PR does not close #N" CLOSES #N at merge (GitHub
+  reads "close #N" whatever comes before it). For a partial ticket write "Part of #N" only.
 - **cargo deny** runs in CI (`deny` job, needed by `release`) from `deny.toml`; ignored advisories
   are unmaintained-only, each with its reason. Run `cargo deny --locked check` before pushing a
   dependency change.

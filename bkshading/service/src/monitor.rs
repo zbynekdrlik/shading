@@ -53,6 +53,48 @@ pub fn fps_alert_transitions(
     lines
 }
 
+/// Shutter-alert TRANSITION tracker (shading#47), the sibling of [`fps_alert_transitions`]: ONE
+/// line when a camera's read shutter starts to differ from its configured `expected_shutter`
+/// (`(true, line)`, logged at WARN) and one when it matches again (`(false, line)`, INFO). A
+/// chronic mismatch is logged once, never every pump cycle. `prev` holds the mismatching ids; a
+/// camera that left the config is pruned.
+pub fn shutter_alert_transitions(
+    prev: &mut std::collections::HashSet<String>,
+    views: &[CameraView],
+) -> Vec<(bool, String)> {
+    let mut lines = Vec::new();
+    for v in views {
+        let read = v.state.as_ref().and_then(|s| s.params.shutter);
+        if v.shutter_mismatch && prev.insert(v.id.clone()) {
+            lines.push((
+                true,
+                format!(
+                    "camera {} shutter 1/{} differs from the expected 1/{} (expected_shutter)",
+                    v.id,
+                    read.map_or("?".to_string(), |r| r.to_string()),
+                    v.expected_shutter
+                        .map_or("?".to_string(), |e| e.to_string()),
+                ),
+            ));
+        } else if !v.shutter_mismatch && prev.remove(&v.id) {
+            lines.push((
+                false,
+                match (read, v.expected_shutter) {
+                    (Some(r), Some(e)) if r == e => {
+                        format!("camera {} shutter is the expected 1/{e} again", v.id)
+                    }
+                    _ => format!(
+                        "camera {}: shutter alert ended (shutter or expectation no longer known)",
+                        v.id
+                    ),
+                },
+            ));
+        }
+    }
+    prev.retain(|id| views.iter().any(|v| &v.id == id));
+    lines
+}
+
 /// Per-camera reachability, tracked across pump cycles (issue 1309): `true` == the last snapshot
 /// reached this camera's relay.
 type ReachState = std::collections::HashMap<String, bool>;

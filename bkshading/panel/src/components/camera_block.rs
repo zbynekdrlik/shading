@@ -10,6 +10,9 @@ use leptos::html;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
+use crate::behave::alerts::{
+    change_text, clock_text, last_outside_change, outside_change_line, shutter_alert, when_text,
+};
 use crate::behave::arrange_drag::{Note, Tone};
 use crate::behave::block::{
     fps_sync, has_tally, is_online, number_text, online_text, status_line, status_title,
@@ -30,6 +33,12 @@ fn control_word(cam: &CameraView) -> String {
         .ok()
         .and_then(|v| v.as_str().map(str::to_string))
         .unwrap_or_default()
+}
+
+/// `HH:MM:SS` of a relay's Unix-ms time in the browser's local time (shading#46).
+fn local_clock(at_ms: u64) -> String {
+    let d = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(at_ms as f64));
+    clock_text(d.get_hours(), d.get_minutes(), d.get_seconds())
 }
 
 /// Sets the rows only when one changed (the clock ticks twice a second). A refusal flash that
@@ -175,6 +184,31 @@ pub fn CameraBlock(id: String) -> impl IntoView {
         })
     };
     let sync = move || cam.with(|c| c.as_ref().and_then(fps_sync));
+    // shading#47: the red shutter alert; shading#46: the last value changed outside shading, with
+    // every kept change in the tooltip.
+    let shutter = move || cam.with(|c| c.as_ref().and_then(shutter_alert));
+    let outside = move || {
+        cam.with(|c| {
+            c.as_ref().and_then(|c| {
+                last_outside_change(c).map(|o| outside_change_line(o, &when_text(o, local_clock)))
+            })
+        })
+    };
+    let outside_title = move || {
+        cam.with(|c| {
+            c.as_ref()
+                .and_then(|c| c.state.as_ref())
+                .map(|s| {
+                    s.outside_changes
+                        .iter()
+                        .rev()
+                        .map(|o| format!("{}: {}", when_text(o, local_clock), change_text(o)))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                })
+                .unwrap_or_default()
+        })
+    };
     // shading#25: (class, badge text) of the camera's PGM/PVW tally.
     let tally = move || cam.with(|c| c.as_ref().and_then(tally_badge));
     let has_preview = move || cam.with(|c| c.as_ref().is_some_and(|c| c.has_preview));
@@ -291,6 +325,20 @@ pub fn CameraBlock(id: String) -> impl IntoView {
                         </button>
                     </div>
                 </div>
+            </div>
+            // shading#46/#47: the alert line, always present and one line high (no layout shift).
+            <div class="alerts" data-role="alerts">
+                <span class="shutter-alert" data-role="shutter-alert" hidden=move || shutter().is_none()>
+                    {move || shutter().unwrap_or_default()}
+                </span>
+                <span
+                    class="outside-change"
+                    data-role="outside-change"
+                    title=outside_title
+                    hidden=move || outside().is_none()
+                >
+                    {move || outside().unwrap_or_default()}
+                </span>
             </div>
             // The fps-vs-grab line: always present and one line high (no layout shift).
             <div class="foot">
