@@ -634,6 +634,16 @@ fn control_write_request() -> bluer::gatt::remote::CharacteristicWriteRequest {
     }
 }
 
+/// RED stub, replaced in the next commit.
+pub fn bond_stored(_info: &str) -> bool {
+    true
+}
+
+/// RED stub, replaced in the next commit.
+pub fn bond_info_path(root: &std::path::Path, _adapter: &str, _device: &str) -> std::path::PathBuf {
+    root.to_path_buf()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -641,6 +651,30 @@ mod tests {
     /// Live 14.12.2026 (shading#45): the Pocket 4K silently drops a write WITHOUT response
     /// (bluer's default `WriteOp::Command`); the same packet as a write request
     /// (`bluetoothctl gatt.write`) changed the camera. The control write must be a request.
+    /// Live 14.12.2026 (shading#45): pairing on the Orange's read-only root left the bond only
+    /// in bluetoothd's memory (`/var/lib/bluetooth/<adapter>/` held just `settings`), and
+    /// `ble-pair` still said "paired". A bond is on disk only with its long term key.
+    #[test]
+    fn a_bond_is_stored_only_with_a_long_term_key_45() {
+        let stored = "[General]\nName=Pocket Cinema Camera 4K\nTrusted=true\n\n[LongTermKey]\nKey=00112233445566778899AABBCCDDEEFF\nAuthenticated=2\nEncSize=16\n";
+        assert!(bond_stored(stored));
+        let peripheral = "[General]\nTrusted=true\n[PeripheralLongTermKey]\nKey=00112233445566778899AABBCCDDEEFF\n";
+        assert!(bond_stored(peripheral));
+        assert!(!bond_stored(
+            "[General]\nName=Pocket Cinema Camera 4K\nTrusted=true\n"
+        ));
+        assert!(!bond_stored("[LongTermKey]\nAuthenticated=2\n"));
+        assert!(!bond_stored(""));
+        assert_eq!(
+            bond_info_path(
+                std::path::Path::new("/var/lib/bluetooth"),
+                "65:67:B1:2D:5E:1B",
+                "B4:E3:F9:4B:12:08"
+            ),
+            std::path::PathBuf::from("/var/lib/bluetooth/65:67:B1:2D:5E:1B/B4:E3:F9:4B:12:08/info")
+        );
+    }
+
     #[test]
     fn the_control_write_is_a_write_request_45() {
         let req = control_write_request();
