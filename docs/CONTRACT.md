@@ -50,6 +50,26 @@ floor camera-box's own CI builds had. A box with an older glibc cannot run them.
     can never be switched off).
   - `BKSHADING_CAMERA` — optional fixed camera address `host[:port]` (`--camera`); unset = find
     the camera on its `cdc_ncm` link (below).
+- **Bluetooth LE transport (since v0.2.20, shading#45, additive; owner exception 14.12.2026: the
+  gimbal handheld ONLY).** The default stays REST (`--transport rest`); nothing changes for a
+  cambox or a USB handheld, and a relay.env without the keys below behaves exactly as before.
+  - `BKSHADING_TRANSPORT=ble` (`--transport ble`) + `BKSHADING_BLE_ADDRESS=AA:BB:CC:DD:EE:FF`
+    (`--ble-address`): the relay drives the camera over the Blackmagic Camera Control BLE service
+    instead of its USB-C (the gimbal holds that port). `--transport ble` without an address refuses
+    to start.
+  - Runtime needs on the box: a Bluetooth LE adapter and `bluetoothd` (BlueZ) on the system D-Bus.
+    libdbus is linked statically (vendored), so the binary needs no `libdbus` package.
+  - One-time pairing, as root on the box, with the camera's Setup > Bluetooth menu open:
+    `bkshading-relay ble-pair --ble-address <MAC>` (type the 6-digit PIN the camera shows, or
+    `--pin-file <path>` and write the digits there). `bkshading-relay ble-scan` lists Blackmagic
+    cameras in range. The bond is BlueZ's (`/var/lib/bluetooth`), so a read-only root needs that
+    directory writable or the pairing done before the root goes read-only.
+  - The HTTP API, `RelayState` and the `notApplied`/`notAppliedReason`/`outsideChanges` meanings
+    are unchanged (no new field). Over BLE: `offlineReason` is `no-camera-link` while the link is
+    down; a failed GATT write answers 502 `x-bkshading-reason: camera-not-answering`; `fps` is
+    read-only (`caps.fpsChoices` is `[]`, an `fps` SET answers 422); `irisRangePos` is `null`;
+    `apertureStep` is one step of the lens's own aperture ordinal.
+  - `--version` and every other flag are unchanged; the subcommands are new.
 - **Camera transport (since v0.2.0, shading#6 — breaking).** The relay no longer uses `gphoto2`
   or PTP. It drives the camera through the official Blackmagic REST API, over the camera's own
   USB-C network link (CDC-NCM, Camera OS 9.x), with no authentication:

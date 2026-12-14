@@ -155,6 +155,13 @@ jobs:
       - name: Test (bkshading service, --no-default-features — stub path)
         run: cargo test --locked -p bkshading --no-default-features
 
+      # The relay's `ble` feature (shading#45, default on) pulls bluer + a vendored libdbus; keep the
+      # REST-only relay (`--no-default-features`) clippy-clean and tested so it cannot bit-rot.
+      - name: Clippy + test (bkshading relay, --no-default-features — REST only)
+        run: |
+          cargo clippy -p bkshading-relay --no-default-features --all-targets -- -D warnings
+          cargo test --locked -p bkshading-relay --no-default-features
+
       # Relay = default features (drives the camera via its REST API, no ndi); service =
       # --features ndi (equals the default since camera-box issue 1157; kept explicit for intent).
       - name: Build deployable binaries (relay default + service --features ndi)
@@ -179,15 +186,22 @@ jobs:
           BKSHADING_BIN: ${{ github.workspace }}/target/release/bkshading
         run: npx playwright test
 
-      # The handheld SBC is a zero-class arm64 board and cannot run the amd64 relay. The relay is
-      # pure Rust (no C link deps), so the rustup target + the gcc-aarch64-linux-gnu linker build it.
+      # The handheld SBC is a zero-class arm64 board and cannot run the amd64 relay. The relay's
+      # only C code is libdbus for the BLE transport (shading#45), built VENDORED from source by the
+      # `cc` crate with the cross compiler below, so no arm64 sysroot / pkg-config is needed and the
+      # binary links no libdbus.so at runtime.
       - name: Cross-build relay for aarch64 (SBC handheld)
         run: |
           sudo apt-get update
           sudo apt-get install -y gcc-aarch64-linux-gnu
           cargo build --locked --release --target aarch64-unknown-linux-gnu --bins -p bkshading-relay
+          if aarch64-linux-gnu-readelf -d target/aarch64-unknown-linux-gnu/release/bkshading-relay | grep -q 'libdbus'; then
+            echo "::error::the arm64 relay links libdbus dynamically (the vendored build was not used)"; exit 1
+          fi
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+          CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
+          AR_aarch64_unknown_linux_gnu: aarch64-linux-gnu-ar
 
       # The relay must keep its `--version` shape: camera-box reads the LAST WORD as the version
       # (docs/CONTRACT.md). Checked on the exact binaries that ship.

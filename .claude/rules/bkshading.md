@@ -23,8 +23,12 @@ the camera's USB-C CDC-NCM link (since v0.2.0, shading#6; before that over USB-P
 5356062847 (2026-08-20).
 
 ## Non-negotiables (owner decisions)
-- **Transports are USB-relay / SBC-relay / ethernet-REST ONLY — NEVER Bluetooth.** The BLE path
-  from the dev2 MVP is dead; do not reintroduce it.
+- **Transports are USB-relay / SBC-relay / ethernet-REST ONLY — NEVER Bluetooth, with ONE owner
+  exception: the GIMBAL HANDHELD only (owner 14.12.2026, shading#45: "gimbal obsadí usb, ty
+  obsadíš bluetooth").** There the gimbal focuses the camera over its USB-C, so the handheld SBC's
+  relay runs `--transport ble` (section "Bluetooth LE transport" below). Every other camera, cambox
+  or handheld, stays on USB; never extend BLE to another camera without a new owner ruling. The
+  dev2 MVP's BLE path stays dead (the new transport is a fresh implementation).
 - Camera list is config-driven (`bkshading/service/bkshading.example.toml`): a camera is a record
   (id, transport, address, optional `ndi_preview`). **A camera with no `ndi_preview` renders a
   params-only block** (no preview). M2 delivers the LIVE preview (JPEG over HTTP; see M2 section).
@@ -276,6 +280,38 @@ knowing a part:
   clone"), so drive the refusal with one `PUT /api/cameras/camN/params {"apertureStep":-1}` from
   the page: `notAppliedReason {apertureStep: lens-end}` and the f-number tooltip show for ~1.5 s
   (the header note needs a refused press of the panel itself). Never on the PGM camera (tally).
+
+## Bluetooth LE transport — the gimbal handheld only (shading#45, v0.2.20)
+Owner exception 14.12.2026 (ROZHODNUTÉ on shading#45): the gimbal drives focus over the camera's
+USB-C, so that ONE handheld's Orange Pi relay talks to the camera over Bluetooth LE. Hardware test
++ acceptance are open on #45.
+- **Protocol** = the Blackmagic Camera Control Protocol (`BlackmagicCameraControl.pdf`, pp. 96-110,
+  UUIDs verified there): header `[dest, len, cmd 0, 0]` + `[category, param, type, op]` + data,
+  padded to 32 bits (padding not in `len`), max 64 B. fixed16 = signed 5.11 (x2048). Write the
+  Outgoing characteristic (encrypted = needs the bond), read the Incoming one's notifications.
+- **Pure half** (`proto/src/ccp.rs` codec + UUIDs, `proto/src/ble_read.rs` model -> `RelayState`
+  + `plan_ble_writes`), tested with the doc's byte vectors in `proto/tests/ble_ccp_45.rs`.
+- **Session** `relay/src/transport/ble.rs` (`BleSession`, `BleSink`, trait `BleLink`): the state is
+  whatever the camera NOTIFIED (assigns only), so a read never touches the radio. A write is
+  confirmed when the notifications show the written values (bounded `BLE_READBACK_WAIT_MS` 1.5 s);
+  missing ones are `camera-kept-value`, a step that moved nothing is `lens-end`. Drift: plain reads
+  are compared, a read during the relay's own write is not (`in_flight`), a fully confirmed write
+  rebases, an unconfirmed one forgets (its late notification must not read as outside).
+- **Mapping choices** (Anchors-confirmed comment 7699658079 on #45): aperture +/- = offset +-1 on
+  0.4 (ordinal; if the hardware test shows the camera ignores it, fall back to a probe walk on 0.2),
+  absolute aperture = 0.2 (AV) of the grid choice, ISO 1.14, shutter 1.12 or 1.11 by whichever the
+  camera last reported, WB 1.2 `[kelvin, tint]` (tint alone repeats the camera's kelvin), auto WB
+  1.3. fps (1.9) read-only: no choices, a SET is 422. Focus 0.0 read-only. ND 1.16 logged, not on
+  the wire. `irisRangePos` null (0.3's meaning unverified).
+- **BlueZ link** `relay/src/transport/ble/bluez.rs` (feature `ble`, default on): `bluer` 0.17 +
+  `dbus` with `vendored` (libdbus from source; the aarch64 cross-build needs only
+  `CC_aarch64_unknown_linux_gnu`/`AR_…`, CI checks the binary has no `libdbus` NEEDED). Reconnect
+  loop every 3 s, one WARN per new reason. `write_control` blocks on the runtime handle, so it must
+  be called from `spawn_blocking` (the HTTP handlers already are). `ble-pair` registers a BlueZ
+  agent whose passkey comes from stdin or `--pin-file`, then trusts the camera.
+- **Tests** `relay/tests/ble_transport_45.rs`: a fake camera behind `BleLink` (the only replaced
+  part) that notifies like a camera; every session guard mutation-checked. CI also runs the relay
+  `--no-default-features` (REST only) clippy + tests.
 
 ## Values changed outside shading + the expected-shutter alert (shading#46, shading#47, v0.2.19)
 12.12.2026 SNV cam6: iris f/4.0 -> f/3.7 and ISO 1250 -> 1000 with ZERO relay PUTs (a camera-side
