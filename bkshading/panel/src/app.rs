@@ -1,8 +1,9 @@
 //! The root component: the header (version, connection, layout and mode pills, ARRANGE), the
-//! connection banner, the camera cards and the #14 popup (mockups arrange-v1 and theme-v4d).
+//! connection banner, the camera cards, the #14 popup and the Bluetooth dialog (shading#45) (mockups arrange-v1 and theme-v4d).
 
 use leptos::prelude::*;
 
+use crate::components::bluetooth::BluetoothDialog;
 use crate::components::camera_block::CameraBlock;
 use crate::components::control_info::ControlInfo;
 use crate::components::header::Header;
@@ -61,6 +62,7 @@ pub fn App() -> impl IntoView {
                 "Žiadne kamery v konfigurácii."
             </p>
             <ControlInfo />
+            <BluetoothDialog />
         </div>
     }
 }

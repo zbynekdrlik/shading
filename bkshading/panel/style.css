@@ -184,7 +184,16 @@ button { font: inherit; color: inherit; }
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     -webkit-user-select: text; user-select: text;
 }
-.reg .ago { font-variant-numeric: tabular-nums; }
+.reg { display: flex; align-items: center; gap: calc(var(--s) * 8); }
+.reg .ago { font-variant-numeric: tabular-nums; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* shading#45: an Orange's connection button (USB-C / Bluetooth) at the end of the line; one line
+   high like the text, so the card does not move. */
+.reg .ble-open {
+    flex: none; height: calc(var(--s) * 18); padding: 0 calc(var(--s) * 8); border-radius: calc(var(--s) * 9);
+    border: 1px solid var(--line); background: var(--btn); color: var(--btn-text);
+    font: inherit; font-size: calc(var(--s) * 12); font-weight: 600; line-height: 1; cursor: pointer;
+}
+.reg .ble-open[hidden] { display: none; }
 .reg .ago.stale { color: var(--warn-text); }
 
 /* The controls; the warning is an overlay over them (absolute in the relative .rows), never in the
@@ -352,6 +361,23 @@ dialog.info button {
     min-height: 48px; padding: 0 16px; border: 1px solid var(--line); border-radius: 12px;
     background: var(--btn); color: var(--btn-text); font-weight: 600; cursor: pointer;
 }
+
+/* shading#45's Bluetooth dialog (the #14 popup's look). */
+dialog.ble h2 { color: var(--text); }
+dialog.ble .ble-actions, dialog.ble .ble-cameras, dialog.ble .ble-pin {
+    display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0 0 12px;
+}
+dialog.ble .ble-cameras[hidden], dialog.ble .ble-pin[hidden] { display: none; }
+dialog.ble .ble-pin { text-align: left; }
+dialog.ble .ble-pin input {
+    width: 8em; min-height: 48px; padding: 0 12px; border: 1px solid var(--line); border-radius: 12px;
+    background: var(--card); color: var(--text); font-size: 22px; letter-spacing: 0.15em;
+}
+dialog.ble button:disabled { opacity: 0.45; cursor: default; }
+dialog.ble .ble-status { font-weight: 700; }
+dialog.ble .ble-status[data-tone="ok"] { color: var(--ok); }
+dialog.ble .ble-status[data-tone="bad"] { color: var(--bad-text); }
+dialog.ble .ble-note { color: var(--label); }
 
 /* Version D (Marcel): on a phone the top bar is only the title, the connection state and a
    hamburger; the pills, ARRANGE and its helpers live in the menu it opens: an overlay under the bar

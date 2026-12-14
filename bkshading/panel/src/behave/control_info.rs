@@ -2,6 +2,7 @@
 //! block's warning badge and the popup, in plain Slovak. The wire carries only the status
 //! (`CameraView.control`); the texts live here only (ported verbatim from the JS panel).
 
+use bkshading_proto::bluetooth::RelayTransport;
 use bkshading_proto::wire::{CameraView, ControlStatus, Transport};
 
 /// One status's texts. `cause` may hold `{version}` (the relay's version).
@@ -39,6 +40,13 @@ const ORANGE_NO_CAMERA: Info = Info {
     title: "Orange nevidí kameru",
     cause: "Orange beží, ale kameru nevidí: USB-C kábel medzi Orange a kamerou nie je zapojený, alebo je kamera vypnutá.",
     step: "Zapni kameru a zapoj USB-C kábel medzi Orange a kamerou (aj znova).",
+};
+/// An Orange on Bluetooth (shading#45) has no USB-C to the camera: its missing link is the radio.
+const ORANGE_NO_BLUETOOTH: Info = Info {
+    badge: "⚠ Orange nemá Bluetooth spojenie s kamerou",
+    title: "Orange sa nespojil s kamerou cez Bluetooth",
+    cause: "Orange je prepnutý na Bluetooth, ale s kamerou sa nespojil: kamera je vypnutá, má vypnutý Bluetooth, je od Orange ďalej ako asi 30 cm, alebo ešte nie je spárovaná.",
+    step: "Zapni kameru a v jej menu Setup zapni Bluetooth. Ak to nepomôže, spáruj ju znova tlačidlom Bluetooth v riadku pod názvom kamery.",
 };
 const CAMBOX_OFFLINE: Info = Info {
     badge: "⚠ Cambox nie je online",
@@ -104,6 +112,20 @@ pub fn info_for(status: ControlStatus, transport: Transport) -> Option<Info> {
 pub fn info_of(cam: &CameraView) -> Option<Info> {
     if cam.control == ControlStatus::RelayUnreachable && cam.relay_refused {
         return Some(no_relay(cam.transport));
+    }
+    let on_bluetooth = cam.transport == Transport::SbcRelay
+        && cam
+            .state
+            .as_ref()
+            .and_then(|s| s.bluetooth.as_ref())
+            .is_some_and(|b| b.transport == RelayTransport::Ble);
+    if on_bluetooth
+        && matches!(
+            cam.control,
+            ControlStatus::NoCameraLink | ControlStatus::CameraOffline
+        )
+    {
+        return Some(ORANGE_NO_BLUETOOTH);
     }
     info_for(cam.control, cam.transport)
 }
@@ -199,7 +221,7 @@ mod tests {
             Transport::EthernetRest,
         ] {
             let every = ALL_NOT_OK.map(|s| info_for(s, t).unwrap());
-            for i in every.into_iter().chain([no_relay(t)]) {
+            for i in every.into_iter().chain([no_relay(t), ORANGE_NO_BLUETOOTH]) {
                 for text in [i.badge, i.title, i.cause, i.step] {
                     assert!(!text.contains("Web media manager"), "{t:?}: {text}");
                 }
@@ -228,6 +250,41 @@ mod tests {
             Some("⚠ Orange nie je online")
         );
         assert_eq!(badge("ok", true), None);
+    }
+
+    /// shading#45: an Orange on Bluetooth without its camera names the radio, never a USB-C cable.
+    #[test]
+    fn an_orange_on_bluetooth_without_its_camera_names_bluetooth_45() {
+        let view = |transport: &str, bt: &str, control: &str| -> CameraView {
+            serde_json::from_value(serde_json::json!({
+                "id": "cam3", "label": "Cam 3", "transport": transport, "hasPreview": false,
+                "reachable": true, "grabFps": null, "fpsSync": "unknown", "control": control,
+                "state": {
+                    "online": false, "camera": null, "params": {}, "caps": null,
+                    "fpsSupported": false, "version": "0.2.24",
+                    "bluetooth": {"transport": bt, "supported": true}
+                }
+            }))
+            .unwrap()
+        };
+        let badge = |t, bt, c| info_of(&view(t, bt, c)).map(|i| i.badge);
+        assert_eq!(
+            badge("sbc-relay", "ble", "no-camera-link"),
+            Some("⚠ Orange nemá Bluetooth spojenie s kamerou")
+        );
+        assert_eq!(
+            badge("sbc-relay", "ble", "camera-offline"),
+            Some("⚠ Orange nemá Bluetooth spojenie s kamerou")
+        );
+        assert_eq!(
+            badge("sbc-relay", "rest", "no-camera-link"),
+            Some("⚠ Orange nemá USB-C do kamery")
+        );
+        assert_eq!(
+            badge("sbc-relay", "ble", "camera-not-answering"),
+            Some("⚠ Kamera neodpovedá")
+        );
+        assert_eq!(badge("sbc-relay", "ble", "ok"), None);
     }
 
     #[test]
