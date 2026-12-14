@@ -211,3 +211,21 @@ async fn the_real_relay_answers_through_the_service_45() {
         .await;
     assert_eq!((s, a.ok, a.restarting), (200, true, false));
 }
+
+/// Review finding 4: the panel always gets 200 + the typed answer (Chromium logs every 4xx/5xx as
+/// a console error); the relay's own status rides in a header for the logs and tools.
+#[test]
+fn the_panel_gets_200_with_the_refusal_and_the_relays_status_in_a_header_45() {
+    for (status, answer) in [
+        (409, BleActionAnswer::refused(BleRefusal::Busy)),
+        (502, BleActionAnswer::refused(BleRefusal::RelayUnreachable)),
+        (202, BleActionAnswer::ok()),
+    ] {
+        let resp = bkshading::http::ble_answer(status, answer);
+        assert_eq!(resp.status().as_u16(), 200);
+        assert_eq!(
+            resp.headers()[bkshading::http::RELAY_STATUS_HEADER],
+            status.to_string().as_str()
+        );
+    }
+}

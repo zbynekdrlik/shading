@@ -332,9 +332,20 @@ async fn forward_ble(
     ble_answer(status, answer)
 }
 
-fn ble_answer(status: u16, answer: BleActionAnswer) -> Response {
-    let code = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
-    (code, Json(answer)).into_response()
+/// The header carrying the relay's own status of a Bluetooth action.
+pub const RELAY_STATUS_HEADER: &str = "x-bkshading-relay-status";
+
+/// A Bluetooth action's answer to the panel: ALWAYS 200 with the typed answer (its `ok` +
+/// `refusal` say what happened), the relay's own status in [`RELAY_STATUS_HEADER`]. Chromium logs
+/// every 4xx/5xx as a console error, and a busy relay or a PIN sent after the timeout is an
+/// ordinary outcome, never an error of the page (the layout PUT's rule).
+pub fn ble_answer(status: u16, answer: BleActionAnswer) -> Response {
+    (
+        StatusCode::OK,
+        [(RELAY_STATUS_HEADER, status.to_string())],
+        Json(answer),
+    )
+        .into_response()
 }
 
 fn ble_body<T: serde::Serialize>(req: &T) -> serde_json::Value {

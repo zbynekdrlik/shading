@@ -10,6 +10,9 @@ const { consoleGate, neutraliseServiceWorker } = require("./next-helpers");
 const BLE_PANEL = "http://127.0.0.1:8779/";
 const BLE_STUB = "http://127.0.0.1:8778";
 const POCKET_4K = "B4:E3:F9:4B:12:08";
+// A switch restarts the relay: the stub is away 3 s (BLE_RESTART_S), then the service's next 2 s
+// poll brings its state back.
+const AFTER_RESTART = { timeout: 10000 };
 
 test.beforeEach(async ({ page, request }) => {
   await neutraliseServiceWorker(page);
@@ -54,13 +57,22 @@ test("an Orange switches to Bluetooth and pairs by the PIN typed on the web, con
     "Orange sa reštartuje a prejde na Bluetooth (asi 10 sekúnd)."
   );
   await expect(choices).toHaveCount(0);
-  // The next push shows the Orange on Bluetooth, on the block and in the dialog.
-  await expect(dialog.locator('[data-role="ble-transport"]')).toHaveText(`Teraz: Bluetooth (kamera ${POCKET_4K})`);
-  await expect(open).toHaveText("Bluetooth");
+  // The relay restarts (the stub answers no state for 3 s): the dialog stays, says it waits, keeps
+  // the note and sends nothing meanwhile (review finding 5).
+  const status = dialog.locator('[data-role="ble-status"]');
+  await expect(status).toHaveText("Orange sa reštartuje alebo neodpovedá, čakám…");
+  await expect(status).toHaveAttribute("data-tone", "wait");
+  await expect(dialog).toBeVisible();
+  await expect(dialog.locator('[data-role="ble-note"]')).toContainText("Orange sa reštartuje a prejde na Bluetooth");
+  await expect(dialog.locator('[data-role="ble-pair"]')).toBeDisabled();
+  await expect(dialog.locator('[data-role="ble-off"]')).toBeDisabled();
+  // Back: the next push shows the Orange on Bluetooth, on the block and in the dialog.
+  await expect(dialog.locator('[data-role="ble-transport"]')).toHaveText(`Teraz: Bluetooth (kamera ${POCKET_4K})`, AFTER_RESTART);
+  await expect(open).toHaveText("Bluetooth", AFTER_RESTART);
 
   // Pair: the camera shows its PIN, the operator types it here.
+  await expect(status).toBeHidden();
   await dialog.locator('[data-role="ble-pair"]').click();
-  const status = dialog.locator('[data-role="ble-status"]');
   await expect(status).toContainText("Čakám na kód z kamery");
   await expect(status).toHaveAttribute("data-tone", "wait");
   const form = dialog.locator('[data-role="ble-pin-form"]');
@@ -99,7 +111,7 @@ test("a wrong PIN says so in Slovak and the pairing can be repeated; the Orange 
   const dialog = page.locator('[data-role="ble-dialog"]');
   await dialog.locator('[data-role="ble-on"]').click();
   await expect(dialog.locator('[data-role="ble-camera"]')).toHaveCount(0);
-  await expect(dialog.locator('[data-role="ble-transport"]')).toHaveText(`Teraz: Bluetooth (kamera ${POCKET_4K})`);
+  await expect(dialog.locator('[data-role="ble-transport"]')).toHaveText(`Teraz: Bluetooth (kamera ${POCKET_4K})`, AFTER_RESTART);
 
   const status = dialog.locator('[data-role="ble-status"]');
   const pin = dialog.locator('[data-role="ble-pin"]');
@@ -118,10 +130,33 @@ test("a wrong PIN says so in Slovak and the pairing can be repeated; the Orange 
   await expect(status).toHaveText("Spárované");
 
   await dialog.locator('[data-role="ble-off"]').click();
+  await expect(status).toHaveText("Orange sa reštartuje alebo neodpovedá, čakám…");
   await expect(dialog.locator('[data-role="ble-note"]')).toHaveText(
     "Orange sa reštartuje a prejde na USB-C kábel (asi 10 sekúnd)."
   );
-  await expect(dialog.locator('[data-role="ble-transport"]')).toHaveText("Teraz: USB-C kábel");
+  await expect(dialog.locator('[data-role="ble-transport"]')).toHaveText("Teraz: USB-C kábel", AFTER_RESTART);
   await expect(orange.locator('[data-role="ble-open"]')).toHaveText("USB-C");
+  gate.assertClean();
+});
+
+test("a PIN that reaches the relay after it stopped waiting is a note, never a console error (shading#45)", async ({ page, request }) => {
+  const gate = consoleGate(page);
+  await request.post(`${BLE_STUB}/__ble`, { data: { scan: [{ address: POCKET_4K, name: "Pocket Cinema Camera 4K" }] } });
+  await page.goto(BLE_PANEL);
+  await block(page, "cam3").locator('[data-role="ble-open"]').click();
+  const dialog = page.locator('[data-role="ble-dialog"]');
+  await dialog.locator('[data-role="ble-on"]').click();
+  await expect(dialog.locator('[data-role="ble-transport"]')).toHaveText(`Teraz: Bluetooth (kamera ${POCKET_4K})`, AFTER_RESTART);
+  await dialog.locator('[data-role="ble-pair"]').click();
+  await expect(dialog.locator('[data-role="ble-status"]')).toContainText("Čakám na kód z kamery");
+  // The relay's 120 s ran out just before the PIN arrived: it answers 409, the service 200.
+  await request.post(`${BLE_STUB}/__ble`, { data: { pinLate: true } });
+  await dialog.locator('[data-role="ble-pin"]').fill("123456");
+  await dialog.locator('[data-role="ble-pin-send"]').click();
+  await expect(dialog.locator('[data-role="ble-note"]')).toHaveText(
+    "Kamera teraz kód nečaká. Spusti párovanie znova."
+  );
+  const seen = await (await request.get(`${BLE_STUB}/__ble`)).json();
+  expect(seen[seen.length - 1]).toEqual(["/api/ble/pin", { pin: "123456" }]);
   gate.assertClean();
 });

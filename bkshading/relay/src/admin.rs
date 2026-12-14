@@ -136,15 +136,73 @@ impl Shared {
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|p| p.into_inner())
     }
+}
 
-    fn set_phase(&self, gen: u64, phase: PairingPhase, error: Option<PairingError>) {
-        let mut g = self.lock();
-        if let Some(p) = g.pairing.as_mut().filter(|p| p.gen == gen) {
-            p.phase = phase;
-            p.error = error;
-            p.since = Instant::now();
-        }
+/// The camera-box appliance binary: present only on a cambox (the SBC provisioning refuses a box
+/// that has it, by the same path).
+pub const CAMBOX_MARKER: &str = "/usr/local/bin/camera-box";
+
+/// Whether this relay serves the Bluetooth controls: only on a handheld, never on a cambox. A
+/// cambox relay is reached from the whole rig LAN with no auth; its root and relay.env belong to
+/// camera-box's provisioning, and its camera stays on USB (the owner's exception is the gimbal
+/// handheld only).
+pub fn admin_allowed(cambox_marker: &std::path::Path) -> bool {
+    !cambox_marker.exists()
+}
+
+/// How BlueZ's `Device::pair` ended (the radio glue's input to [`pair_outcome`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PairAttempt {
+    /// It did not finish within the bound (seconds).
+    TimedOut(u64),
+    /// BlueZ refused, with its error text.
+    Failed(String),
+    Done,
+}
+
+/// What a pairing attempt means for the panel. `pin_withheld` = the agent answered the camera's
+/// passkey request with "no PIN" (none typed in time): BlueZ then reports a plain failure, which
+/// must read as a PIN timeout, never as the camera refusing the PIN.
+pub fn pair_outcome(attempt: PairAttempt, pin_withheld: bool) -> Result<(), PairFailure> {
+    match attempt {
+        PairAttempt::Done => Ok(()),
+        PairAttempt::TimedOut(s) => Err(PairFailure::Other(format!(
+            "pairing did not finish in {s} s"
+        ))),
+        PairAttempt::Failed(_) if pin_withheld => Err(PairFailure::PinTimeout),
+        PairAttempt::Failed(e) => Err(PairFailure::Rejected(format!(
+            "{e} (wrong PIN, or the camera's Bluetooth menu closed)"
+        ))),
     }
+}
+
+/// A device BlueZ lists after a scan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScannedDevice {
+    pub address: String,
+    pub name: String,
+    /// It offers the Blackmagic Camera Service.
+    pub camera_service: bool,
+    /// Its signal strength; BlueZ reports one only for a device heard during the running
+    /// discovery, so `None` = a cached device that may be off or far away.
+    pub rssi: Option<i16>,
+}
+
+/// The cameras a scan offers: Blackmagic cameras heard during this discovery, strongest first.
+/// A cached device that was not heard is left out (it would offer a false choice).
+pub fn cameras_in_range(devices: Vec<ScannedDevice>) -> Vec<BleCamera> {
+    let mut heard: Vec<ScannedDevice> = devices
+        .into_iter()
+        .filter(|d| d.camera_service && d.rssi.is_some())
+        .collect();
+    heard.sort_by_key(|d| std::cmp::Reverse(d.rssi));
+    heard
+        .into_iter()
+        .map(|d| BleCamera {
+            address: d.address,
+            name: d.name,
+        })
+        .collect()
 }
 
 /// Where a pairing gets the PIN the panel typed.
@@ -157,12 +215,17 @@ impl PinGate {
     /// The camera shows its PIN: the pairing goes to `waiting-for-pin` and this waits (at most
     /// `timeout`) for `POST /api/ble/pin`. `None` = no PIN in time.
     pub fn wait(&self, timeout: Duration) -> Option<u32> {
-        self.shared
-            .set_phase(self.gen, PairingPhase::WaitingForPin, None);
-        tracing::info!("the camera shows its Bluetooth PIN: waiting for it from the panel");
         let deadline = Instant::now() + timeout;
+        // The phase and the PIN slot change under ONE lock: a PIN the panel sends right after it
+        // reads `waiting-for-pin` is never cleared.
         let mut g = self.shared.lock();
         g.pin = None;
+        if let Some(p) = g.pairing.as_mut().filter(|p| p.gen == self.gen) {
+            p.phase = PairingPhase::WaitingForPin;
+            p.error = None;
+            p.since = Instant::now();
+        }
+        tracing::info!("the camera shows its Bluetooth PIN: waiting for it from the panel");
         loop {
             if let Some(pin) = g.pin.take() {
                 if let Some(p) = g.pairing.as_mut().filter(|p| p.gen == self.gen) {
@@ -385,9 +448,12 @@ impl BleAdmin {
             g.busy = true;
         }
         let answer = self.switch_inner(req);
-        self.shared.lock().busy = false;
         if answer.1.restarting {
+            // Stays busy: the process exits a moment later, and a pairing started in that gap
+            // would be killed inside its rw window.
             (self.restart)();
+        } else {
+            self.shared.lock().busy = false;
         }
         answer
     }
@@ -543,9 +609,41 @@ struct PairJob {
     timing: AdminTiming,
 }
 
+/// Puts the relay back if a pairing's thread unwinds (a panic in the radio glue): the link
+/// resumes, the relay takes actions again and the pairing reads failed. (`with_rw_root` closes the
+/// rw window itself before the panic leaves it.)
+struct PairGuard<'a> {
+    job: &'a PairJob,
+    done: bool,
+}
+
+impl Drop for PairGuard<'_> {
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        tracing::error!(address = %self.job.address, "the pairing thread panicked: link resumed, pairing failed");
+        if let Some(l) = &self.job.link {
+            l.resume();
+        }
+        let mut g = self.job.shared.lock();
+        if let Some(p) = g.pairing.as_mut().filter(|p| p.gen == self.job.gen) {
+            p.phase = PairingPhase::Failed;
+            p.error = Some(PairingError::Other);
+            p.since = Instant::now();
+        }
+        g.busy = false;
+        g.pin = None;
+    }
+}
+
 impl PairJob {
     fn run(self) {
         let started = Instant::now();
+        let mut guard = PairGuard {
+            job: &self,
+            done: false,
+        };
         if let Some(l) = &self.link {
             tracing::info!("pausing the relay's Bluetooth link for the pairing");
             l.pause();
@@ -567,6 +665,7 @@ impl PairJob {
             tracing::info!("resuming the relay's Bluetooth link");
             l.resume();
         }
+        guard.done = true;
         let (phase, error) = match (&paired, &window) {
             (None, _) => (PairingPhase::Failed, Some(PairingError::RootNotWritable)),
             (Some(Err(f)), Err(WindowError::LeftRw(_))) => {

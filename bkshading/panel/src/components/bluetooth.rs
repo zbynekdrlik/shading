@@ -10,8 +10,8 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 
 use crate::behave::bluetooth::{
-    answer_note, camera_text, can_pair, controls, pairing_line, pin_ready, pin_wanted,
-    transport_text, Action,
+    answer_note, camera_text, can_pair, dialog_state, pairing_line, pin_ready, pin_wanted,
+    transport_text, Action, Tone, AWAY_TEXT,
 };
 use crate::store::{net, Store};
 
@@ -20,13 +20,29 @@ use crate::store::{net, Store};
 pub fn BluetoothDialog() -> impl IntoView {
     let store = expect_context::<Store>();
     let dialog = NodeRef::<html::Dialog>::new();
-    // The open camera's label and Bluetooth controls (none closes the dialog).
+    // The last controls the open camera's relay reported: the dialog keeps them while the relay
+    // restarts after a switch (no state then), instead of closing.
+    let last = RwSignal::new(None::<(String, RelayBluetooth)>);
+    // The open camera's id, label, Bluetooth controls and whether its relay answers now (none
+    // closes the dialog).
     let shown = Memo::new(move |_| {
         let id = store.ble_for.get()?;
-        let cam = store.camera(&id)?;
-        let b = controls(&cam)?.clone();
-        Some((id, cam.label.clone(), b))
+        let cam = store.camera(&id);
+        let label = cam.as_ref().map(|c| c.label.clone()).unwrap_or_default();
+        let (b, live) = last.with(|l| {
+            let prev = l.as_ref().filter(|l| l.0 == id).map(|l| &l.1);
+            dialog_state(cam.as_ref(), prev)
+        })?;
+        Some((id, label, b, live))
     });
+    Effect::new(move |_| {
+        if let Some((id, _, b, true)) = shown.get() {
+            if last.with_untracked(|l| l.as_ref() != Some(&(id.clone(), b.clone()))) {
+                last.set(Some((id, b)));
+            }
+        }
+    });
+    let live = move || shown.with(|s| s.as_ref().is_some_and(|s| s.3));
     let note = RwSignal::new(None::<String>);
     let cameras = RwSignal::new(Vec::<BleCamera>::new());
     let pin = RwSignal::new(String::new());
@@ -79,8 +95,13 @@ pub fn BluetoothDialog() -> impl IntoView {
         );
     };
 
-    let status =
-        move || shown.with(|s| s.as_ref().and_then(|s| pairing_line(s.2.pairing.as_ref())));
+    let status = move || {
+        shown.with(|s| match s {
+            Some(s) if !s.3 => Some((AWAY_TEXT.to_string(), Tone::Wait)),
+            Some(s) => pairing_line(s.2.pairing.as_ref()),
+            None => None,
+        })
+    };
     let on_ble = move || {
         shown.with(|s| {
             s.as_ref()
@@ -99,7 +120,7 @@ pub fn BluetoothDialog() -> impl IntoView {
                         type="button"
                         data-role="ble-camera"
                         data-address=c.address.clone()
-                        disabled=move || sending.get()
+                        disabled=move || sending.get() || !live()
                         on:click=move |_| switch(RelayTransport::Ble, Some(address.clone()))
                     >
                         {camera_text(&c)}
@@ -118,6 +139,7 @@ pub fn BluetoothDialog() -> impl IntoView {
             aria-labelledby="ble-title"
             on:close=move |_| {
                 store.ble_for.set(None);
+                last.set(None);
                 note.set(None);
                 cameras.set(Vec::new());
                 pin.set(String::new());
@@ -135,7 +157,7 @@ pub fn BluetoothDialog() -> impl IntoView {
                     type="button"
                     data-role="ble-on"
                     hidden=on_ble
-                    disabled=move || sending.get()
+                    disabled=move || sending.get() || !live()
                     on:click=move |_| switch(RelayTransport::Ble, None)
                 >
                     "Zapnúť Bluetooth"
@@ -144,7 +166,7 @@ pub fn BluetoothDialog() -> impl IntoView {
                     type="button"
                     data-role="ble-off"
                     hidden=move || !on_ble()
-                    disabled=move || sending.get()
+                    disabled=move || sending.get() || !live()
                     on:click=move |_| switch(RelayTransport::Rest, None)
                 >
                     "Vypnúť Bluetooth (USB-C kábel)"
@@ -152,7 +174,7 @@ pub fn BluetoothDialog() -> impl IntoView {
                 <button
                     type="button"
                     data-role="ble-pair"
-                    disabled=move || sending.get() || !with_b(can_pair)
+                    disabled=move || sending.get() || !live() || !with_b(can_pair)
                     on:click=move |_| act(Action::Pair, "POST", "ble/pair", serde_json::json!({}))
                 >
                     "Spárovať"
@@ -164,7 +186,7 @@ pub fn BluetoothDialog() -> impl IntoView {
             <form
                 class="ble-pin"
                 data-role="ble-pin-form"
-                hidden=move || !with_b(pin_wanted)
+                hidden=move || !live() || !with_b(pin_wanted)
                 on:submit=move |ev| {
                     ev.prevent_default();
                     let typed = pin.get_untracked();
@@ -188,7 +210,7 @@ pub fn BluetoothDialog() -> impl IntoView {
                 <button
                     type="submit"
                     data-role="ble-pin-send"
-                    disabled=move || sending.get() || !pin_ready(&pin.get())
+                    disabled=move || sending.get() || !live() || !pin_ready(&pin.get())
                 >
                     "Odoslať kód"
                 </button>

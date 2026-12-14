@@ -505,10 +505,11 @@ impl Aggregator {
 
 impl Aggregator {
     /// Forwards one of the Orange's Bluetooth actions (shading#45) to the camera's relay, with the
-    /// write client: `POST /api/ble/pair`, `POST /api/ble/pin`, `PUT /api/transport`. The relay's
-    /// status and typed answer come back as sent; no relay = 502 `relay-unreachable`. Only a
-    /// handheld (`sbc-relay`) block may do it: Bluetooth is the gimbal handheld's exception (the
-    /// owner's 14.12.2026 ruling), so any other block answers 409 `not-handheld`, nothing sent.
+    /// write client bounded by [`BLE_ACTION_TIMEOUT`]: `POST /api/ble/pair`, `POST /api/ble/pin`,
+    /// `PUT /api/transport`. The relay's status and typed answer come back as sent; no relay = 502
+    /// `relay-unreachable`. Only a handheld (`sbc-relay`) block may do it: Bluetooth is the gimbal
+    /// handheld's exception (the owner's 14.12.2026 ruling), so any other block answers 409
+    /// `not-handheld`, nothing sent.
     pub async fn forward_ble(
         &self,
         cam: &CameraConfig,
@@ -536,6 +537,7 @@ impl Aggregator {
             .write_client
             .request(method.clone(), &url)
             .json(&body)
+            .timeout(BLE_ACTION_TIMEOUT)
             .send()
             .await;
         let latency_ms = start.elapsed().as_millis() as u64;
@@ -567,6 +569,11 @@ impl Aggregator {
         }
     }
 }
+
+/// How long a forwarded Bluetooth action may take: a transport switch without an address scans
+/// 6 s, then opens the root's rw window (up to 5 ro attempts 1 s apart). The write client's 10 s
+/// would answer "relay unreachable" for a switch the relay did make.
+pub const BLE_ACTION_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Why a forwarded write failed (shading#17): the text the service answers with, and the reason
 /// (with the camera's own status for `camera-refused`) the panel shows. `reason` is `None` for a

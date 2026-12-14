@@ -25,6 +25,27 @@ pub fn controls(cam: &CameraView) -> Option<&RelayBluetooth> {
         .filter(|b| b.supported)
 }
 
+/// What the open dialog shows for its camera: the Bluetooth controls and whether the relay is
+/// reachable now (`live`). While the Orange restarts after a switch (or drops off the WiFi) the
+/// service has no relay state; the dialog then keeps the `last` controls it saw, waits, and lets
+/// nothing be sent. `None` = nothing to show (not an Orange, or never seen with the controls).
+pub fn dialog_state(
+    cam: Option<&CameraView>,
+    last: Option<&RelayBluetooth>,
+) -> Option<(RelayBluetooth, bool)> {
+    let cam = cam?;
+    if let Some(b) = controls(cam) {
+        return Some((b.clone(), true));
+    }
+    if cam.transport == Transport::SbcRelay {
+        return last.map(|b| (b.clone(), false));
+    }
+    None
+}
+
+/// The status line while the relay does not answer (it restarts after a switch, ~10 s).
+pub const AWAY_TEXT: &str = "Orange sa reštartuje alebo neodpovedá, čakám…";
+
 /// The block's small button: what the Orange runs now.
 pub fn entry_label(b: &RelayBluetooth) -> &'static str {
     match b.transport {
@@ -258,6 +279,34 @@ mod tests {
     }
 
     #[test]
+    fn the_dialog_waits_through_the_relays_restart_45() {
+        let b = serde_json::json!({"transport": "ble", "address": "A", "supported": true});
+        let live = view("sbc-relay", b);
+        let last = controls(&live).cloned();
+        let (got, is_live) = dialog_state(Some(&live), None).unwrap();
+        assert!(is_live);
+        assert_eq!(got.address.as_deref(), Some("A"));
+        // The relay restarts: the service has no state for it.
+        let mut away = live.clone();
+        away.state = None;
+        let (got, is_live) = dialog_state(Some(&away), last.as_ref()).unwrap();
+        assert!(!is_live);
+        assert_eq!(got.address.as_deref(), Some("A"));
+        assert_eq!(
+            dialog_state(Some(&away), None),
+            None,
+            "never seen with the controls"
+        );
+        let cambox = view("cambox-relay", serde_json::Value::Null);
+        assert_eq!(dialog_state(Some(&cambox), last.as_ref()), None);
+        assert_eq!(
+            dialog_state(None, last.as_ref()),
+            None,
+            "the camera left the config"
+        );
+    }
+
+    #[test]
     fn the_entry_and_the_transport_line_name_the_connection_45() {
         let usb = bt("rest", None, serde_json::Value::Null);
         let ble = bt("ble", Some("B4:E3:F9:4B:12:08"), serde_json::Value::Null);
@@ -410,6 +459,7 @@ mod tests {
             .map(error_text)
             .into_iter()
             .chain(refusals.map(refusal_text))
+            .chain([AWAY_TEXT])
         {
             assert!(!t.contains("Web media manager"), "{t}");
             assert!(!t.is_empty());

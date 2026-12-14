@@ -183,7 +183,18 @@ async fn main() -> Result<()> {
     if let Some(l) = link {
         admin.set_link(l);
     }
-    let admin = Arc::new(admin);
+    // A cambox serves no Bluetooth controls (no routes, `bluetooth: null`).
+    let admin = if bkshading_relay::admin::admin_allowed(std::path::Path::new(
+        bkshading_relay::admin::CAMBOX_MARKER,
+    )) {
+        Some(Arc::new(admin))
+    } else {
+        tracing::info!(
+            marker = bkshading_relay::admin::CAMBOX_MARKER,
+            "a cambox: the Bluetooth controls are off (handheld only)"
+        );
+        None
+    };
     // issue 1309: log the startup camera-detect result so the journal records, at boot, whether a
     // camera answers — the relay logs every write + online/offline transition from here on. (A
     // BLE link is still connecting at this point; it logs its own "link up".)
@@ -215,7 +226,11 @@ async fn main() -> Result<()> {
         tokio::spawn(register::run(target, id, addr.port()));
     }
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    axum::serve(listener, http::router_with_admin(backend, admin))
+    let app = match admin {
+        Some(admin) => http::router_with_admin(backend, admin),
+        None => http::router(backend),
+    };
+    axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await?;
     Ok(())

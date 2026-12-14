@@ -31,8 +31,12 @@ WITHOUT a camera or the real relay binary, so the E2E can drive the panel end-to
                          (`123456` pairs, any other PIN fails `rejected`), `PUT /api/transport`
                          (switches at once instead of restarting; Bluetooth without an address takes
                          the one scanned camera or answers the `several-cameras` choice).
+                         A switch that restarts the relay makes `GET /api/state` answer 503 for
+                         `BLE_RESTART_S` (the real relay exits and systemd starts it again).
   * GET  /__ble        -> the recorded Bluetooth action bodies `[[path, body], ...]`.
-  * POST /__ble        -> `{"scan": [{address, name}, ...]}`: the cameras a scan finds.
+  * POST /__ble        -> `{"scan": [{address, name}, ...]}`: the cameras a scan finds;
+                         `{"pinLate": true}`: the next PIN arrives after the relay stopped waiting
+                         (409 `not-waiting-for-pin`, the phase stays as the panel last saw it).
   * `--apply-writes`   -> a PUT changes the served params (iso, kelvin, tint, shutter) and answers
                          `{"applied": n, "state": {...}}` like the real relay, so the service pushes
                          its immediate confirmation (issue 1337). An `apertureStep` of +/-1 moves
@@ -102,6 +106,10 @@ BLE_SCAN = [
 _ble_scan = copy.deepcopy(BLE_SCAN)
 BLE_STATE = {"transport": "rest", "address": None, "supported": True, "pairing": None}
 GOOD_PIN = "123456"
+# How long the relay is away after a switch (the real one exits 75, systemd restarts it in ~5 s).
+BLE_RESTART_S = 3.0
+_ble_down_until = 0.0
+_ble_pin_late = False
 
 
 def _ble_set_phase(phase, error=None):
@@ -151,6 +159,9 @@ class Handler(BaseHTTPRequestHandler):
         global _gets
         if self.path == "/api/state":
             with _lock:
+                if time.monotonic() < _ble_down_until:
+                    self._json(503, {"error": "relay restarting (stub)"})
+                    return
                 _gets += 1
                 snap = copy.deepcopy(_state)
                 delay_ms = _state_delay_ms
@@ -192,8 +203,13 @@ class Handler(BaseHTTPRequestHandler):
         self._json(202, {"ok": True})
 
     def _ble_pin(self, body):
+        global _ble_pin_late
         with _lock:
             _ble_recorded.append(["/api/ble/pin", body])
+            if _ble_pin_late:
+                _ble_pin_late = False
+                self._json(409, {"ok": False, "refusal": "not-waiting-for-pin"})
+                return
             pairing = _state["bluetooth"]["pairing"]
             if not pairing or pairing["phase"] != "waiting-for-pin":
                 self._json(409, {"ok": False, "refusal": "not-waiting-for-pin"})
@@ -203,6 +219,12 @@ class Handler(BaseHTTPRequestHandler):
         _ble_later(0.3, "paired" if good else "failed", None if good else "rejected")
         self._json(202, {"ok": True})
 
+    def _ble_restarting(self):
+        """Under _lock: the relay goes away for BLE_RESTART_S and answers the switch."""
+        global _ble_down_until
+        _ble_down_until = time.monotonic() + BLE_RESTART_S
+        self._json(200, {"ok": True, "restarting": True})
+
     def _ble_transport(self, body):
         with _lock:
             _ble_recorded.append(["/api/transport", body])
@@ -211,7 +233,10 @@ class Handler(BaseHTTPRequestHandler):
             if transport == "rest":
                 changed = bt["transport"] != "rest"
                 bt["transport"] = "rest"
-                self._json(200, {"ok": True, "restarting": changed})
+                if changed:
+                    self._ble_restarting()
+                else:
+                    self._json(200, {"ok": True, "restarting": False})
                 return
             address = body.get("bleAddress")
             if not address:
@@ -224,10 +249,11 @@ class Handler(BaseHTTPRequestHandler):
                 address = _ble_scan[0]["address"]
             bt["transport"] = "ble"
             bt["address"] = address.upper()
-            self._json(200, {"ok": True, "restarting": True})
+            self._ble_restarting()
 
     def do_POST(self):
         global _state, _state_delay_ms, _write_delay_ms, _write_refuse, _write_reason, _step_av
+        global _ble_down_until, _ble_pin_late
         if _bluetooth and self.path == "/api/ble/pair":
             self._ble_pair(self._body())
         elif _bluetooth and self.path == "/api/ble/pin":
@@ -235,8 +261,11 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/__ble":
             body = self._body()
             with _lock:
-                _ble_scan[:] = body["scan"]
-                self._json(200, {"scan": _ble_scan})
+                if "scan" in body:
+                    _ble_scan[:] = body["scan"]
+                if "pinLate" in body:
+                    _ble_pin_late = bool(body["pinLate"])
+                self._json(200, {"scan": _ble_scan, "pinLate": _ble_pin_late})
         elif self.path == "/__state":
             length = int(self.headers.get("Content-Length", "0"))
             patch = json.loads(self.rfile.read(length).decode("utf-8"))  # loud on malformed JSON
@@ -248,6 +277,8 @@ class Handler(BaseHTTPRequestHandler):
                 _state = _initial_state()
                 _ble_recorded.clear()
                 _ble_scan[:] = copy.deepcopy(BLE_SCAN)
+                _ble_down_until = 0.0
+                _ble_pin_late = False
                 _state_delay_ms = 0
                 _write_delay_ms = 0
                 _write_refuse = False

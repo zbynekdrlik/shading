@@ -154,14 +154,36 @@ pub fn with_rw_root<T>(
         why,
         "root: ro -> remount rw for the change, back to ro after"
     );
-    let out = work();
+    // A panicking change still closes the window: the root goes back to ro first, then the panic
+    // continues.
+    let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
+    let out = match out {
+        Ok(v) => v,
+        Err(p) => {
+            tracing::error!(
+                why,
+                "the change panicked inside the rw window: closing it first"
+            );
+            let closed = close_ro(fs, why, retry);
+            tracing::error!(why, closed = ?closed, "rw window closed after a panic");
+            std::panic::resume_unwind(p);
+        }
+    };
+    match close_ro(fs, why, retry) {
+        Ok(()) => (Some(out), Ok(())),
+        Err(e) => (Some(out), Err(e)),
+    }
+}
+
+/// `remount,ro` until the root reads ro, [`RO_ATTEMPTS`] times `retry` apart.
+fn close_ro(fs: &dyn RootFs, why: &str, retry: Duration) -> Result<(), WindowError> {
     let mut last = String::new();
     for attempt in 1..=RO_ATTEMPTS {
         let res = fs.remount(RootMode::Ro);
         match (res, fs.mode()) {
             (_, Ok(RootMode::Ro)) => {
                 tracing::info!(why, attempt, "root back to ro");
-                return (Some(out), Ok(()));
+                return Ok(());
             }
             (r, m) => {
                 last = format!("remount,ro {r:?}, root reads {m:?}");
@@ -178,7 +200,7 @@ pub fn with_rw_root<T>(
         "THE ROOT IS STILL READ-WRITE after the change: a power cut can now corrupt the SD card; \
          `mount -o remount,ro /` on the box"
     );
-    (Some(out), Err(WindowError::LeftRw(last)))
+    Err(WindowError::LeftRw(last))
 }
 
 /// The default retry pause of [`with_rw_root`].
