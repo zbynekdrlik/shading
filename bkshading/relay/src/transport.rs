@@ -15,6 +15,9 @@
 //! What REST made obsolete is gone: the persistent `gphoto2 --shell`, the paced key reads, and the
 //! 0x5007 aperture converge/settle (issue 1452). `GET lens/iris` returns the f-stop the lens
 //! actually landed on.
+//!
+//! [`ble`] is the second transport (shading#45, the gimbal handheld only): the same HTTP API and
+//! `RelayState` over Bluetooth LE, for a camera whose USB-C another device holds.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -31,6 +34,7 @@ use bkshading_proto::wire::{
     SubmitAction,
 };
 
+pub mod ble;
 pub mod discover;
 pub mod drift;
 mod lens_memory;
@@ -639,12 +643,7 @@ impl CameraSession {
                 None => (f, f),
             });
         }
-        let (lo, hi) = bkshading_proto::mapping::DEFAULT_APERTURE_RANGE;
-        let (lo, hi) = match *seen {
-            Some((a, b)) => (lo.min(a), hi.max(b)),
-            None => (lo, hi),
-        };
-        let grid = bkshading_proto::mapping::fnumber_grid(Some(lo), Some(hi));
+        let grid = bkshading_proto::mapping::widened_fnumber_grid(*seen);
         params.aperture_norm =
             stop.and_then(|f| bkshading_proto::mapping::nearest_choice_norm(f, &grid));
         caps.fnumber_choices = grid.clone();

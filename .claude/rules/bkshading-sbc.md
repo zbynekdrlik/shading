@@ -100,7 +100,9 @@ the relay/cloudflared provisioning canon but with two deliberate deltas + one go
   - anything else → refuse before the box is touched, exactly like an unreadable relay state.
   One path for cambox and SBC; the old per-deploy flag is gone (an unknown argument now).
 - **CROSS-BUILD GOTCHA — only the RELAY cross-builds to aarch64 trivially; the SERVICE does NOT.**
-  The relay is pure Rust (axum/tokio/serde/clap; **no reqwest/rustls/ring, no libndi** on the relay
+  The relay is Rust plus ONE vendored C library, libdbus for the BLE transport (shading#45, built
+  from source by `cc` with `CC_aarch64_unknown_linux_gnu`), and the rest axum/tokio/serde/clap
+  (**no reqwest/rustls/ring, no libndi** on the relay
   side), so the CI `bkshading` job cross-compiles it for `aarch64-unknown-linux-gnu` with just
   `rustup target add` + the `gcc-aarch64-linux-gnu` linker + `CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER`.
   Target = aarch64 (NOT armhf): every candidate board is ARMv8 (Cortex-A53) with a 64-bit stock
@@ -335,7 +337,9 @@ the relay/cloudflared provisioning canon but with two deliberate deltas + one go
   points `BKSHADING_SBC_NETPLAN_OTHER_DIRS` at temp dirs, never the test machine's own netplan.
 - The physical bring-up (flash the arm64 image, headless WiFi, then deploy + `--install` + reboot)
   is the owner's/supervisor's rig step. Transports stay USB-PTP (gphoto2/libusb) / USB-Eth REST —
-  NEVER Bluetooth; a gphoto2 camera is a USB device, not a network link, so the netplan `enx*`
+  NEVER Bluetooth, except the gimbal handheld (owner exception 14.12.2026, shading#45: the
+  gimbal holds the camera's USB-C, the relay runs `--transport ble`, see `bkshading.md` "Bluetooth
+  LE transport"); a gphoto2 camera is a USB device, not a network link, so the netplan `enx*`
   CDC-NCM trap (#1155) does not touch the handheld.
 
 ## The handheld registers itself; no SBC address is ever configured (owner ruling 28.10.2026)

@@ -12,7 +12,9 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 /// How a camera's shading is reached (owner decision 2026-08-20: transports are USB via
-/// a relay, or USB-Ethernet REST; Bluetooth is not used at all).
+/// a relay, or USB-Ethernet REST; Bluetooth is not used — except the gimbal handheld, owner
+/// exception 14.12.2026, shading#45, whose `sbc-relay` drives the camera over Bluetooth LE because
+/// the gimbal holds the camera's USB-C. That is a relay setting, not a new `Transport`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Transport {

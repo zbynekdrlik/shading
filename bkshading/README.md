@@ -14,7 +14,11 @@ remote. Implements the owner architecture decided 2026-08-20 (issue 808 comments
                                                             └── 4+4 blocks (preview + params)
 ```
 
-- **Transports (owner decision): USB via a relay, or USB-Ethernet REST. Never Bluetooth.**
+- **Transports (owner decision): USB via a relay, or USB-Ethernet REST. Never Bluetooth — with ONE
+  owner exception (14.12.2026, shading#45): the gimbal handheld only.** There the gimbal holds the
+  camera's USB-C, so the handheld SBC's relay drives the camera over Bluetooth LE
+  (`--transport ble --ble-address <MAC>`, paired once with `bkshading-relay ble-pair`). Every other
+  camera stays on USB.
 - One **relay** per camera runs on the box its USB is plugged into (a cambox, or a mini SBC
   on a handheld cage — the SAME component, ARM-friendly). It drives the camera through the
   official Blackmagic REST API over the camera's own USB-C network link (CDC-NCM; shading#6, it
@@ -175,7 +179,8 @@ milestone provisions the box side.
     5 V-in from the splitter on the power port. Dual-band WiFi.
 - **CI cross-builds the ARM binary.** The `bkshading` job cross-compiles the relay for
   **`aarch64-unknown-linux-gnu`** (rustup target + the `gcc-aarch64-linux-gnu` linker; the relay is
-  pure Rust — axum/tokio/serde/clap, no C link deps — so the cross-link is trivial) and uploads it
+  Rust — axum/tokio/serde/clap, plus libdbus for the BLE transport built vendored from source —
+  so the cross-link needs only the aarch64 gcc) and uploads it
   as the relay-only **`bkshading-relay-linux-arm64`** artifact. **Target choice — aarch64, not
   armhf:** every candidate board is a Cortex-A53 (ARMv8-A, 64-bit) with a 64-bit stock arm64 image
   (Raspberry Pi OS / Debian / Armbian); the relay's footprint is a few MB (well under the 512 MB /
@@ -251,7 +256,8 @@ milestone provisions the box side.
   stable `handheld-N` hostname via a static DHCP lease on router_snv, then deploy + `--install` +
   reboot, then point the `[[camera]]` block of the cambox its video reaches at it (`transport =
   "sbc-relay"`, `address = "handheld-N.lan:8771"`; the strih box fact `STRIH_BKSHADING_RELAYS`). **Transports stay
-  USB-relay / USB-Ethernet REST only — never Bluetooth** (owner hard rule): the SBC drives the
+  USB-relay / USB-Ethernet REST only — never Bluetooth** (owner hard rule; the one exception is the
+  gimbal handheld, owner 14.12.2026, shading#45, which runs the relay with `--transport ble`): the SBC drives the
   camera over USB-PTP (`gphoto2`/libusb), so it never enumerates as a network link (the netplan
   `enx*` CDC-NCM trap that bites camboxes does not touch the handheld).
 

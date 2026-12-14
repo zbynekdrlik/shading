@@ -4,19 +4,24 @@
 //! mini SBC on a handheld cage). Drives the local Blackmagic camera through the official
 //! Blackmagic REST API over the camera's own USB CDC-NCM network link (shading#6; it used the
 //! `gphoto2` CLI over PTP before) and exposes its shading over a small HTTP API that the
-//! `bkshading` aggregation service polls. Pure Rust, no C dependency, so it cross-builds for the
-//! arm64 SBC.
+//! `bkshading` aggregation service polls. It cross-builds for the arm64 SBC.
+//!
+//! `--transport ble` (shading#45; owner exception 14.12.2026, the gimbal handheld only) drives the
+//! camera over Bluetooth LE instead, because the gimbal holds the camera's USB-C; the HTTP API is
+//! the same. `bkshading-relay ble-pair --ble-address <MAC>` pairs the camera once (the PIN the
+//! camera shows), `bkshading-relay ble-scan` lists Blackmagic cameras in range.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
 
 use anyhow::Result;
+use bkshading_relay::http::Backend;
 use bkshading_relay::transport::{
     parse_camera_addr, parse_capture_fps_env, parse_min_read_interval_env, CameraLocator,
     CameraSession, DEFAULT_MIN_READ_INTERVAL_MS,
 };
 use bkshading_relay::{http, register};
-use clap::Parser;
+use clap::{Parser, Subcommand, ValueEnum};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -47,6 +52,50 @@ struct Args {
     /// The id announced with `--register-url` (default: this box's hostname, e.g. handheld-1).
     #[arg(long, env = "BKSHADING_RELAY_ID")]
     relay_id: Option<String>,
+
+    /// How the relay reaches the camera: `rest` (the camera's USB-C link, the default) or `ble`
+    /// (Bluetooth LE, shading#45: the gimbal handheld, whose USB-C the gimbal holds; needs
+    /// `--ble-address` and a one-time `ble-pair`). Also read from `BKSHADING_TRANSPORT`.
+    #[arg(long, value_enum, env = "BKSHADING_TRANSPORT", default_value_t = TransportArg::Rest)]
+    transport: TransportArg,
+
+    /// The camera's Bluetooth address (`AA:BB:CC:DD:EE:FF`) for `--transport ble`. Also read from
+    /// `BKSHADING_BLE_ADDRESS`.
+    #[arg(long, env = "BKSHADING_BLE_ADDRESS")]
+    ble_address: Option<String>,
+
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum TransportArg {
+    Rest,
+    Ble,
+}
+
+#[derive(Subcommand, Debug)]
+enum Command {
+    /// Pair the camera over Bluetooth once (shading#45). Turn Bluetooth on in the camera's Setup
+    /// menu; the camera then shows a 6-digit PIN, typed here or written to `--pin-file`.
+    BlePair {
+        /// The camera's Bluetooth address (see `ble-scan`).
+        #[arg(long, env = "BKSHADING_BLE_ADDRESS")]
+        ble_address: String,
+        /// Read the PIN from this file (polled) instead of stdin, for a pairing without a
+        /// terminal: write the 6 digits into it when the camera shows them.
+        #[arg(long)]
+        pin_file: Option<std::path::PathBuf>,
+        /// Give up after this many seconds (scan + waiting for the PIN).
+        #[arg(long, default_value_t = 120)]
+        timeout_s: u64,
+    },
+    /// List Blackmagic cameras in Bluetooth range (their address and name).
+    BleScan {
+        /// How long to scan.
+        #[arg(long, default_value_t = 10)]
+        seconds: u64,
+    },
 }
 
 #[tokio::main]
@@ -58,6 +107,9 @@ async fn main() -> Result<()> {
         .init();
 
     let args = Args::parse();
+    if let Some(cmd) = args.command {
+        return run_command(cmd).await;
+    }
     let addr: SocketAddr = args.bind.parse()?;
 
     // issue 809: report the box's actual capture-mode fps to the service. The relay runs on the
@@ -71,30 +123,49 @@ async fn main() -> Result<()> {
         parse_min_read_interval_env(std::env::var("BKSHADING_RELAY_MIN_READ_INTERVAL_MS").ok())
             .unwrap_or(DEFAULT_MIN_READ_INTERVAL_MS);
 
-    // shading#6: a fixed camera address when given, else discovery on the cdc_ncm link.
-    let locator = match args.camera.as_deref().filter(|c| !c.trim().is_empty()) {
-        Some(raw) => CameraLocator::Fixed(parse_camera_addr(raw).map_err(anyhow::Error::msg)?),
-        None => CameraLocator::discover(),
-    };
-    tracing::info!(?locator, "camera locator");
-    let session = Arc::new(
-        CameraSession::new(locator, VERSION)
-            .with_capture_fps(capture_fps)
-            .with_min_read_interval_ms(min_read_interval_ms),
-    );
-
     tracing::info!(
         version = VERSION,
         %addr,
         ?capture_fps,
         min_read_interval_ms,
+        transport = ?args.transport,
         "bkshading-relay starting"
     );
+    let backend: Backend = match args.transport {
+        TransportArg::Rest => {
+            // shading#6: a fixed camera address when given, else discovery on the cdc_ncm link.
+            let locator = match args.camera.as_deref().filter(|c| !c.trim().is_empty()) {
+                Some(raw) => {
+                    CameraLocator::Fixed(parse_camera_addr(raw).map_err(anyhow::Error::msg)?)
+                }
+                None => CameraLocator::discover(),
+            };
+            tracing::info!(?locator, "camera locator");
+            Arc::new(
+                CameraSession::new(locator, VERSION)
+                    .with_capture_fps(capture_fps)
+                    .with_min_read_interval_ms(min_read_interval_ms),
+            )
+            .into()
+        }
+        TransportArg::Ble => {
+            let raw = args
+                .ble_address
+                .as_deref()
+                .filter(|a| !a.trim().is_empty())
+                .ok_or_else(|| anyhow::anyhow!("--transport ble needs --ble-address"))?;
+            if args.camera.as_deref().is_some_and(|c| !c.trim().is_empty()) {
+                tracing::warn!("--camera / BKSHADING_CAMERA is ignored with --transport ble");
+            }
+            ble_backend(raw, capture_fps)?
+        }
+    };
     // issue 1309: log the startup camera-detect result so the journal records, at boot, whether a
-    // camera answers — the relay logs every REST write + online/offline transition from here on.
+    // camera answers — the relay logs every write + online/offline transition from here on. (A
+    // BLE link is still connecting at this point; it logs its own "link up".)
     {
-        let s = session.clone();
-        let detected = tokio::task::spawn_blocking(move || s.detect())
+        let b = backend.clone();
+        let detected = tokio::task::spawn_blocking(move || b.detect())
             .await
             .unwrap_or(None);
         tracing::info!(camera = ?detected, "startup camera detect");
@@ -120,7 +191,7 @@ async fn main() -> Result<()> {
         tokio::spawn(register::run(target, id, addr.port()));
     }
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    axum::serve(listener, http::router(session))
+    axum::serve(listener, http::router(backend))
         .with_graceful_shutdown(shutdown_signal())
         .await?;
     Ok(())
@@ -129,4 +200,63 @@ async fn main() -> Result<()> {
 async fn shutdown_signal() {
     let _ = tokio::signal::ctrl_c().await;
     tracing::info!("bkshading-relay shutting down");
+}
+
+/// The Bluetooth session and its link (shading#45). The name the camera shows in its Bluetooth
+/// menu is `shading <hostname>`.
+#[cfg(all(feature = "ble", target_os = "linux"))]
+fn ble_backend(raw_address: &str, capture_fps: Option<i64>) -> Result<Backend> {
+    use bkshading_relay::transport::ble::bluez::{parse_address, BluezLink};
+    use bkshading_relay::transport::ble::BleSession;
+    let address = parse_address(raw_address)?;
+    let host = std::fs::read_to_string("/etc/hostname")
+        .map(|h| h.trim().to_string())
+        .unwrap_or_default();
+    let session = Arc::new(BleSession::new(VERSION).with_capture_fps(capture_fps));
+    let link = BluezLink::spawn(
+        tokio::runtime::Handle::current(),
+        address,
+        format!("shading {host}").trim().to_string(),
+        session.sink(),
+    );
+    session.set_link(Arc::new(link));
+    tracing::info!(%address, "camera over Bluetooth LE (shading#45)");
+    Ok(session.into())
+}
+
+#[cfg(not(all(feature = "ble", target_os = "linux")))]
+fn ble_backend(_raw_address: &str, _capture_fps: Option<i64>) -> Result<Backend> {
+    anyhow::bail!("this relay was built without Bluetooth LE (the `ble` feature, Linux only)")
+}
+
+#[cfg(all(feature = "ble", target_os = "linux"))]
+async fn run_command(cmd: Command) -> Result<()> {
+    use bkshading_relay::transport::ble::bluez::{pair, parse_address, scan, PinSource};
+    match cmd {
+        Command::BlePair {
+            ble_address,
+            pin_file,
+            timeout_s,
+        } => {
+            let address = parse_address(&ble_address)?;
+            let pin = pin_file.map_or(PinSource::Stdin, PinSource::File);
+            let model = pair(address, pin, std::time::Duration::from_secs(timeout_s)).await?;
+            println!("paired {address}: {model}");
+        }
+        Command::BleScan { seconds } => {
+            let found = scan(seconds).await?;
+            if found.is_empty() {
+                println!("no Blackmagic camera in Bluetooth range (Bluetooth on in the camera's Setup menu?)");
+            }
+            for (a, name) in found {
+                println!("{a}  {name}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(all(feature = "ble", target_os = "linux")))]
+async fn run_command(_cmd: Command) -> Result<()> {
+    anyhow::bail!("this relay was built without Bluetooth LE (the `ble` feature, Linux only)")
 }

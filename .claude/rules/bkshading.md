@@ -23,8 +23,12 @@ the camera's USB-C CDC-NCM link (since v0.2.0, shading#6; before that over USB-P
 5356062847 (2026-08-20).
 
 ## Non-negotiables (owner decisions)
-- **Transports are USB-relay / SBC-relay / ethernet-REST ONLY — NEVER Bluetooth.** The BLE path
-  from the dev2 MVP is dead; do not reintroduce it.
+- **Transports are USB-relay / SBC-relay / ethernet-REST ONLY — NEVER Bluetooth, with ONE owner
+  exception: the GIMBAL HANDHELD only (owner 14.12.2026, shading#45: "gimbal obsadí usb, ty
+  obsadíš bluetooth").** There the gimbal focuses the camera over its USB-C, so the handheld SBC's
+  relay runs `--transport ble` (section "Bluetooth LE transport" below). Every other camera, cambox
+  or handheld, stays on USB; never extend BLE to another camera without a new owner ruling. The
+  dev2 MVP's BLE path stays dead (the new transport is a fresh implementation).
 - Camera list is config-driven (`bkshading/service/bkshading.example.toml`): a camera is a record
   (id, transport, address, optional `ndi_preview`). **A camera with no `ndi_preview` renders a
   params-only block** (no preview). M2 delivers the LIVE preview (JPEG over HTTP; see M2 section).
@@ -276,6 +280,68 @@ knowing a part:
   clone"), so drive the refusal with one `PUT /api/cameras/camN/params {"apertureStep":-1}` from
   the page: `notAppliedReason {apertureStep: lens-end}` and the f-number tooltip show for ~1.5 s
   (the header note needs a refused press of the panel itself). Never on the PGM camera (tally).
+
+## Bluetooth LE transport — the gimbal handheld only (shading#45, v0.2.20)
+Owner exception 14.12.2026 (ROZHODNUTÉ on shading#45): the gimbal drives focus over the camera's
+USB-C, so that ONE handheld's Orange Pi relay talks to the camera over Bluetooth LE. Hardware test
++ acceptance are open on #45.
+- **Protocol** = the Blackmagic Camera Control Protocol (`BlackmagicCameraControl.pdf`, pp. 96-110,
+  UUIDs verified there): header `[dest, len, cmd 0, 0]` + `[category, param, type, op]` + data,
+  padded to 32 bits (padding not in `len`), max 64 B. fixed16 = signed 5.11 (x2048). Write the
+  Outgoing characteristic (encrypted = needs the bond), read the Incoming one's notifications.
+- **Pure half** (`proto/src/ccp.rs` codec + UUIDs, `proto/src/ble_read.rs` model -> `RelayState`
+  + `plan_ble_writes`), tested with the doc's byte vectors in `proto/tests/ble_ccp_45.rs`.
+- **Live facts (supervisor, Pocket 4K + Orange, #45 comment 7700327131):** UUIDs confirmed;
+  pairing = BlueZ KeyboardDisplay agent, RequestPasskey, the camera shows 6 digits, then trust; the
+  WB write `ff 08 00 00 01 02 02 00 <kelvin i16 LE> <tint i16 LE>` works. Subscribing to Incoming
+  Camera Control makes the camera send its WHOLE state, each packet with **op 2** (reserved in the
+  PDF; `ccp::Operation::Report`), e.g. shutter `01 0c 03 02 64 00 00 00`. The camera does **NOT
+  echo a write** (nothing within 4 s of a WB write). Its radio is weak: links drop at about -85 dBm.
+- **Session** `relay/src/transport/ble.rs` (`BleSession`, `BleSink`, trait `BleLink`): the state is
+  whatever the camera reported (assign or op 2; an offset is never a value), so a read never
+  touches the radio. A link is online only after the camera's first values. A write is judged from
+  a FRESH STATE DUMP (`BleLink::request_state`, BlueZ = re-subscribe), never from an echo. Only a
+  report of a written parameter (`BleWrite::reported_as`) arriving AFTER the request counts
+  (`BleModel::arrived(p) > seq` at the request): the tail of an earlier dump or a value the model
+  already held never confirms. A dump is done when every written parameter was reported again
+  (fallback: one of them, then `BLE_DUMP_QUIET_MS` 150 of quiet); one that does not show the written
+  values yet is asked again after `BLE_REDUMP_GAP_MS` (300, the travelling iris; a report during the
+  pause still counts) until `BLE_READBACK_WAIT_MS` (1.5 s). UNVERIFIED on the camera: that every
+  re-subscribe resends the dump (only the first subscribe is proven) and the dump timing vs these
+  constants (open hardware-test line on #45). Missing values in a dump are `camera-kept-value`, a step that
+  moved nothing is `lens-end`; NO fresh report at all is an error `BleLinkError::NoState` = 502
+  `camera-not-answering` (never "kept value": the camera may hold it); a link gone after the writes
+  is `LostAfterWrite` = 502 `camera-offline` whose text never says "nothing written". The BlueZ link also
+  re-subscribes every `STATE_REFRESH` (10 s), so a change on the camera body shows (whether the
+  camera pushes one on its own is unverified). Drift: plain reads
+  are compared, a read during the relay's own write is not (`in_flight`), a fully confirmed write
+  rebases, an unconfirmed one forgets (its late notification must not read as outside).
+- **Mapping choices** (Anchors-confirmed comment 7699658079 on #45): aperture +/- = offset +-1 on
+  0.4 (ordinal; if the hardware test shows the camera ignores it, fall back to a probe walk on 0.2),
+  absolute aperture = 0.2 (AV) of the grid choice, ISO 1.14, shutter 1.12 or 1.11 by whichever the
+  camera last reported, WB 1.2 `[kelvin, tint]` (tint alone repeats the camera's kelvin), auto WB
+  1.3. fps (1.9) read-only: no choices, a SET is 422. Focus 0.0 read-only. ND 1.16 logged, not on
+  the wire. `irisRangePos` null (0.3's meaning unverified).
+- **BlueZ link** `relay/src/transport/ble/bluez.rs` (feature `ble`, default on): `bluer` 0.17 +
+  `dbus` with `vendored` (libdbus from source; the aarch64 cross-build needs only
+  `CC_aarch64_unknown_linux_gnu`/`AR_…`, CI checks the binary has no `libdbus` NEEDED). Reconnect
+  with backoff 3 s doubling to 30 s, reset only after a link that stayed up `STABLE_LINK` (30 s): a
+  link flapping at the range edge keeps backing off. One WARN per new reason with the attempt count
+  and the RSSI from a bounded 2 s scan after the failure (BlueZ knows a device's RSSI only from a
+  scan; "unknown (camera not heard ...)" otherwise). A re-subscribe is bounded (5 s), past it the
+  link is redone; a dump request left over from the previous link is drained at link up. The BLE deps are
+  `[target.'cfg(target_os = "linux")'.dependencies]` and the code `cfg(all(feature = "ble",
+  target_os = "linux"))`: the Windows CI job `cargo check`s the relay with default features and
+  libdbus-sys refuses Windows ("Unsupported platform", PR #49 first run). `write_control` blocks on the runtime handle, so it must
+  be called from `spawn_blocking` (the HTTP handlers already are). `ble-pair` registers a BlueZ
+  agent whose passkey comes from stdin or `--pin-file`, then trusts the camera.
+- **Tests** `relay/tests/ble_transport_45.rs`: a fake camera behind `BleLink` (the only replaced
+  part) that notifies like a camera (an iris that passes a halfway value, an auto WB that settles
+  after an unrelated packet, a write that fails halfway, a link that drops mid-write). Each drift /
+  not-applied guard is mutation-checked, except the `write_gen` read race (a read whose snapshot
+  predates a whole write), which no deterministic test reaches. A link is online only after the
+  camera's first values (`model` non-empty). CI also runs the relay `--no-default-features` (REST
+  only) clippy + tests.
 
 ## Values changed outside shading + the expected-shutter alert (shading#46, shading#47, v0.2.19)
 12.12.2026 SNV cam6: iris f/4.0 -> f/3.7 and ISO 1250 -> 1000 with ZERO relay PUTs (a camera-side
