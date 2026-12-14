@@ -594,3 +594,29 @@ fn a_written_value_stands_in_the_model_only_where_its_result_is_known_45() {
     assert!(m.apply(&iso.assumed().unwrap()));
     assert_eq!(m.int(params::ISO), Some(800));
 }
+
+#[test]
+fn only_a_shading_value_makes_a_camera_state_never_a_battery_packet_45() {
+    let mut m = BleModel::new();
+    assert!(!ble_has_shading_state(&m));
+    let battery = Command {
+        destination: 255,
+        param: Param::new(9, 0),
+        operation: Operation::Report,
+        value: Value::I16(vec![7400, 80, 0]),
+    };
+    m.apply(&battery);
+    assert!(!m.is_empty());
+    assert!(!ble_has_shading_state(&m), "the 9.0 battery packet alone");
+    for p in [
+        params::APERTURE_FSTOP,
+        params::ISO,
+        params::SHUTTER_SPEED,
+        params::SHUTTER_ANGLE,
+        params::WHITE_BALANCE,
+    ] {
+        let mut m = m.clone();
+        m.apply(&Command::assign(p, Value::I32(vec![1])));
+        assert!(ble_has_shading_state(&m), "{p}");
+    }
+}

@@ -54,6 +54,8 @@ struct FakeCam {
     body: Arc<Mutex<Body>>,
     written: Mutex<Vec<Vec<u8>>>,
     dumps: AtomicUsize,
+    /// Dumps whose last packet went out.
+    done: Arc<AtomicUsize>,
 }
 
 fn av(f: f64) -> f64 {
@@ -198,6 +200,7 @@ impl FakeCam {
             })),
             written: Mutex::new(Vec::new()),
             dumps: AtomicUsize::new(0),
+            done: Arc::new(AtomicUsize::new(0)),
         })
     }
 
@@ -230,12 +233,9 @@ impl FakeCam {
 
     /// The relay asks for a state dump (a reconnect) and pumps its clock until the dump is in.
     fn dump_now(&self, s: &BleSession) {
+        let before = self.done.load(Ordering::SeqCst);
         self.request_state().unwrap();
-        let wait = {
-            let b = self.body.lock().unwrap();
-            b.delay + b.gap * 8 + Duration::from_millis(60)
-        };
-        pump(s, wait);
+        pump_until(s, || self.done.load(Ordering::SeqCst) > before);
     }
 }
 
@@ -266,6 +266,7 @@ impl BleLink for FakeCam {
         self.dumps.fetch_add(1, Ordering::SeqCst);
         let body = self.body.clone();
         let sink = self.sink.clone();
+        let done = self.done.clone();
         std::thread::spawn(move || {
             let (delay, gap, silent, hangs) = {
                 let b = body.lock().unwrap();
@@ -284,6 +285,7 @@ impl BleLink for FakeCam {
                 sink.incoming(&c.encode().unwrap());
                 std::thread::sleep(gap);
             }
+            done.fetch_add(1, Ordering::SeqCst);
         });
         Ok(())
     }
@@ -296,12 +298,30 @@ fn timing() -> BleTiming {
         after_write: Duration::from_millis(60),
         periodic: Duration::from_secs(60),
         no_state_retry: Duration::from_millis(100),
-        dump_quiet: Duration::from_millis(20),
+        dump_quiet: Duration::from_millis(40),
         dump_absent: Duration::from_millis(80),
+        min_reconnect_gap: Duration::ZERO,
         refresh_stale: Duration::from_millis(400),
         write_wait: Duration::from_millis(800),
         pending_max: Duration::from_secs(60),
     }
+}
+
+/// Runs the session's clock until `done` (bounded at 2 s, then the caller's asserts tell), plus
+/// one dump-quiet so the session closes the dump.
+fn pump_until(s: &BleSession, done: impl Fn() -> bool) {
+    let end = Instant::now() + Duration::from_secs(2);
+    while !done() && Instant::now() < end {
+        s.maintain();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    pump(s, Duration::from_millis(60));
+}
+
+/// Runs the session's clock until the camera's next state dump is in.
+fn confirm(s: &BleSession, cam: &FakeCam) {
+    let before = cam.done.load(Ordering::SeqCst);
+    pump_until(s, || cam.done.load(Ordering::SeqCst) > before);
 }
 
 /// Runs the session's clock (main.rs calls `maintain` every 250 ms) for `d`.
@@ -384,7 +404,7 @@ fn a_relay_started_on_a_link_bluez_kept_up_gets_its_state_by_reconnecting_45() {
     assert!(!st.online, "no values yet: {st:?}");
     assert_eq!(st.params, Default::default());
     assert_eq!(cam.dumps(), 0, "not before no_state_retry");
-    pump(&s, Duration::from_millis(150)); // past no_state_retry: reconnect, dump
+    confirm(&s, &cam); // past no_state_retry: reconnect, dump
     assert_eq!(cam.dumps(), 1);
     let st = s.read_state();
     assert!(st.online);
@@ -422,7 +442,7 @@ fn a_write_is_the_packet_answered_at_once_then_confirmed_by_a_reconnect_dump_45(
     );
     pump(&s, Duration::from_millis(30));
     assert_eq!(cam.dumps(), 0, "not before the burst settled");
-    pump(&s, Duration::from_millis(150));
+    confirm(&s, &cam);
     assert_eq!(cam.dumps(), 1, "one reconnect-dump after the burst");
     let st = s.read_state();
     assert_eq!(st.params.iso, Some(800));
@@ -441,7 +461,7 @@ fn a_burst_of_writes_gets_one_reconnect_dump_after_it_settles_45() {
         pump(&s, Duration::from_millis(30)); // < after_write between presses
     }
     assert_eq!(cam.dumps(), 0);
-    pump(&s, Duration::from_millis(150));
+    confirm(&s, &cam);
     assert_eq!(cam.dumps(), 1);
     assert_eq!(s.read_state().params.iso, Some(800));
 }
@@ -461,7 +481,7 @@ fn a_value_the_camera_keeps_shows_at_the_dump_as_a_change_from_the_written_value
     );
     assert_eq!(st.params.kelvin, Some(3200), "written, unconfirmed");
     assert!(st.not_applied.is_empty());
-    pump(&s, Duration::from_millis(200)); // the reconnect-dump
+    confirm(&s, &cam); // the reconnect-dump
     let st = s.read_state();
     assert_eq!(st.params.kelvin, Some(5600));
     assert_eq!(st.params.iso, Some(400));
@@ -505,7 +525,7 @@ fn aperture_plus_minus_walks_the_lenss_own_steps_shown_at_the_dump_45() {
     // A step's result is unknown until the camera reports it; nothing is refused.
     assert!(st.not_applied.is_empty(), "{:?}", st.not_applied);
     assert!((st.params.aperture_av.unwrap() - av(5.6)).abs() < 1e-3);
-    pump(&s, Duration::from_millis(200));
+    confirm(&s, &cam);
     let st = s.read_state();
     assert!((st.params.aperture_av.unwrap() - av(6.2)).abs() < 1e-3);
     assert!(st.outside_changes.is_empty(), "{:?}", st.outside_changes);
@@ -514,7 +534,7 @@ fn aperture_plus_minus_walks_the_lenss_own_steps_shown_at_the_dump_45() {
         ..Default::default()
     })
     .unwrap();
-    pump(&s, Duration::from_millis(200));
+    confirm(&s, &cam);
     let st = s.read_state();
     assert!((st.params.aperture_av.unwrap() - av(5.6)).abs() < 1e-3);
     assert!(st.outside_changes.is_empty(), "{:?}", st.outside_changes);
@@ -529,7 +549,7 @@ fn aperture_plus_minus_walks_the_lenss_own_steps_shown_at_the_dump_45() {
 
 #[test]
 fn an_absolute_aperture_lands_on_the_lenss_step_without_an_outside_change_45() {
-    let (s, _cam) = online();
+    let (s, cam) = online();
     s.read_state(); // the baseline
                     // Grid 2.8 .. 22: norm 1.0 = f/22; the lens snaps to its own end, f/8.0.
     let (_, st) = applied(
@@ -544,7 +564,7 @@ fn an_absolute_aperture_lands_on_the_lenss_step_without_an_outside_change_45() {
         (st.params.aperture_av.unwrap() - av(22.0)).abs() < 1e-2,
         "as written"
     );
-    pump(&s, Duration::from_millis(200));
+    confirm(&s, &cam);
     let st = s.read_state();
     assert!((st.params.aperture_av.unwrap() - av(8.0)).abs() < 1e-3);
     assert!(st.outside_changes.is_empty(), "{:?}", st.outside_changes);
@@ -764,7 +784,7 @@ fn auto_white_balance_settling_is_not_an_outside_change_45() {
         ..Default::default()
     })
     .unwrap();
-    pump(&s, Duration::from_millis(200)); // the camera settled before the reconnect-dump
+    confirm(&s, &cam); // the camera settled before the reconnect-dump
     let st = s.read_state();
     assert_eq!(st.params.kelvin, Some(4800));
     assert!(st.outside_changes.is_empty(), "{:?}", st.outside_changes);
@@ -790,7 +810,7 @@ fn a_write_that_fails_halfway_is_not_an_outside_change_later_45() {
         set_error_reason(&err),
         Some((NotAppliedReason::CameraNotAnswering, None))
     );
-    pump(&s, Duration::from_millis(200)); // the reconnect-dump: the camera took the ISO
+    confirm(&s, &cam); // the reconnect-dump: the camera took the ISO
     let st = s.read_state();
     assert_eq!(st.params.iso, Some(800));
     assert!(st.outside_changes.is_empty(), "{:?}", st.outside_changes);
@@ -862,7 +882,7 @@ fn a_read_between_an_aperture_or_auto_wb_write_and_its_dump_is_no_outside_change
             ..Default::default()
         },
     ] {
-        let (s, _cam) = online(); // f/5.6, 5600 K
+        let (s, cam) = online(); // f/5.6, 5600 K
         s.read_state(); // the baseline
         s.submit(&req).unwrap();
         let mid = s.read_state(); // before the dump: the step / auto WB result is not known yet
@@ -878,7 +898,7 @@ fn a_read_between_an_aperture_or_auto_wb_write_and_its_dump_is_no_outside_change
         })
         .unwrap();
         s.read_state();
-        pump(&s, Duration::from_millis(250)); // the reconnect-dump shows where it landed
+        confirm(&s, &cam); // the reconnect-dump shows where it landed
         let st = s.read_state();
         assert!(
             st.outside_changes.is_empty(),
@@ -900,9 +920,40 @@ fn a_new_link_that_brings_only_battery_packets_is_not_online_and_is_redone_45() 
     );
     let st = s.read_state();
     assert!(!st.online, "no shading value yet: {st:?}");
-    pump(&s, Duration::from_millis(250));
+    confirm(&s, &cam);
     assert!(cam.dumps() >= 1, "redone for a dump");
     let st = s.read_state();
     assert!(st.online);
     assert_eq!(st.params.iso, Some(1250));
+}
+
+#[test]
+fn the_after_write_reconnect_comes_at_most_once_per_min_gap_45() {
+    let s = Arc::new(BleSession::new("0.2.21-test").with_timing(BleTiming {
+        min_reconnect_gap: Duration::from_millis(400),
+        ..timing()
+    }));
+    let cam = FakeCam::new(s.sink());
+    s.set_link(cam.clone());
+    cam.power_up();
+    pump(&s, Duration::from_millis(60));
+    let press = |iso| {
+        s.submit(&SetRequest {
+            iso: Some(iso),
+            ..Default::default()
+        })
+        .unwrap()
+    };
+    press(400);
+    pump_until(&s, || cam.dumps() == 1); // the first burst: its reconnect-dump
+    press(500); // a second burst right after
+    pump(&s, Duration::from_millis(150)); // past after_write, inside the gap
+    assert_eq!(cam.dumps(), 1, "no second reconnect inside the gap");
+    pump_until(&s, || cam.dumps() == 2);
+    assert_eq!(
+        cam.dumps(),
+        2,
+        "the second burst is confirmed after the gap"
+    );
+    assert_eq!(s.read_state().params.iso, Some(500));
 }

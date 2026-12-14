@@ -31,13 +31,13 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use bkshading_proto::ble_read::{
-    ble_fnumber_grid, ble_fps_supported, ble_params_and_caps, plan_ble_writes, BleModel,
-    BleWriteBasis,
+    ble_fnumber_grid, ble_fps_supported, ble_has_shading_state, ble_params_and_caps,
+    plan_ble_writes, BleModel, BleWriteBasis,
 };
 use bkshading_proto::ccp::{self, decode_all, params, Param, Value};
 use bkshading_proto::read::not_applied_keys;
 use bkshading_proto::wire::{
-    summarize_set_request, NotAppliedReason, OfflineReason, RelayState, SetRequest,
+    summarize_set_request, NotAppliedReason, OfflineReason, RelayState, SetRequest, ShadingParams,
 };
 
 use super::drift::{self, DriftTracker, Unsettled};
@@ -61,7 +61,13 @@ pub struct BleTiming {
     pub dump_quiet: Duration,
     /// A link up with no packet at all within this long logs "no state dump".
     pub dump_absent: Duration,
-    /// A reconnect not back within this long: the camera is offline (values dropped).
+    /// The after-write reconnect-dump comes at most once per this long (an operator pressing every
+    /// few seconds must not reconnect the weak radio on every burst; each SET in a reconnect waits).
+    pub min_reconnect_gap: Duration,
+    /// A reconnect not back within this long: the camera is offline (values dropped). Only a
+    /// backstop: a failed connect attempt reports the link lost at once. Longer than the BlueZ
+    /// link's own bounds (disconnect 5 s + connect 20 s + services 15 s), so a slow reconnect that
+    /// does come back is never declared offline first.
     pub refresh_stale: Duration,
     /// How long a SET waits for a reconnect or its dump in progress before it writes.
     pub write_wait: Duration,
@@ -77,7 +83,8 @@ impl Default for BleTiming {
             no_state_retry: Duration::from_millis(10_000),
             dump_quiet: Duration::from_millis(BLE_DUMP_QUIET_MS),
             dump_absent: Duration::from_millis(5_000),
-            refresh_stale: Duration::from_millis(15_000),
+            min_reconnect_gap: Duration::from_millis(10_000),
+            refresh_stale: Duration::from_millis(45_000),
             write_wait: Duration::from_millis(BLE_WRITE_WAIT_MS),
             pending_max: Duration::from_millis(2 * BLE_DUMP_PERIOD_MS),
         }
@@ -196,6 +203,32 @@ impl LinkState {
         self.connected || self.refresh.is_some()
     }
 
+    /// The camera reported a shading value (not only its battery packets).
+    fn has_state(&self) -> bool {
+        ble_has_shading_state(&self.model)
+    }
+
+    /// The values the drift tracker may compare: a value whose write has an unknown or snapped
+    /// result (an aperture write, auto WB) is left out until the camera reports it, so neither
+    /// the stale value before the dump nor the assumed one becomes a baseline the dump would then
+    /// "change" (review finding on shading#45). A left-out value keeps its baseline, which the
+    /// write's rebase cleared.
+    fn drift_view(&self, p: &ShadingParams) -> ShadingParams {
+        let mut v = p.clone();
+        if self.pending.contains_key(&params::APERTURE_FSTOP) {
+            v.aperture_av = None;
+        }
+        if self
+            .pending
+            .get(&params::WHITE_BALANCE)
+            .is_some_and(|w| w.wrote.is_none())
+        {
+            v.kelvin = None;
+            v.tint = None;
+        }
+        v
+    }
+
     /// Ends the dump watch when the dump is complete (quiet after its packets) or never came, and
     /// logs it: the reason, the packets, the parameters, how long.
     fn settle_dump(&mut self, now: Instant, t: &BleTiming) {
@@ -242,7 +275,8 @@ impl LinkState {
             }
             Some(v) => tracing::warn!(
                 param = %p, wrote = ?v, camera = ?got, age_ms,
-                "the camera did not apply the relay's Bluetooth write"
+                "the camera reports another value than the relay's Bluetooth write (not applied, \
+                 or another controller changed it since)"
             ),
         }
     }
@@ -466,7 +500,7 @@ impl BleSession {
     fn state_of(&self, s: &LinkState) -> RelayState {
         let mut st = RelayState::offline(self.version.clone());
         st.capture_fps = self.capture_fps;
-        if !s.link_usable() || s.model.is_empty() {
+        if !s.link_usable() || !s.has_state() {
             // The panel's "no link" text; BLE has no finer reason to give. A link whose camera has
             // not sent its initial payload yet has no values to show, so it is not online either.
             st.offline_reason = Some(OfflineReason::NoCameraLink);
@@ -499,9 +533,11 @@ impl BleSession {
     /// blocks on the radio.
     pub fn read_state(&self) -> RelayState {
         let gen = self.write_gen.load(Ordering::SeqCst);
-        let mut state = {
+        let (mut state, view) = {
             let s = lock(&self.shared.state);
-            self.state_of(&s)
+            let state = self.state_of(&s);
+            let view = s.drift_view(&state.params);
+            (state, view)
         };
         self.note_online_transition(&state);
         let mut drift = lock(&self.drift);
@@ -511,7 +547,7 @@ impl BleSession {
             && !self.in_flight.load(Ordering::SeqCst)
             && self.write_gen.load(Ordering::SeqCst) == gen;
         if compare {
-            for c in drift.observe(&state.params, wall_clock_ms(), Instant::now()) {
+            for c in drift.observe(&view, wall_clock_ms(), Instant::now()) {
                 let from = drift::drift_value_text(&c.key, c.from);
                 let to = drift::drift_value_text(&c.key, c.to);
                 tracing::warn!(
@@ -563,6 +599,7 @@ impl BleSession {
         let Some(link) = lock(&self.link).clone() else {
             return;
         };
+        let (last_request, write_since_request) = (s.last_request, s.write_since_request);
         s.refresh = Some(Refresh { reason, since: now });
         s.last_request = Some(now);
         s.write_since_request = false;
@@ -573,7 +610,11 @@ impl BleSession {
         );
         if let Err(e) = link.request_state() {
             tracing::warn!(reason, error = %e, "could not start the Bluetooth reconnect");
-            lock(&self.shared.state).refresh = None;
+            let mut s = lock(&self.shared.state);
+            s.refresh = None;
+            // Not asked after all: the writes still want their confirming dump.
+            s.last_request = last_request;
+            s.write_since_request |= write_since_request;
         }
         self.shared.changed.notify_all();
     }
@@ -671,6 +712,8 @@ impl BleSession {
                 "Bluetooth write"
             );
             let mut s = lock(&self.shared.state);
+            // An assumed absolute aperture does not widen the slider grid (`seen_stops`): only the
+            // camera's own reports do, and the dump shows where the lens landed.
             let assumed = w.assumed();
             if let Some(cmd) = &assumed {
                 s.model.apply(cmd);
@@ -686,9 +729,11 @@ impl BleSession {
             s.last_write = Some(now);
             s.write_since_request = true;
         }
-        let mut state = {
+        let (mut state, view) = {
             let s = lock(&self.shared.state);
-            self.state_of(&s)
+            let state = self.state_of(&s);
+            let view = s.drift_view(&state.params);
+            (state, view)
         };
         self.note_online_transition(&state);
         // A key the plan could not write (a tint with no known Kelvin) shows as not applied.
@@ -702,7 +747,7 @@ impl BleSession {
         let stepped = req.aperture_step.is_some_and(|s| s != 0);
         let mut drift = lock(&self.drift);
         drift.rebase(
-            &state.params,
+            &view,
             Unsettled {
                 // The camera snaps an aperture to the lens's step, and a step's result is not
                 // known before the dump: never an outside change.
@@ -734,7 +779,10 @@ fn dump_due(s: &LinkState, now: Instant, t: &BleTiming) -> Option<&'static str> 
         return None;
     }
     let since = |at: Option<Instant>| at.map(|a| now.saturating_duration_since(a));
-    if s.write_since_request && since(s.last_write).is_some_and(|d| d >= t.after_write) {
+    if s.write_since_request
+        && since(s.last_write).is_some_and(|d| d >= t.after_write)
+        && since(s.last_request).is_none_or(|d| d >= t.min_reconnect_gap)
+    {
         return Some("confirm the relay's writes");
     }
     // The last reconnect asked for, or the link up when none was (a link up brings a dump).
@@ -743,7 +791,7 @@ fn dump_due(s: &LinkState, now: Instant, t: &BleTiming) -> Option<&'static str> 
         (r, u) => r.or(u),
     };
     let quiet = since(last).unwrap_or(Duration::MAX);
-    if s.model.is_empty() && quiet >= t.no_state_retry {
+    if !s.has_state() && quiet >= t.no_state_retry {
         return Some("the link came up with no state");
     }
     if quiet >= t.periodic {

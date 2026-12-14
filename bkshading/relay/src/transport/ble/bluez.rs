@@ -366,6 +366,10 @@ async fn connect_once(
             "BlueZ still held the link: reconnect for the camera's state",
         )
         .await;
+        if device.is_connected().await? {
+            // A connect now would return on the old link, which brings no state.
+            bail!("BlueZ did not drop the old link to the camera; retrying");
+        }
     }
     tokio::time::timeout(CONNECT_TIMEOUT, device.connect())
         .await

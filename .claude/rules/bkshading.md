@@ -312,9 +312,13 @@ USB-C, so that ONE handheld's Orange Pi relay talks to the camera over Bluetooth
     connect + subscribe at once, no backoff, no RSSI scan, and no `BleSink::disconnected`: the panel
     keeps the last values while it runs). `BleSession::maintain` (a 250 ms thread in `main.rs`)
     decides when (`dump_due`): `BLE_DUMP_AFTER_WRITE_MS` (2 s) after the last write of a burst,
-    `BLE_DUMP_PERIOD_MS` (45 s) otherwise, `no_state_retry` (10 s) after a link up that brought no
-    values; never while a reconnect, a dump or a write is in progress. A reconnect not back in
-    `refresh_stale` (15 s) = offline (values dropped).
+    at most once per `min_reconnect_gap` (10 s: a press every few seconds must not reconnect the
+    weak radio on every burst), `BLE_DUMP_PERIOD_MS` (45 s) otherwise, `no_state_retry` (10 s) after
+    a link up that brought no shading value; never while a reconnect, a dump or a write is in
+    progress. A reconnect not back in `refresh_stale` (45 s, above BlueZ's own disconnect + connect
+    + services bounds; a failed connect reports the link lost at once anyway) = offline.
+  - **Online = a shading value reported** (`ble_has_shading_state`: aperture, ISO, shutter or WB),
+    never a non-empty model: the camera sends its 9.x battery packets even on a link with no dump.
   - **A SET writes and answers at once:** each written value goes into the model
     (`BleWrite::assumed`: assigns only; an aperture step and auto WB have no known result until the
     dump) and is `pending` ("written, unconfirmed"). The answer's `notApplied` names only keys the
@@ -323,8 +327,11 @@ USB-C, so that ONE handheld's Orange Pi relay talks to the camera over Bluetooth
     aperture put on the lens's step; never reported in `pending_max` (90 s) = WARN. A value the
     camera did not take surfaces as an `outsideChanges` entry from the WRITTEN value (the drift
     baseline is rebased on the written values; the wire meaning "a read differs from the relay's
-    last write"). Aperture writes and auto WB are `Unsettled` (the lens snaps, WB settles), so they
-    never read as outside changes, and a kept aperture shows only as the panel value. A step at the
+    last write"). Aperture writes and auto WB are `Unsettled` (the lens snaps, WB settles), AND
+    while such a write is pending `LinkState::drift_view` leaves that value out of every compare
+    and rebase (the service reads every ~2 s: the stale or assumed value would otherwise become the
+    baseline the dump then "changes"); so they never read as outside changes, and a kept aperture
+    shows only as the panel value. A step at the
     lens end is no longer reported `lens-end` at once (unknown before the dump).
   - **A SET waits (bounded `BLE_WRITE_WAIT_MS` 8 s) while a reconnect or its dump is in
     progress** (a dump is complete after `BLE_DUMP_QUIET_MS` 150 of quiet, absent after 5 s): a
@@ -362,7 +369,8 @@ USB-C, so that ONE handheld's Orange Pi relay talks to the camera over Bluetooth
   part) that behaves like the live one: `request_state` = a reconnect (link up after a delay, then
   the dump, generated at link up), a kept link with no dump, no echo, an auto WB that settles, a
   write that fails halfway, a link gone mid-SET, a reconnect that never returns or brings no dump;
-  the test clock is `pump` (calls `maintain`). `relay/tests/ble_live_camera_45.rs` pins the live
+  the test clock is `pump` / `pump_until` (calls `maintain`; waits on the fake's finished-dump
+  count, never a fixed sleep for a dump, so a loaded runner does not flake). `relay/tests/ble_live_camera_45.rs` pins the live
   facts of comment 7701821769 (no dump without a new connection, no echo, pushed outside changes).
   The `write_gen` read race (a read whose snapshot predates a whole write) is not reached by any
   deterministic test. A link is online only after the
