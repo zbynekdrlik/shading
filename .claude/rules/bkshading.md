@@ -584,6 +584,10 @@ the house app stack airuleset#1333); mockup `docs/mockups/arrange-v1.html` appro
   RUSTSEC-2026-0649 serde_json < 1.0.157). Fix = `cargo update -p <crate>` (lockfile only) in the
   same PR. Run `cargo deny --locked check` locally before the push (installed on dev1); it is the
   one gate the build and test runs cannot predict.
+- **`gh pr edit` / `gh pr merge` fail here** with "GraphQL: Projects (classic) is being deprecated"
+  (14.12.2026) and change nothing: edit the body with `gh api -X PATCH
+  repos/zbynekdrlik/shading/pulls/N -F body=@file`, merge with `gh api -X PUT
+  repos/zbynekdrlik/shading/pulls/N/merge -f merge_method=merge`.
 - **ruff in CI is pinned (0.16.2, no project config = its defaults).** Those defaults include
   `EXE001`: a `.py` with a shebang must be executable (`chmod +x`), and `PLW1510`: every
   `subprocess.run` names `check=`. Run `ruff check scripts tests` locally before pushing.
