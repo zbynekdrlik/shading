@@ -17,6 +17,9 @@ use axum::{
     routing::{get, post, put},
     Router,
 };
+use bkshading_proto::bluetooth::{
+    BleActionAnswer, BlePairRequest, BlePinRequest, TransportRequest,
+};
 use bkshading_proto::layout::{LayoutDoc, LayoutPut};
 use bkshading_proto::wire::{
     Aggregate, RelayState, ServerMsg, SetRequest, CAMERA_STATUS_HEADER, NOT_APPLIED_REASON_HEADER,
@@ -74,6 +77,9 @@ pub fn router(state: AppState) -> Router {
         .route("/api/version", get(version))
         .route("/api/cameras", get(cameras))
         .route("/api/cameras/:id/params", put(set_params))
+        .route("/api/cameras/:id/ble/pair", post(ble_pair))
+        .route("/api/cameras/:id/ble/pin", post(ble_pin))
+        .route("/api/cameras/:id/transport", put(set_transport))
         .route("/api/cameras/:id/preview.jpg", get(preview_jpg))
         .route("/api/preview/viewer", post(preview_viewer))
         .route("/api/relays/register", post(register_relay))
@@ -308,6 +314,76 @@ async fn set_params(
         }
         Err(e) => forward_error_response(&e),
     }
+}
+
+/// One of the Orange's Bluetooth actions (shading#45), typed on the way in, forwarded to the
+/// block's relay; the relay's status and answer go back to the panel as they came.
+async fn forward_ble(
+    state: &AppState,
+    id: &str,
+    method: reqwest::Method,
+    path: &str,
+    body: serde_json::Value,
+) -> Response {
+    let Some(cam) = state.config.cameras.iter().find(|c| c.id == id) else {
+        return (StatusCode::NOT_FOUND, format!("no camera '{id}'")).into_response();
+    };
+    let (status, answer) = state.agg.forward_ble(cam, method, path, body).await;
+    ble_answer(status, answer)
+}
+
+fn ble_answer(status: u16, answer: BleActionAnswer) -> Response {
+    let code = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
+    (code, Json(answer)).into_response()
+}
+
+fn ble_body<T: serde::Serialize>(req: &T) -> serde_json::Value {
+    serde_json::to_value(req).unwrap_or(serde_json::Value::Null)
+}
+
+async fn ble_pair(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(req): Json<BlePairRequest>,
+) -> Response {
+    forward_ble(
+        &state,
+        &id,
+        reqwest::Method::POST,
+        "/api/ble/pair",
+        ble_body(&req),
+    )
+    .await
+}
+
+async fn ble_pin(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(req): Json<BlePinRequest>,
+) -> Response {
+    forward_ble(
+        &state,
+        &id,
+        reqwest::Method::POST,
+        "/api/ble/pin",
+        ble_body(&req),
+    )
+    .await
+}
+
+async fn set_transport(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(req): Json<TransportRequest>,
+) -> Response {
+    forward_ble(
+        &state,
+        &id,
+        reqwest::Method::PUT,
+        "/api/transport",
+        ble_body(&req),
+    )
+    .await
 }
 
 /// The panel's answer to a write that failed on its way to the camera: `502` with the error text
