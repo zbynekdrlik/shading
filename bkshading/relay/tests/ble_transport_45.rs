@@ -844,3 +844,65 @@ fn a_reconnect_with_no_dump_keeps_the_written_values_and_tries_again_45() {
     assert!(st.outside_changes.is_empty());
     assert_eq!(cam.written().len(), 1);
 }
+
+/// The service reads the relay every ~2 s, so reads land between a SET and its confirming dump.
+#[test]
+fn a_read_between_an_aperture_or_auto_wb_write_and_its_dump_is_no_outside_change_45() {
+    for req in [
+        SetRequest {
+            aperture_step: Some(1),
+            ..Default::default()
+        },
+        SetRequest {
+            aperture_norm: Some(1.0),
+            ..Default::default()
+        },
+        SetRequest {
+            auto_wb: Some(true),
+            ..Default::default()
+        },
+    ] {
+        let (s, _cam) = online(); // f/5.6, 5600 K
+        s.read_state(); // the baseline
+        s.submit(&req).unwrap();
+        let mid = s.read_state(); // before the dump: the step / auto WB result is not known yet
+        assert!(
+            mid.outside_changes.is_empty(),
+            "{req:?}: {:?}",
+            mid.outside_changes
+        );
+        // A later unrelated write must not re-arm the stale aperture / WB as a baseline either.
+        s.submit(&SetRequest {
+            iso: Some(800),
+            ..Default::default()
+        })
+        .unwrap();
+        s.read_state();
+        pump(&s, Duration::from_millis(250)); // the reconnect-dump shows where it landed
+        let st = s.read_state();
+        assert!(
+            st.outside_changes.is_empty(),
+            "{req:?}: {:?}",
+            st.outside_changes
+        );
+    }
+}
+
+#[test]
+fn a_new_link_that_brings_only_battery_packets_is_not_online_and_is_redone_45() {
+    let (s, cam) = setup();
+    cam.kept_link();
+    // The camera's periodic battery packet (9.0) arrives even on a link with no dump.
+    s.sink().incoming(
+        &report(Param::new(9, 0), Value::I16(vec![7400, 80, 0]))
+            .encode()
+            .unwrap(),
+    );
+    let st = s.read_state();
+    assert!(!st.online, "no shading value yet: {st:?}");
+    pump(&s, Duration::from_millis(250));
+    assert!(cam.dumps() >= 1, "redone for a dump");
+    let st = s.read_state();
+    assert!(st.online);
+    assert_eq!(st.params.iso, Some(1250));
+}
