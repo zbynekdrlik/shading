@@ -51,6 +51,12 @@ impl BleModel {
         self.values.clear();
     }
 
+    /// The sequence number of the last value applied (each value's own is [`BleModel::arrived`]):
+    /// a value with `arrived(p) > seq_then` was reported after `seq_then` was read.
+    pub fn seq(&self) -> u64 {
+        self.seq
+    }
+
     pub fn is_empty(&self) -> bool {
         self.values.is_empty()
     }
@@ -234,6 +240,18 @@ pub enum BleWrite {
 }
 
 impl BleWrite {
+    /// The parameter under which the camera REPORTS what this write changed (its state dump):
+    /// the read-back looks for a report of exactly this parameter after the write.
+    pub fn reported_as(&self) -> Param {
+        match self {
+            BleWrite::Aperture(_) | BleWrite::ApertureStep(_) => params::APERTURE_FSTOP,
+            BleWrite::Iso(_) => params::ISO,
+            BleWrite::ShutterSpeed(_) => params::SHUTTER_SPEED,
+            BleWrite::ShutterAngle(_) => params::SHUTTER_ANGLE,
+            BleWrite::WhiteBalance { .. } | BleWrite::AutoWhiteBalance => params::WHITE_BALANCE,
+        }
+    }
+
     pub fn command(&self) -> Command {
         match *self {
             BleWrite::Aperture(f) => {

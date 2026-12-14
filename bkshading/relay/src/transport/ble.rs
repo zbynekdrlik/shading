@@ -22,10 +22,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use bkshading_proto::ble_read::{
-    ble_fnumber_grid, ble_fps_supported, ble_params_and_caps, plan_ble_writes, BleModel,
+    ble_fnumber_grid, ble_fps_supported, ble_params_and_caps, plan_ble_writes, BleModel, BleWrite,
     BleWriteBasis,
 };
-use bkshading_proto::ccp::{self, decode_all, params};
+use bkshading_proto::ccp::{self, decode_all, params, Param};
 use bkshading_proto::read::{iris_moved, not_applied_keys};
 use bkshading_proto::wire::{
     summarize_set_request, NotAppliedReason, OfflineReason, RelayState, SetRequest,
@@ -55,6 +55,8 @@ pub enum BleLinkError {
     Write(String),
     /// The writes went out but the camera sent no state to judge them by within the bound.
     NoState,
+    /// The link dropped after the writes went out (the camera may hold them).
+    LostAfterWrite,
 }
 
 impl fmt::Display for BleLinkError {
@@ -64,6 +66,10 @@ impl fmt::Display for BleLinkError {
                 "camera offline: no Bluetooth connection to the camera, nothing written",
             ),
             BleLinkError::Write(e) => write!(f, "Bluetooth write to the camera failed: {e}"),
+            BleLinkError::LostAfterWrite => f.write_str(
+                "camera offline: the Bluetooth link dropped after the write went out (the camera \
+                 may hold it)",
+            ),
             BleLinkError::NoState => f.write_str(
                 "camera not answering: the write went out over Bluetooth but the camera sent no \
                  state to confirm it",
@@ -196,6 +202,15 @@ impl BleSink {
         drop(s);
         self.shared.changed.notify_all();
     }
+}
+
+/// Asks the link for a state dump after a write: a link that is gone by then is "lost after the
+/// write" (the packets went out), never "nothing written".
+fn request_dump(link: &dyn BleLink) -> std::result::Result<(), BleLinkError> {
+    link.request_state().map_err(|e| match e {
+        BleLinkError::NotConnected => BleLinkError::LostAfterWrite,
+        e => e,
+    })
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -380,8 +395,19 @@ impl BleSession {
         let stepped = req.aperture_step.is_some_and(|s| s != 0);
         let deadline = Instant::now() + self.readback_wait;
         let quiet = Duration::from_millis(BLE_DUMP_QUIET_MS);
+        let gap = Duration::from_millis(BLE_REDUMP_GAP_MS);
+        // The parameters the camera reports this write's effect under. Only a report of one of
+        // them AFTER the dump request counts: the tail of an earlier dump, or a value the model
+        // already held, never confirms a write.
+        let mut watched: Vec<Param> = plan.iter().map(BleWrite::reported_as).collect();
+        watched.sort();
+        watched.dedup();
+        let fresh =
+            |s: &LinkState, since: u64, p: &Param| s.model.arrived(*p).is_some_and(|a| a > since);
+        let all_fresh = |s: &LinkState, since: u64| watched.iter().all(|p| fresh(s, since, p));
+        let any_fresh = |s: &LinkState, since: u64| watched.iter().any(|p| fresh(s, since, p));
         let confirmed = |s: &LinkState, since: u64| -> bool {
-            if s.updates == since {
+            if !all_fresh(s, since) {
                 return false;
             }
             let (p, _) = ble_params_and_caps(&s.model, &grid);
@@ -391,16 +417,16 @@ impl BleSession {
         };
         // The camera does not echo a write: judge it from a fresh state dump, asked again while
         // the dump does not show the written values yet (a travelling iris) and time is left.
-        let mut since = lock(&self.shared.state).updates;
+        let mut since = lock(&self.shared.state).model.seq();
         let mut dumps = 0u32;
         let mut any_state = plan.is_empty();
         if !plan.is_empty() {
-            link.request_state()?;
+            request_dump(&*link)?;
             dumps += 1;
         }
         let mut s = lock(&self.shared.state);
         while s.connected && !plan.is_empty() {
-            any_state |= s.updates > since;
+            any_state |= any_fresh(&s, since);
             if confirmed(&s, since) {
                 break;
             }
@@ -408,21 +434,30 @@ impl BleSession {
             if now >= deadline {
                 break;
             }
-            let dump_done = s.updates > since && s.last_update.is_some_and(|t| now - t >= quiet);
+            // The dump answered: every watched parameter reported again, or (a camera whose dump
+            // leaves one out) at least one and then quiet.
+            let dump_done = all_fresh(&s, since)
+                || (any_fresh(&s, since) && s.last_update.is_some_and(|t| now - t >= quiet));
             if dump_done {
-                if now + Duration::from_millis(BLE_REDUMP_GAP_MS) >= deadline {
+                if now + gap >= deadline {
                     break;
                 }
                 drop(s);
-                std::thread::sleep(Duration::from_millis(BLE_REDUMP_GAP_MS));
-                since = lock(&self.shared.state).updates;
-                link.request_state()?;
+                std::thread::sleep(gap);
+                s = lock(&self.shared.state);
+                if !s.connected || confirmed(&s, since) {
+                    // A report that came during the pause already shows the write.
+                    continue;
+                }
+                since = s.model.seq();
+                drop(s);
+                request_dump(&*link)?;
                 dumps += 1;
                 s = lock(&self.shared.state);
                 continue;
             }
             let wake = match s.last_update {
-                Some(t) if s.updates > since => (t + quiet).min(deadline),
+                Some(t) if any_fresh(&s, since) => (t + quiet).min(deadline),
                 _ => deadline,
             };
             s = self
@@ -435,7 +470,7 @@ impl BleSession {
         if !s.connected {
             // The link dropped while the camera confirmed: offline, like REST, never "kept value".
             tracing::warn!(set = %summarize_set_request(req), "Bluetooth link dropped during a write");
-            return Err(BleLinkError::NotConnected.into());
+            return Err(BleLinkError::LostAfterWrite.into());
         }
         if !any_state {
             tracing::warn!(

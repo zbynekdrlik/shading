@@ -300,12 +300,18 @@ USB-C, so that ONE handheld's Orange Pi relay talks to the camera over Bluetooth
 - **Session** `relay/src/transport/ble.rs` (`BleSession`, `BleSink`, trait `BleLink`): the state is
   whatever the camera reported (assign or op 2; an offset is never a value), so a read never
   touches the radio. A link is online only after the camera's first values. A write is judged from
-  a FRESH STATE DUMP (`BleLink::request_state`, BlueZ = re-subscribe), never from an echo: a dump is
-  complete after `BLE_DUMP_QUIET_MS` (150) of quiet; one that does not show the written values yet
-  is asked again after `BLE_REDUMP_GAP_MS` (300, the travelling iris) until
-  `BLE_READBACK_WAIT_MS` (1.5 s). Missing values in a dump are `camera-kept-value`, a step that
-  moved nothing is `lens-end`; NO dump at all is an error `BleLinkError::NoState` = 502
-  `camera-not-answering` (never "kept value": the camera may hold it). The BlueZ link also
+  a FRESH STATE DUMP (`BleLink::request_state`, BlueZ = re-subscribe), never from an echo. Only a
+  report of a written parameter (`BleWrite::reported_as`) arriving AFTER the request counts
+  (`BleModel::arrived(p) > seq` at the request): the tail of an earlier dump or a value the model
+  already held never confirms. A dump is done when every written parameter was reported again
+  (fallback: one of them, then `BLE_DUMP_QUIET_MS` 150 of quiet); one that does not show the written
+  values yet is asked again after `BLE_REDUMP_GAP_MS` (300, the travelling iris; a report during the
+  pause still counts) until `BLE_READBACK_WAIT_MS` (1.5 s). UNVERIFIED on the camera: that every
+  re-subscribe resends the dump (only the first subscribe is proven) and the dump timing vs these
+  constants (open hardware-test line on #45). Missing values in a dump are `camera-kept-value`, a step that
+  moved nothing is `lens-end`; NO fresh report at all is an error `BleLinkError::NoState` = 502
+  `camera-not-answering` (never "kept value": the camera may hold it); a link gone after the writes
+  is `LostAfterWrite` = 502 `camera-offline` whose text never says "nothing written". The BlueZ link also
   re-subscribes every `STATE_REFRESH` (10 s), so a change on the camera body shows (whether the
   camera pushes one on its own is unverified). Drift: plain reads
   are compared, a read during the relay's own write is not (`in_flight`), a fully confirmed write
@@ -319,8 +325,11 @@ USB-C, so that ONE handheld's Orange Pi relay talks to the camera over Bluetooth
 - **BlueZ link** `relay/src/transport/ble/bluez.rs` (feature `ble`, default on): `bluer` 0.17 +
   `dbus` with `vendored` (libdbus from source; the aarch64 cross-build needs only
   `CC_aarch64_unknown_linux_gnu`/`AR_…`, CI checks the binary has no `libdbus` NEEDED). Reconnect
-  with backoff 3 s doubling to 30 s (reset after a link that came up), one WARN per new reason with
-  the attempt count and the last advertised RSSI; link up / lost log the RSSI too. The BLE deps are
+  with backoff 3 s doubling to 30 s, reset only after a link that stayed up `STABLE_LINK` (30 s): a
+  link flapping at the range edge keeps backing off. One WARN per new reason with the attempt count
+  and the RSSI from a bounded 2 s scan after the failure (BlueZ knows a device's RSSI only from a
+  scan; "unknown (camera not heard ...)" otherwise). A re-subscribe is bounded (5 s), past it the
+  link is redone; a dump request left over from the previous link is drained at link up. The BLE deps are
   `[target.'cfg(target_os = "linux")'.dependencies]` and the code `cfg(all(feature = "ble",
   target_os = "linux"))`: the Windows CI job `cargo check`s the relay with default features and
   libdbus-sys refuses Windows ("Unsupported platform", PR #49 first run). `write_control` blocks on the runtime handle, so it must

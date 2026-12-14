@@ -523,3 +523,41 @@ fn the_wb_write_is_the_packet_that_changed_wb_live_45() {
         vec![0xff, 0x08, 0, 0, 0x01, 0x02, 0x02, 0x00, k[0], k[1], t[0], t[1]]
     );
 }
+
+#[test]
+fn each_write_is_reported_under_its_own_parameter_45() {
+    assert_eq!(
+        BleWrite::Aperture(4.0).reported_as(),
+        params::APERTURE_FSTOP
+    );
+    assert_eq!(
+        BleWrite::ApertureStep(1).reported_as(),
+        params::APERTURE_FSTOP
+    );
+    assert_eq!(BleWrite::Iso(800).reported_as(), params::ISO);
+    assert_eq!(
+        BleWrite::ShutterSpeed(50).reported_as(),
+        params::SHUTTER_SPEED
+    );
+    assert_eq!(
+        BleWrite::ShutterAngle(18000).reported_as(),
+        params::SHUTTER_ANGLE
+    );
+    assert_eq!(
+        BleWrite::WhiteBalance {
+            kelvin: 3200,
+            tint: None
+        }
+        .reported_as(),
+        params::WHITE_BALANCE
+    );
+    assert_eq!(
+        BleWrite::AutoWhiteBalance.reported_as(),
+        params::WHITE_BALANCE
+    );
+    let mut m = BleModel::new();
+    let before = m.seq();
+    m.apply(&Command::assign(params::ISO, Value::I32(vec![800])));
+    assert!(m.arrived(params::ISO).unwrap() > before);
+    assert_eq!(m.arrived(params::WHITE_BALANCE), None);
+}

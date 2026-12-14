@@ -32,6 +32,8 @@ struct Body {
     gap: Duration,
     /// The camera never sends a dump.
     silent: bool,
+    /// The dump request fails (the link is gone by then).
+    request_fails: bool,
     fail_writes: bool,
     /// Writes accepted before every later one fails (None = all accepted).
     fail_after: Option<usize>,
@@ -182,6 +184,7 @@ impl FakeCam {
                 delay: Duration::from_millis(5),
                 gap: Duration::from_millis(1),
                 silent: false,
+                request_fails: false,
                 fail_writes: false,
                 fail_after: None,
                 drop_on_write: false,
@@ -251,6 +254,9 @@ impl BleLink for FakeCam {
     }
 
     fn request_state(&self) -> Result<(), BleLinkError> {
+        if self.body.lock().unwrap().request_fails {
+            return Err(BleLinkError::NotConnected);
+        }
         self.dumps.fetch_add(1, Ordering::SeqCst);
         let body = self.body.clone();
         let sink = self.sink.clone();
@@ -766,5 +772,53 @@ fn a_dump_that_misses_the_travelling_iris_is_asked_again_45() {
         t0.elapsed() < Duration::from_millis(1000),
         "{:?}",
         t0.elapsed()
+    );
+}
+
+#[test]
+fn a_link_gone_before_the_dump_request_is_offline_but_not_nothing_written_45() {
+    let (s, cam) = online();
+    cam.body.lock().unwrap().request_fails = true;
+    let err = s
+        .submit(&SetRequest {
+            iso: Some(800),
+            ..Default::default()
+        })
+        .unwrap_err();
+    assert_eq!(
+        set_error_reason(&err),
+        Some((NotAppliedReason::CameraOffline, None))
+    );
+    assert!(
+        !err.to_string().contains("nothing written"),
+        "the packet went out: {err}"
+    );
+    assert_eq!(cam.written().len(), 1);
+}
+
+#[test]
+fn an_unrelated_packet_never_confirms_a_value_the_model_already_held_45() {
+    let (s, cam) = online(); // ISO 1250
+    cam.body.lock().unwrap().silent = true; // the asked-for dump never comes
+    let sink = s.sink();
+    let other = std::thread::spawn(move || {
+        // The tail of an earlier dump / an unrelated report, arriving after the write.
+        std::thread::sleep(Duration::from_millis(30));
+        sink.incoming(
+            &report(params::FOCUS, Value::Fixed16(vec![0.3]))
+                .encode()
+                .unwrap(),
+        );
+    });
+    let err = s
+        .submit(&SetRequest {
+            iso: Some(1250), // what the model already shows
+            ..Default::default()
+        })
+        .unwrap_err();
+    other.join().unwrap();
+    assert_eq!(
+        set_error_reason(&err),
+        Some((NotAppliedReason::CameraNotAnswering, None))
     );
 }
