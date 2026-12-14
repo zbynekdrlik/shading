@@ -514,6 +514,10 @@ the house app stack airuleset#1333); mockup `docs/mockups/arrange-v1.html` appro
   Playwright E2E, aarch64 relay cross-build, `--version` contract), `bkshading-windows` (check +
   release exe), `coverage` (`cargo llvm-cov nextest --fail-under-lines`, 71 = first run 73.98 % minus 2; ratchet up only), `python-tests` (ruff 0.16.2
   + pytest; carries the Rust toolchain for the `cargo metadata` version test), `version-check` (PRs).
+- **`cargo deny` goes red on a NEW RustSec advisory with no change of ours** (PR #48, 14.12.2026:
+  RUSTSEC-2026-0649 serde_json < 1.0.157). Fix = `cargo update -p <crate>` (lockfile only) in the
+  same PR. Run `cargo deny --locked check` locally before the push (installed on dev1); it is the
+  one gate the build and test runs cannot predict.
 - **ruff in CI is pinned (0.16.2, no project config = its defaults).** Those defaults include
   `EXE001`: a `.py` with a shebang must be executable (`chmod +x`), and `PLW1510`: every
   `subprocess.run` names `check=`. Run `ruff check scripts tests` locally before pushing.
