@@ -14,8 +14,8 @@ use tokio::sync::watch;
 use bkshading_proto::control::control_status;
 use bkshading_proto::mapping::fps_settable;
 use bkshading_proto::wire::{
-    resolve_grab, summarize_set_request, Aggregate, CameraView, FpsSync, RegistrationView,
-    RelayState, SetRequest,
+    resolve_grab, shutter_mismatch, summarize_set_request, Aggregate, CameraView, FpsSync,
+    RegistrationView, RelayState, SetRequest,
 };
 
 use bkshading_proto::wire::{NotAppliedReason, CAMERA_STATUS_HEADER, NOT_APPLIED_REASON_HEADER};
@@ -67,6 +67,9 @@ pub fn camera_view(
     let has_preview = cam.ndi_preview.is_some();
     // shading#14: whether the panel can control this camera, and why not.
     let control = control_status(state.as_ref());
+    // shading#47: the camera's read shutter against the one the config expects.
+    let read_shutter = state.as_ref().and_then(|s| s.params.shutter);
+    let shutter_mismatch = shutter_mismatch(cam.expected_shutter, read_shutter);
     CameraView {
         id: cam.id.clone(),
         label: cam.label.clone(),
@@ -84,6 +87,8 @@ pub fn camera_view(
         address: static_address(cam),
         tally: None,
         control,
+        expected_shutter: cam.expected_shutter,
+        shutter_mismatch,
     }
 }
 
@@ -190,6 +195,8 @@ pub fn merge_fresher(
             view.fps_sync = fresher.fps_sync;
             view.fps_align_settable = fresher.fps_align_settable;
             view.control = fresher.control;
+            // shading#47: derived from the relay's shutter, so it follows the kept state.
+            view.shutter_mismatch = fresher.shutter_mismatch;
         }
     }
     merged

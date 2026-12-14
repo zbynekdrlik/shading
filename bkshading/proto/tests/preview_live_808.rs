@@ -24,6 +24,8 @@ fn view(preview_live: bool) -> CameraView {
         address: None,
         tally: None,
         control: Default::default(),
+        expected_shutter: None,
+        shutter_mismatch: false,
     }
 }
 

@@ -51,11 +51,14 @@ pub(crate) fn cam() -> CameraView {
             not_applied: vec![],
             offline_reason: None,
             not_applied_reason: Default::default(),
+            outside_changes: Vec::new(),
         }),
         registration: None,
         address: None,
         tally: None,
         control: ControlStatus::Ok,
+        expected_shutter: None,
+        shutter_mismatch: false,
     }
 }
 

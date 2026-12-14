@@ -138,6 +138,13 @@ async fn main() -> Result<()> {
         }
         None => tracing::info!("tally: off (no [tally] url in the config)"),
     }
+    // shading#47: the expected shutter each camera is checked against (absent = no check).
+    for cam in &config.cameras {
+        match cam.expected_shutter {
+            Some(s) => tracing::info!(camera = %cam.id, "shutter check: expected 1/{s}"),
+            None => tracing::info!(camera = %cam.id, "shutter check: off (no expected_shutter)"),
+        }
+    }
     {
         let agg = agg.clone();
         let config = config.clone();
@@ -159,6 +166,8 @@ async fn main() -> Result<()> {
             // logged ONCE per transition.
             let mut preview_state: std::collections::HashMap<String, bool> =
                 std::collections::HashMap::new();
+            let mut shutter_alerts: std::collections::HashSet<String> =
+                std::collections::HashSet::new();
             let mut cycle: u64 = 0;
             ticker.tick().await; // consume the immediate first tick (channel is already seeded)
             loop {
@@ -174,6 +183,18 @@ async fn main() -> Result<()> {
                     &snapshot.cameras,
                 ) {
                     tracing::warn!("{line}");
+                }
+                // shading#47: a camera's shutter against the configured expected one, on
+                // transition only.
+                for (alert, line) in bkshading::monitor::shutter_alert_transitions(
+                    &mut shutter_alerts,
+                    &snapshot.cameras,
+                ) {
+                    if alert {
+                        tracing::warn!("{line}");
+                    } else {
+                        tracing::info!("{line}");
+                    }
                 }
                 // issue 1309: relay reachability — one info line per transition, plus a heartbeat.
                 for line in
