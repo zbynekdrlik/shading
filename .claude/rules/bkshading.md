@@ -11,7 +11,12 @@ paths:
 
 > **Split from camera-box (shading#1, 2.11.2026).** This repo holds the crates, their tests and the
 > releases. Every `scripts/…`, `systemd/…`, `setup-*`/`verify-*`/`rig-mode.sh`/`recording-e2e.sh`
-> path named below lives in **camera-box**, which deploys the pinned release. Issue numbers below
+> path named below lives in **camera-box**, which deploys the pinned release, EXCEPT the handheld SBC
+> install: `scripts/bkshading-provision-sbc.sh`, `scripts/bkshading-wifi-heal.sh`,
+> `scripts/bkshading_sbc_netplan_wifi.py`, `scripts/lib/bkshading-sbc-*.sh`, shading's own copies of
+> `ro-root.sh` / `ro-window.sh` / `bkshading-relay-runtime.sh` / `bkshading-camera-link.sh`, and
+> `systemd/bkshading-relay.service` + `bkshading-wifi-heal.*` live HERE since shading#45 (15.12.2026,
+> see `bkshading-sbc.md`). Issue numbers below
 > are camera-box issues unless written `shading#N`. What camera-box reads from this repo is
 > `docs/CONTRACT.md`; a change there is a breaking change.
 
