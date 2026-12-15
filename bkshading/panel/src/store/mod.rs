@@ -94,13 +94,13 @@ impl Store {
             .with(|c| c.iter().map(|c| c.id.clone()).collect())
     }
 
-    /// The camera `id` of the last push (tracked).
     /// When the operator last paired or switched Orange `id` to Bluetooth (tracked).
     pub fn connecting_since(&self, id: &str) -> Option<f64> {
         self.ble_connecting
             .with(|c| c.as_ref().filter(|(i, _)| i == id).map(|(_, t)| *t))
     }
 
+    /// The camera `id` of the last push (tracked).
     pub fn camera(&self, id: &str) -> Option<CameraView> {
         self.cameras
             .with(|c| c.iter().find(|c| c.id == id).cloned())

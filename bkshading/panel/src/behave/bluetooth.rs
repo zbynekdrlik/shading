@@ -78,22 +78,27 @@ pub enum Link {
 /// How long after the operator's pairing or switch a missing link still reads "pripája sa".
 pub const CONNECT_GRACE_MS: f64 = 45_000.0;
 
-/// The link from the relay's `online`, its pairing record and the panel's own last pairing or
-/// switch (`since`, ms on the clock `now` runs on).
+/// The link from the relay's `online`, its pairing record of the configured camera (only a
+/// fresh one: the relay keeps its last record) and the panel's own last pairing or switch to
+/// Bluetooth (`since`, ms on the clock `now` runs on).
 pub fn link_state(online: bool, b: Option<&RelayBluetooth>, since: Option<f64>, now: f64) -> Link {
     if online {
         return Link::Up;
     }
-    let pairing = b.and_then(|b| b.pairing.as_ref());
-    if pairing.is_some_and(|p| p.phase == PairingPhase::Failed) {
+    let Some(b) = b.filter(|b| b.transport == RelayTransport::Ble) else {
         return Link::Down;
-    }
-    if pairing.is_some_and(|p| p.running() || p.phase == PairingPhase::Paired)
-        || since.is_some_and(|t| now - t < CONNECT_GRACE_MS)
-    {
-        Link::Connecting
-    } else {
-        Link::Down
+    };
+    let pairing = b
+        .address
+        .as_deref()
+        .and_then(|a| pairing_of(b, a))
+        .filter(|p| (p.age_ms as f64) < CONNECT_GRACE_MS);
+    match pairing.map(|p| p.phase) {
+        Some(PairingPhase::Failed) => Link::Down,
+        Some(PairingPhase::Paired) => Link::Connecting,
+        Some(_) if pairing.is_some_and(BlePairing::running) => Link::Connecting,
+        _ if since.is_some_and(|t| now - t < CONNECT_GRACE_MS) => Link::Connecting,
+        _ => Link::Down,
     }
 }
 

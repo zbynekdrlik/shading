@@ -100,8 +100,10 @@ impl Ui {
         spawn_local(async move {
             let answer = net::ble_action(&id, method, tail, body).await;
             if starts_connecting(action, answer.as_ref()) {
-                let now = self.store.now.get_untracked();
-                let _ = self.store.ble_connecting.try_set(Some((id.clone(), now)));
+                let _ = self
+                    .store
+                    .ble_connecting
+                    .try_set(Some((id.clone(), net::now_ms())));
             }
             let _ = self.note.try_set(answer_note(action, answer.as_ref()));
             let _ = self.sending.try_set(false);
