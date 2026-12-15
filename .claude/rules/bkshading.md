@@ -2219,6 +2219,13 @@ cert info, token file, TlsState, start), acme.rs (+ acme/double.rs, acme/tests.r
   Orange `/etc/bkshading/relay-state.json` in a `with_rw_root` window; **cambox never switchable**
   (camera-box owns its root + lifecycle). Decision + rejected alternatives: shading#54 design
   comment. A relay.env line was rejected: camera-box grades relay.env byte for byte.
+- **Off is checked under the channel's lock, not only at the pump tick:** `publish_snapshot` and
+  `push_camera_update` drop a view polled while on once the switch reads off (a poll in flight
+  at the PUT would otherwise overwrite the off view, and the parked pump never corrects it). The
+  relay's BLE pair / scan / transport run inside `RelayPower::while_on` (the switch's gate), so an
+  off cannot land between the on-check and the admin's `busy` (review finding, PR 58).
+- A switched-off relay maps to `ControlStatus::CameraOffline` (shading#39: never a new value); the
+  panel's `info_of` picks "Relay na Orange je vypnutý" from `state.offlineReason == relay-off`.
 - `PUT /api/state` caller = `ConnectInfo` peer: the relay `main` now serves with
   `into_make_service_with_connect_info`; a test router without it logs `caller=unknown`.
 - Tests: `relay/tests/rig_status_54.rs` (fake camera `seen()` count proves no read while off),

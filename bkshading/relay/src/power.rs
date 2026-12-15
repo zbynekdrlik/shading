@@ -12,7 +12,7 @@
 //! never switchable: its root and its relay lifecycle are camera-box's (`rig-mode.sh`, and the
 //! machine service of camera-box#1602), and an off that a reboot forgets would break §3.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -63,15 +63,6 @@ impl StateStore {
     }
 }
 
-/// Reads an optional file: `Ok(None)` when it does not exist.
-pub fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, String> {
-    match std::fs::read(path) {
-        Ok(b) => Ok(Some(b)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.to_string()),
-    }
-}
-
 /// The relay's on/off.
 pub struct RelayPower {
     switch: PowerSwitch,
@@ -97,7 +88,7 @@ impl RelayPower {
     pub fn open(store: StateStore) -> Self {
         let (state, problem) = initial_state(
             &store.path.display().to_string(),
-            read_optional(&store.path),
+            bkshading_proto::rig::read_optional(&store.path),
         );
         if let Some(p) = &problem {
             tracing::warn!("{p}");
@@ -113,6 +104,11 @@ impl RelayPower {
 
     pub fn is_on(&self) -> bool {
         self.switch.is_on()
+    }
+
+    /// [`PowerSwitch::while_on`]: `f` runs only on an on relay, never across a change.
+    pub fn while_on<R>(&self, f: impl FnOnce() -> R) -> Option<R> {
+        self.switch.while_on(f)
     }
 
     pub fn state(&self) -> PowerState {
@@ -162,8 +158,14 @@ impl RelayPower {
             |s| {
                 if let Some(link) = self.link.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
                     match s {
-                        PowerState::Off => link.pause(),
-                        PowerState::On => link.resume(),
+                        PowerState::Off => {
+                            tracing::info!("relay switched off: Bluetooth link released");
+                            link.pause()
+                        }
+                        PowerState::On => {
+                            tracing::info!("relay switched on: Bluetooth link resumes");
+                            link.resume()
+                        }
                     }
                 }
             },
@@ -213,7 +215,7 @@ impl RigInfo {
     pub fn new(version: impl Into<String>) -> Self {
         RigInfo {
             version: version.into(),
-            run_id: process_run_id(),
+            run_id: bkshading_proto::rig::process_run_id(),
             machine_file: PathBuf::from(MACHINE_FILE),
             machine_config: None,
         }
@@ -223,7 +225,7 @@ impl RigInfo {
     /// relay started).
     pub fn status(&self, power: &RelayPower) -> RigStatus {
         let path = self.machine_file.display().to_string();
-        let file = read_optional(&self.machine_file)
+        let file = bkshading_proto::rig::read_optional(&self.machine_file)
             .map(|o| o.map(|b| String::from_utf8_lossy(&b).into_owned()));
         let (machine, mut problems) =
             resolve_machine((&path, file), self.machine_config.clone(), "relay.env");
@@ -240,20 +242,6 @@ impl RigInfo {
             switchable: power.switchable(),
         }
     }
-}
-
-/// This process's run id (its start time and pid), the same for every call.
-pub fn process_run_id() -> String {
-    static RUN_ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    RUN_ID
-        .get_or_init(|| {
-            let ms = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_millis())
-                .unwrap_or(0);
-            bkshading_proto::rig::run_id(ms, std::process::id())
-        })
-        .clone()
 }
 
 /// The machine relay.env names: `BKSHADING_MACHINE_NAME` and the comma-separated

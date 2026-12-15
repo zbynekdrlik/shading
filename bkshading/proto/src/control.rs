@@ -43,7 +43,10 @@ pub fn control_status(state: Option<&RelayState>) -> ControlStatus {
         Some(OfflineReason::NoCameraLink) => ControlStatus::NoCameraLink,
         Some(OfflineReason::CameraNotAnswering) => ControlStatus::CameraNotAnswering,
         Some(OfflineReason::RestOff) => ControlStatus::RestOff,
-        Some(OfflineReason::RelayOff) => ControlStatus::RelayOff,
-        Some(OfflineReason::Unknown) | None => ControlStatus::CameraOffline,
+        // shading#54: never a new `ControlStatus` (shading#39: an older open page would drop the
+        // whole push). The panel reads the relay's own `offlineReason` for the text.
+        Some(OfflineReason::RelayOff | OfflineReason::Unknown) | None => {
+            ControlStatus::CameraOffline
+        }
     }
 }

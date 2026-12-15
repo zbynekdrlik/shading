@@ -554,8 +554,8 @@ UseDomains=no
     machine?: {name, addresses}, state, switchable}`. It polls no relay.
   - **The machine** comes from `/etc/mediabox/machine.json` when it is there (`--machine-file`
     moves it), else from the NEW optional config table `[machine]` (`name = "strih-snv"`,
-    `addresses = ["10.77.8.10"]`; unknown keys refused at load, so `--check-config` catches a
-    typo). Neither = no `machine`, `health: warn`.
+    `addresses = ["10.77.8.10"]`, an optional `venue` as in machine.json; any other key is
+    refused at load, so `--check-config` catches a typo). Neither = no `machine`, `health: warn`.
   - `PUT /api/state` answers as on the relay (202 / 400 / 409 / 500, INFO line `service state
     changed caller=<peer> from=<s> to=<s>`). The state lives in the NEW file `bkshading-state.json` next to
     `--config` (the layout file's rule; `--state-file` moves it); a service started without
@@ -565,7 +565,9 @@ UseDomains=no
     `409` with `x-bkshading-reason: service-off`) and Bluetooth actions (409, refusal
     `service-off`) before they reach a relay. `Aggregate` (`/api/cameras`, `/ws`) carries the NEW
     `off: true` while off and has no `off` key while on (the old shape byte for byte); the panel
-    says it in its bar. A relay's `offlineReason: relay-off` is shown as its own warning.
+    says it in its bar. A switched-off relay keeps `CameraView.control: camera-offline` (no new
+    `ControlStatus` value); the panel reads the relay's `offlineReason: relay-off` for its text.
+    While off, `previewLive` is `false` for every camera.
 
 ## Not shading's
 

@@ -306,7 +306,7 @@ async fn rig_status(State(state): State<AppState>) -> Response {
 fn status_now(state: &AppState) -> bkshading_proto::rig::RigStatus {
     state.agg.power().status(
         VERSION,
-        &crate::power::process_run_id(),
+        &bkshading_proto::rig::process_run_id(),
         &state.config.machine_file,
         state.config.machine.as_ref(),
     )
@@ -345,7 +345,7 @@ async fn put_state(
     let change = match changed {
         Ok(Ok(c)) => c,
         Ok(Err(e)) => {
-            tracing::warn!(caller = %caller, want = want.as_str(), error = %e.text(), "PUT /api/state not applied");
+            tracing::warn!(caller = %caller, want = %want.as_str(), error = %e.text(), "PUT /api/state not applied");
             let code =
                 StatusCode::from_u16(e.http_status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
             return error_json(code, &e.text());
@@ -353,9 +353,9 @@ async fn put_state(
         Err(e) => return error_json(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
     };
     if change.from == change.to {
-        tracing::info!(caller = %caller, state = change.to.as_str(), "service state unchanged (already in force)");
+        tracing::info!(caller = %caller, state = %change.to.as_str(), "service state unchanged (already in force)");
     } else {
-        tracing::info!(caller = %caller, from = change.from.as_str(), to = change.to.as_str(), "service state changed");
+        tracing::info!(caller = %caller, from = %change.from.as_str(), to = %change.to.as_str(), "service state changed");
         if change.to == PowerState::Off {
             // The tally is no longer followed, and every panel sees the off view now (no poll).
             state.agg.set_tally(None);
@@ -559,6 +559,11 @@ pub fn forward_error_response(e: &anyhow::Error) -> Response {
 fn push_camera_update(state: &AppState, cam: &CameraConfig, relay_state: RelayState) {
     // Under the channel's lock (shading#27): the pump's merge and this update never interleave.
     state.live_tx.send_modify(|current| {
+        // shading#54: a write answered after the service went off must not bring a camera back
+        // into the off view.
+        if !state.agg.power().is_on() {
+            return;
+        }
         *current = Arc::new(aggregate_with_camera_update(current, cam, relay_state));
     });
 }

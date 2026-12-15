@@ -128,7 +128,7 @@ async fn main() -> Result<()> {
     // no worker (params-only blocks).
     let previews = bkshading::preview::start_all(&config);
     // An off service never connects a preview receiver (shading#54).
-    previews.set_suspended(!power.is_on());
+    power.apply_to_previews(&previews);
     let preview_workers = config
         .cameras
         .iter()

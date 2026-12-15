@@ -321,6 +321,38 @@ impl PowerSwitch {
         apply(want);
         Ok(Change { from, to: want })
     }
+
+    /// Runs `f` only while on, with no change in between: a change waits for `f`, and `f` waits
+    /// for a running change (then sees its outcome). `None` = off, `f` not run. For work that
+    /// must start only on an on relay and that a later change must see (a Bluetooth pairing sets
+    /// its busy flag inside `f`, and the change's `check` refuses while it is set).
+    pub fn while_on<R>(&self, f: impl FnOnce() -> R) -> Option<R> {
+        let _gate = self.gate.lock().unwrap_or_else(|p| p.into_inner());
+        self.is_on().then(f)
+    }
+}
+
+/// Reads an optional file: `Ok(None)` when it does not exist, the error text otherwise.
+pub fn read_optional(path: &std::path::Path) -> Result<Option<Vec<u8>>, String> {
+    match std::fs::read(path) {
+        Ok(b) => Ok(Some(b)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// This process's run id (its start time and pid, [`run_id`]), the same for every call.
+pub fn process_run_id() -> String {
+    static RUN_ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    RUN_ID
+        .get_or_init(|| {
+            let ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0);
+            run_id(ms, std::process::id())
+        })
+        .clone()
 }
 
 #[cfg(test)]

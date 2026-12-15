@@ -288,6 +288,15 @@ impl Aggregator {
         polled_from: Instant,
     ) {
         live_tx.send_modify(|current| {
+            // shading#54: a snapshot polled while on, published after `PUT /api/state off` landed,
+            // would overwrite the off view with stale cameras (the pump then parks). Read under the
+            // channel's lock: `put_state` publishes the off view under the same lock after the flip.
+            if !snapshot.off && !self.power.is_on() {
+                tracing::debug!(
+                    "pump snapshot dropped: the service was switched off while it polled"
+                );
+                return;
+            }
             let merged = merge_fresher(current, snapshot, polled_from, &self.last_writes());
             *current = Arc::new(apply_tally(&merged, self.tally().as_ref()));
         });
@@ -384,7 +393,8 @@ impl Aggregator {
             .into_iter()
             .zip(states)
             .map(|(cam, polled)| {
-                let live = previews.is_live(&cam.id, now_ms, max_age_ms);
+                // An off service holds no preview receiver: a frame stored just before is not live.
+                let live = !off && previews.is_live(&cam.id, now_ms, max_age_ms);
                 let mut view = camera_view(cam, polled.state, live);
                 view.relay_refused = polled.refused;
                 view.registration = self.registry.view_for(&cam.address, now);

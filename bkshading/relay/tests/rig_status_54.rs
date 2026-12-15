@@ -461,6 +461,55 @@ fn bluetooth_actions_are_refused_while_off_54() {
     assert!(!dir.join("relay.env").exists());
 }
 
+/// A Bluetooth action that arrives while `off` is being saved waits for it and is then refused:
+/// the on-check and the start are one step, so no pairing can start on a relay going off.
+#[test]
+fn a_bluetooth_action_during_the_switch_off_is_refused_after_it_54() {
+    use bkshading_proto::bluetooth::RelayTransport;
+    use bkshading_relay::admin::BleAdmin;
+    let dir = temp_dir("blerace");
+    let slow = Arc::new(SlowRoot {
+        inner: FakeRoot::ro(),
+        entered: AtomicBool::new(false),
+        release: AtomicBool::new(false),
+    });
+    let cam = FakeCamera::start(Cam::default());
+    let admin = Arc::new(
+        BleAdmin::new(RelayTransport::Rest, None, None, FakeRoot::ro())
+            .with_env_file(dir.join("relay.env"))
+            .with_names_file(dir.join("names.json")),
+    );
+    let s = Arc::new(Served::start(
+        RelayApi::new(session(&cam))
+            .with_admin(admin)
+            .with_power(Arc::new(RelayPower::open(store(&dir, slow.clone()))))
+            .with_rig(rig(dir.join("m.json"))),
+    ));
+    let off = {
+        let s = s.clone();
+        std::thread::spawn(move || s.json("PUT", "/api/state", r#"{"state":"off"}"#))
+    };
+    while !slow.entered.load(Ordering::SeqCst) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let pair = {
+        let s = s.clone();
+        std::thread::spawn(move || s.json("POST", "/api/ble/pair", "{}"))
+    };
+    // The pair request is in the relay, waiting for the switch.
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        !pair.is_finished(),
+        "the action waits for the running change"
+    );
+    slow.release.store(true, Ordering::SeqCst);
+    let (code, st) = off.join().unwrap();
+    assert_eq!(code, 202, "{st}");
+    let (code, a) = pair.join().unwrap();
+    assert_eq!(code, 409, "{a}");
+    assert_eq!(a["refusal"], "relay-off", "{a}");
+}
+
 /// The relay stops announcing itself to the shading service while off, and resumes when on.
 #[test]
 fn an_off_relay_stops_registering_with_strih_54() {

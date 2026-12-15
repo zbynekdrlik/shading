@@ -79,14 +79,16 @@ struct Svc {
     agg: Arc<Aggregator>,
     previews: PreviewStore,
     live: tokio::sync::watch::Receiver<Arc<Aggregate>>,
+    live_tx: Arc<tokio::sync::watch::Sender<Arc<Aggregate>>>,
 }
 
 async fn service(cfg: Arc<ServiceConfig>, power: ServicePower) -> Svc {
     let registry = RelayRegistry::new();
+    let power = Arc::new(power);
     let agg = Arc::new(
         Aggregator::with_registry("0.2.28", registry.clone())
             .unwrap()
-            .with_power(Arc::new(power)),
+            .with_power(power.clone()),
     );
     let (live_tx, live_rx) = tokio::sync::watch::channel(Arc::new(Aggregate {
         version: "0.2.28".into(),
@@ -95,12 +97,15 @@ async fn service(cfg: Arc<ServiceConfig>, power: ServicePower) -> Svc {
         cameras: vec![],
     }));
     let previews = PreviewStore::on_demand(10_000);
+    // The boot wiring of main.rs: a service that starts off connects no preview receiver.
+    power.apply_to_previews(&previews);
+    let live_tx = Arc::new(live_tx);
     let state = AppState {
         config: cfg,
         agg: agg.clone(),
         previews: previews.clone(),
         live: live_rx.clone(),
-        live_tx: Arc::new(live_tx),
+        live_tx: live_tx.clone(),
         registry,
         layout: bkshading::layout::LayoutStore::with_doc(None, Default::default()),
     };
@@ -119,6 +124,7 @@ async fn service(cfg: Arc<ServiceConfig>, power: ServicePower) -> Svc {
         agg,
         previews,
         live: live_rx,
+        live_tx,
     }
 }
 
@@ -312,6 +318,13 @@ async fn off_stops_every_relay_poll_and_survives_a_restart_54() {
     .await;
     let (_, _, st) = call(svc.addr, reqwest::Method::GET, "/api/status", "").await;
     assert_eq!(st["state"], "off");
+    svc.previews
+        .viewer_seen(bkshading::preview::store::wall_clock_ms());
+    assert!(
+        !svc.previews
+            .wanted(bkshading::preview::store::wall_clock_ms()),
+        "a service that boots off connects no preview receiver"
+    );
     let (_, _, agg) = call(svc.addr, reqwest::Method::GET, "/api/cameras", "").await;
     assert_eq!(agg["off"], true);
     assert_eq!(hits.state.load(Ordering::SeqCst), 1);
@@ -446,4 +459,75 @@ async fn off_stops_the_tally_polls_54() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert!(polls.load(Ordering::SeqCst) > off_at);
+}
+
+/// A relay that answers `/api/state` slowly (a pump poll in flight), counting each request.
+async fn slow_relay(hits: Arc<Hits>, delay: Duration) -> SocketAddr {
+    async fn state(State((h, d)): State<(Arc<Hits>, Duration)>) -> axum::Json<RelayState> {
+        h.state.fetch_add(1, Ordering::SeqCst);
+        tokio::time::sleep(d).await;
+        axum::Json(online())
+    }
+    let app = Router::new()
+        .route("/api/state", get(state))
+        .with_state((hits, delay));
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    addr
+}
+
+/// A pump snapshot polled while on but published after `off` landed never overwrites the off view
+/// (the pump then parks, so nothing would correct it).
+#[tokio::test]
+async fn a_pump_poll_in_flight_at_the_switch_off_never_publishes_over_the_off_view_54() {
+    let dir = tempfile::tempdir().unwrap();
+    let hits = Arc::new(Hits::default());
+    let relay = slow_relay(hits.clone(), Duration::from_millis(400)).await;
+    let cfg = config(relay, "", &dir.path().join("absent.json"));
+    let svc = service(
+        cfg.clone(),
+        ServicePower::open(Some(state_file(dir.path()))),
+    )
+    .await;
+    // A fresh preview frame from just before the off.
+    svc.previews.put(
+        "cam1",
+        vec![0xff, 0xd8, 0xff, 0xd9],
+        bkshading::preview::store::wall_clock_ms(),
+    );
+    let pump = {
+        let (agg, cfg, previews) = (svc.agg.clone(), cfg.clone(), svc.previews.clone());
+        tokio::spawn(async move { agg.snapshot_timed(&cfg, &previews).await })
+    };
+    while hits.state.load(Ordering::SeqCst) == 0 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let (code, st) = {
+        let (c, _, v) = call(
+            svc.addr,
+            reqwest::Method::PUT,
+            "/api/state",
+            r#"{"state":"off"}"#,
+        )
+        .await;
+        (c, v)
+    };
+    assert_eq!(code, 202, "{st}");
+    assert!(svc.live.borrow().off);
+    let (snapshot, polled_from) = pump.await.unwrap();
+    assert!(!snapshot.off, "the poll started while on");
+    assert!(snapshot.cameras[0].reachable);
+    svc.agg
+        .publish_snapshot(&svc.live_tx, snapshot, polled_from);
+    let live = svc.live.borrow().clone();
+    assert!(live.off, "the off view stays");
+    assert!(
+        !live.cameras.iter().any(|c| c.preview_live),
+        "an off service shows no live preview (a frame stored just before is not live)"
+    );
+    assert!(
+        !live.cameras.iter().any(|c| c.reachable),
+        "no stale camera came back"
+    );
 }

@@ -156,7 +156,12 @@ pub async fn run_every(
     active: impl Fn() -> bool + Send + 'static,
 ) {
     let mut last: Option<Outcome> = None;
-    let mut was_active = true;
+    // Seeded from the state at start: a relay that boots persisted off logs that once here, not
+    // as a switch on its first tick.
+    let mut was_active = active();
+    if !was_active {
+        tracing::info!(id = %id, "relay is off: no announcements until it is switched on");
+    }
     let mut ticker = tokio::time::interval(interval);
     loop {
         ticker.tick().await;

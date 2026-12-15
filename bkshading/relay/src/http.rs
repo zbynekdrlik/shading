@@ -238,14 +238,14 @@ async fn put_state(
     match result {
         Ok((Ok(change), status)) => {
             if change.from == change.to {
-                tracing::info!(caller = %caller, state = change.to.as_str(), "relay state unchanged (already in force)");
+                tracing::info!(caller = %caller, state = %change.to.as_str(), "relay state unchanged (already in force)");
             } else {
-                tracing::info!(caller = %caller, from = change.from.as_str(), to = change.to.as_str(), "relay state changed");
+                tracing::info!(caller = %caller, from = %change.from.as_str(), to = %change.to.as_str(), "relay state changed");
             }
             (StatusCode::ACCEPTED, Json(status)).into_response()
         }
         Ok((Err(e), _)) => {
-            tracing::warn!(caller = %caller, want = want.as_str(), error = %e.text(), "PUT /api/state not applied");
+            tracing::warn!(caller = %caller, want = %want.as_str(), error = %e.text(), "PUT /api/state not applied");
             error_json(e.http_status(), &e.text())
         }
         Err(e) => error_json(500, &e.to_string()),
@@ -271,12 +271,13 @@ async fn ble_pair(State(s): State<Shared>, Json(req): Json<BlePairRequest>) -> R
     let Some(admin) = s.admin else {
         return no_admin();
     };
-    if !s.power.is_on() {
-        return relay_off_ble();
-    }
-    // Starts a thread and answers at once; quick, but it takes locks: off the runtime.
-    match tokio::task::spawn_blocking(move || admin.start_pairing(&req)).await {
-        Ok((status, body)) => answer(status, body),
+    // Starts a thread and answers at once; quick, but it takes locks: off the runtime. Only on an on relay, and
+    // never across a `PUT /api/state` (shading#54): the check-and-start is one step under the
+    // switch, so an off cannot land between them (a pairing then runs while the relay is off).
+    let power = s.power.clone();
+    match tokio::task::spawn_blocking(move || power.while_on(|| admin.start_pairing(&req))).await {
+        Ok(None) => relay_off_ble(),
+        Ok(Some((status, body))) => answer(status, body),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
 }
@@ -305,12 +306,13 @@ async fn ble_scan(State(s): State<Shared>) -> Response {
     let Some(admin) = s.admin else {
         return no_admin();
     };
-    if !s.power.is_on() {
-        return relay_off_ble();
-    }
-    // A scan takes seconds: off the runtime.
-    match tokio::task::spawn_blocking(move || admin.scan()).await {
-        Ok((status, body)) => answer(status, body),
+    // A scan takes seconds: off the runtime. Only on an on relay, and
+    // never across a `PUT /api/state` (shading#54): the check-and-start is one step under the
+    // switch, so an off cannot land between them (a pairing then runs while the relay is off).
+    let power = s.power.clone();
+    match tokio::task::spawn_blocking(move || power.while_on(|| admin.scan())).await {
+        Ok(None) => relay_off_ble(),
+        Ok(Some((status, body))) => answer(status, body),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
 }
@@ -330,12 +332,14 @@ async fn set_transport(State(s): State<Shared>, Json(req): Json<TransportRequest
     let Some(admin) = s.admin else {
         return no_admin();
     };
-    if !s.power.is_on() {
-        return relay_off_ble();
-    }
-    // A scan (seconds) and the rw window: off the runtime.
-    match tokio::task::spawn_blocking(move || admin.switch_transport(&req)).await {
-        Ok((status, body)) => answer(status, body),
+    // A scan (seconds) and the rw window: off the runtime. Only on an on relay, and
+    // never across a `PUT /api/state` (shading#54): the check-and-start is one step under the
+    // switch, so an off cannot land between them (a pairing then runs while the relay is off).
+    let power = s.power.clone();
+    match tokio::task::spawn_blocking(move || power.while_on(|| admin.switch_transport(&req))).await
+    {
+        Ok(None) => relay_off_ble(),
+        Ok(Some((status, body))) => answer(status, body),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
 }

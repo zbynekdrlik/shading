@@ -229,14 +229,18 @@ async fn run(
                 continue;
             }
             Ok(LinkEnd::Paused) => {
-                tracing::info!(%address, "Bluetooth link paused for a pairing from the panel");
-                sink.disconnected("paused for a Bluetooth pairing from the panel");
+                tracing::info!(%address, "Bluetooth link paused (a pairing from the panel, or the relay switched off)");
+                sink.disconnected(
+                    "paused (a Bluetooth pairing from the panel, or the relay switched off)",
+                );
                 continue;
             }
             Ok(LinkEnd::Lost(why)) => why,
             Err(_) if *paused.borrow() => {
                 // The pairing removed the bond under a connect attempt: no backoff, wait.
-                sink.disconnected("paused for a Bluetooth pairing from the panel");
+                sink.disconnected(
+                    "paused (a Bluetooth pairing from the panel, or the relay switched off)",
+                );
                 continue;
             }
             Err(e) => format!("{e:#}"),
@@ -455,7 +459,7 @@ async fn connect_once(
         r = up => r?,
         // The `Ref` the wait returns is dropped inside (it is not `Send`).
         Ok(()) = async { paused.wait_for(|p| *p).await.map(|_| ()) } => {
-            disconnect(&device, "paused for a Bluetooth pairing from the panel (while connecting)").await;
+            disconnect(&device, "paused (a Bluetooth pairing from the panel, or the relay switched off; while connecting)").await;
             return Ok(LinkEnd::Paused);
         }
     }
@@ -521,7 +525,7 @@ async fn connect_once(
             Ok(()) = paused.changed() => {
                 if *paused.borrow_and_update() {
                     *outgoing.lock().unwrap_or_else(|p| p.into_inner()) = None;
-                    disconnect(&device, "paused for a Bluetooth pairing from the panel").await;
+                    disconnect(&device, "paused (a Bluetooth pairing from the panel, or the relay switched off)").await;
                     return Ok(LinkEnd::Paused);
                 }
             }

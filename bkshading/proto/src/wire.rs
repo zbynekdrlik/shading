@@ -533,8 +533,6 @@ pub enum ControlStatus {
     CameraNotAnswering,
     /// [`OfflineReason::RestOff`]: Web media manager is off on the camera.
     RestOff,
-    /// [`OfflineReason::RelayOff`]: the relay is switched off (shading#54).
-    RelayOff,
     /// The camera is offline and the relay gives no reason (a 0.2.0-0.2.5 relay, or a reason this
     /// service does not know).
     CameraOffline,

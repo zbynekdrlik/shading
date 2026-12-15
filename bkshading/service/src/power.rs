@@ -46,20 +46,15 @@ pub struct MachineConfig {
     pub name: String,
     #[serde(default)]
     pub addresses: Vec<String>,
+    /// mediabox's machine.json carries the venue too; accepted so a table copied from it loads
+    /// (a typo in any other key still refuses the config at load). Not reported.
+    #[serde(default)]
+    pub venue: Option<String>,
 }
 
 impl MachineConfig {
     pub fn machine(&self) -> Result<Machine, String> {
         bkshading_proto::rig::machine(&self.name, &self.addresses)
-    }
-}
-
-/// Reads an optional file: `Ok(None)` when it does not exist.
-pub fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, String> {
-    match std::fs::read(path) {
-        Ok(b) => Ok(Some(b)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.to_string()),
     }
 }
 
@@ -90,7 +85,10 @@ impl ServicePower {
                 problem: None,
             };
         };
-        let (state, problem) = initial_state(&path.display().to_string(), read_optional(&path));
+        let (state, problem) = initial_state(
+            &path.display().to_string(),
+            bkshading_proto::rig::read_optional(&path),
+        );
         if let Some(p) = &problem {
             tracing::warn!("{p}");
         }
@@ -100,6 +98,12 @@ impl ServicePower {
             path: Some(path),
             problem,
         }
+    }
+
+    /// The preview receivers follow the state (shading#54): an off service holds none. Called at
+    /// boot (a service that starts off never connects one) and by every change.
+    pub fn apply_to_previews(&self, previews: &crate::preview::store::PreviewStore) {
+        previews.set_suspended(!self.is_on());
     }
 
     pub fn is_on(&self) -> bool {
@@ -147,7 +151,7 @@ impl ServicePower {
         machine_config: Option<&MachineConfig>,
     ) -> RigStatus {
         let path = machine_file.display().to_string();
-        let file = read_optional(machine_file)
+        let file = bkshading_proto::rig::read_optional(machine_file)
             .map(|o| o.map(|b| String::from_utf8_lossy(&b).into_owned()));
         let (machine, mut problems) = resolve_machine(
             (&path, file),
@@ -172,18 +176,4 @@ impl ServicePower {
 /// The default machine file, `serde`'s default for [`crate::config::ServiceConfig::machine_file`].
 pub fn default_machine_file() -> PathBuf {
     PathBuf::from(MACHINE_FILE)
-}
-
-/// This process's run id (its start time and pid), the same for every call.
-pub fn process_run_id() -> String {
-    static RUN_ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    RUN_ID
-        .get_or_init(|| {
-            let ms = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_millis())
-                .unwrap_or(0);
-            bkshading_proto::rig::run_id(ms, std::process::id())
-        })
-        .clone()
 }
