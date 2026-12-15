@@ -222,7 +222,7 @@ pub fn badge(c: &BleCamera) -> (&'static str, &'static str) {
 /// What tapping a camera row does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowAction {
-    /// The camera in use: nothing to do.
+    /// The camera in use with a live link: nothing to do.
     None,
     /// A paired camera: "Pripojiť" switches at once.
     Connect,
@@ -230,8 +230,10 @@ pub enum RowAction {
     Pair,
 }
 
-pub fn row_action(c: &BleCamera) -> RowAction {
-    if c.in_use {
+/// `linked` = the block's camera link lives. A camera in use with its link down (a lost bond,
+/// a camera switched off) still offers its way back, like any other camera.
+pub fn row_action(c: &BleCamera, linked: bool) -> RowAction {
+    if c.in_use && linked {
         RowAction::None
     } else if c.paired {
         RowAction::Connect

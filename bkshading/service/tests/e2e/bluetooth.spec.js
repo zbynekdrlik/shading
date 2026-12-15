@@ -367,3 +367,39 @@ test("closing the dialog while the pair request is still on its way cancels afte
     .toMatchObject({ phase: "failed", error: "canceled" });
   gate.assertClean();
 });
+
+test("the camera in use with its link down and no bond can be paired again by tapping it (shading#45, owner 15.12.2026)", async ({ page, request }) => {
+  // The owner's case: the Orange was set to cam5 over Bluetooth, its bond was lost, the block said
+  // "odpojená", the row "používa sa" – and tapping the row did nothing.
+  await request.post(`${BLE_STUB}/__ble`, {
+    data: { scan: [{ address: POCKET_4K, name: "Pocket Cinema Camera 4K", rssi: -55, paired: false }] },
+  });
+  await request.post(`${BLE_STUB}/__state`, {
+    data: {
+      online: false,
+      bluetooth: { transport: "ble", address: POCKET_4K, supported: true, pairing: null },
+    },
+  });
+  const gate = consoleGate(page);
+  await page.goto(BLE_PANEL);
+  const link = block(page, "cam3").locator('[data-role="ble-open"]');
+  await expect(link.locator('[data-role="ble-link-dot"]')).toHaveText("odpojená");
+  await link.click();
+  const dialog = page.locator('[data-role="ble-dialog"]');
+  await expect(dialog.locator('[data-role="ble-way-ble"]')).toHaveAttribute("aria-checked", "true");
+  const k4 = row(dialog, POCKET_4K);
+  await expect(k4.locator('[data-role="ble-badge"]')).toHaveText("používa sa");
+  await k4.locator('[data-role="ble-camera-pick"]').click();
+  // The tap starts the pairing at once: the code step opens under the row.
+  const strip = k4.locator('[data-role="ble-pair-strip"]');
+  await expect(strip).toContainText("Zadaj 6-miestny kód z displeja kamery.");
+  await strip.locator('[data-role="ble-code"]').fill("123456");
+  await strip.locator('[data-role="ble-pair-send"]').click();
+  await expect
+    .poll(async () => (await seen(request)).filter((c) => c[0] !== "/api/ble/scan"))
+    .toEqual([
+      ["/api/ble/pair", { address: POCKET_4K, connect: true }],
+      ["/api/ble/pin", { pin: "123456" }],
+    ]);
+  gate.assertClean();
+});

@@ -462,10 +462,11 @@ pub fn BluetoothDialog() -> impl IntoView {
 fn CameraRow(ui: Ui, cam: BleCamera) -> impl IntoView {
     let address = StoredValue::new(cam.address.clone());
     let title = camera_title(&cam).to_string();
-    let action = row_action(&cam);
     let (badge_text, badge_class) = badge(&cam);
     let bars = signal_bars(cam.rssi);
     let cam = StoredValue::new(cam);
+    // Read live: the link of the camera in use can drop while the dialog is open.
+    let action = move || cam.with_value(|c| row_action(c, ui.linked()));
     let open = move || {
         ui.selected
             .with(|s| s.as_deref() == Some(address.get_value().as_str()))
@@ -499,7 +500,7 @@ fn CameraRow(ui: Ui, cam: BleCamera) -> impl IntoView {
         }
         ui.close_row();
         ui.selected.set(Some(address.get_value()));
-        if action == RowAction::Pair && ui.live_untracked() {
+        if untrack(action) == RowAction::Pair && ui.live_untracked() {
             ui.pair(address.get_value());
         }
     };
@@ -621,7 +622,7 @@ fn CameraRow(ui: Ui, cam: BleCamera) -> impl IntoView {
                     </div>
                 </form>
             })}
-            {move || (open() && !renaming() && action == RowAction::Connect).then(|| view! {
+            {move || (open() && !renaming() && action() == RowAction::Connect).then(|| view! {
                 <div class="act" data-role="ble-connect-strip">
                     <p>{move || connect_text(current().as_deref())}</p>
                     <div class="go">
@@ -637,7 +638,7 @@ fn CameraRow(ui: Ui, cam: BleCamera) -> impl IntoView {
                     </div>
                 </div>
             })}
-            {move || (open() && !renaming() && action == RowAction::Pair).then(|| view! {
+            {move || (open() && !renaming() && action() == RowAction::Pair).then(|| view! {
                 <div class="act" data-role="ble-pair-strip">
                     <div class="err" data-role="ble-code-error" hidden=move || !bad()>{WRONG_CODE}</div>
                     <ol class="steps" hidden=bad>
