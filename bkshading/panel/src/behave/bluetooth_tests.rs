@@ -136,17 +136,17 @@ fn a_camera_row_shows_the_custom_name_then_the_advertised_one_45() {
     assert_eq!(camera_sub(&c, true), "Pocket Cinema Camera 4K · pripojená");
     assert_eq!(camera_sub(&c, false), "Pocket Cinema Camera 4K · odpojená");
     assert_eq!(badge(&c), ("používa sa", "used"));
-    assert_eq!(row_action(&c), RowAction::None);
+    assert_eq!(row_action(&c, true), RowAction::None);
     let c = cam(None, "Pocket Cinema Camera 4K", true, false);
     assert_eq!(camera_title(&c), "Pocket Cinema Camera 4K");
     assert_eq!(camera_sub(&c, true), "spárovaná s týmto Orange");
     assert_eq!(badge(&c), ("spárovaná", "paired"));
-    assert_eq!(row_action(&c), RowAction::Connect);
+    assert_eq!(row_action(&c, true), RowAction::Connect);
     let c = cam(None, "", false, false);
     assert_eq!(camera_title(&c), CAM);
     assert_eq!(camera_sub(&c, true), "ešte nepoužitá");
     assert_eq!(badge(&c), ("nespárovaná", "unpaired"));
-    assert_eq!(row_action(&c), RowAction::Pair);
+    assert_eq!(row_action(&c, true), RowAction::Pair);
     let c = cam(Some("cam6"), "", false, false);
     assert_eq!(
         camera_sub(&c, true),
@@ -468,4 +468,17 @@ fn an_unanswered_request_still_cancels_unless_a_newer_one_was_taken_45() {
     assert!(r.cancel_all());
     // A taken request owes its cancel.
     assert!(r.answered(b, Some(true)));
+}
+
+/// Owner 15.12.2026: the camera the relay is set up for showed "používa sa" + "odpojená" after
+/// its bond was lost, and tapping it did nothing. A camera in use whose link is down must offer
+/// its way back: pair an unpaired one, reconnect a paired one. Only a live link needs nothing.
+#[test]
+fn a_camera_in_use_without_a_link_can_be_paired_again_45() {
+    let unpaired = cam(None, "Pocket Cinema Camera 4K", false, true);
+    assert_eq!(row_action(&unpaired, false), RowAction::Pair);
+    assert_eq!(row_action(&unpaired, true), RowAction::None);
+    let paired = cam(None, "Pocket Cinema Camera 4K", true, true);
+    assert_eq!(row_action(&paired, false), RowAction::Connect);
+    assert_eq!(row_action(&paired, true), RowAction::None);
 }
