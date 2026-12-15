@@ -2215,7 +2215,10 @@ cert info, token file, TlsState, start), acme.rs (+ acme/double.rs, acme/tests.r
   resume cannot reconnect an off relay), `register::run`'s `active` closure. Service = the pump
   (`continue` while off), `Aggregator::snapshot_timed` (no poll, `Aggregate.off`), `forward_set` /
   `forward_ble`, `tally::run`, `PreviewStore::set_suspended`.
-- Persistence: service `bkshading-state.json` next to `--config` (no config = not switchable);
+- Persistence: service `bkshading-state.json` next to `--layout-file`, else `--config` (none =
+  not switchable). v0.2.28 used `--config`'s directory: the strih units run as `newlevel` with
+  a root-owned `/etc/bkshading`, so every live switch-off answered 500 "Permission denied"
+  (strih-pp 15.12.2026). Test a PUT /api/state on a real unit, not only in a temp dir;
   Orange `/etc/bkshading/relay-state.json` in a `with_rw_root` window; **cambox never switchable**
   (camera-box owns its root + lifecycle). Decision + rejected alternatives: shading#54 design
   comment. A relay.env line was rejected: camera-box grades relay.env byte for byte.

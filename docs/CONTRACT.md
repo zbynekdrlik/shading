@@ -558,8 +558,9 @@ UseDomains=no
     refused at load, so `--check-config` catches a typo). Neither = no `machine`, `health: warn`.
   - `PUT /api/state` answers as on the relay (202 / 400 / 409 / 500, INFO line `service state
     changed caller=<peer> from=<s> to=<s>`). The state lives in the NEW file `bkshading-state.json` next to
-    `--config` (the layout file's rule; `--state-file` moves it); a service started without
-    either is not switchable. The file is written only by a PUT.
+    `--layout-file`, else next to `--config` (`--state-file` moves it; since v0.2.29: v0.2.28
+    put it next to `--config`, which a non-root unit cannot write); a service started without
+    any of the three is not switchable. The file is written only by a PUT.
   - **Off** = the service polls no relay (pump and `GET /api/cameras`), polls no tally, holds no
     NDI preview receiver, and refuses the panel's writes (`PUT /api/cameras/<id>/params` answers
     `409` with `x-bkshading-reason: service-off`) and Bluetooth actions (409, refusal
