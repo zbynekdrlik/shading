@@ -228,12 +228,20 @@ pub async fn run(
     let mut tracker = TallyTracker::default();
     let mut ticker = tokio::time::interval(interval);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut was_on = true;
+    let mut seen_flips = agg.power().flips();
+    let mut was_on = agg.power().is_on();
     loop {
         ticker.tick().await;
         // shading#54: a switched-off service polls nothing; the tally is cleared once, and a
-        // fresh tracker on `on` republishes the first tally it reads.
+        // fresh tracker on `on` republishes the first tally it reads. Keyed on the flip count, not
+        // the sampled state: an off-and-on inside one tick (its PUT cleared the tally) also gets
+        // a fresh tracker, so the tally comes back without waiting for the next cut.
         let on = agg.power().is_on();
+        let flips = agg.power().flips();
+        if flips != seen_flips {
+            seen_flips = flips;
+            tracker = TallyTracker::default();
+        }
         if on != was_on {
             tracing::info!(
                 "tally: {}",
@@ -245,7 +253,6 @@ pub async fn run(
             );
             was_on = on;
             if !on {
-                tracker = TallyTracker::default();
                 agg.set_tally(None);
                 live_tx.send_modify(|current| {
                     *current = Arc::new(apply_tally(current, None));

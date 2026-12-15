@@ -14,9 +14,7 @@ use axum::{
     routing::{get, post, put},
     Router,
 };
-use bkshading_proto::bluetooth::{
-    BleActionAnswer, BleNameRequest, BlePairRequest, BlePinRequest, BleRefusal, TransportRequest,
-};
+use bkshading_proto::bluetooth::{BleNameRequest, BlePairRequest, BlePinRequest, TransportRequest};
 use bkshading_proto::read::FpsNotSettable;
 use bkshading_proto::rig::{parse_state, ChangeError};
 use bkshading_proto::wire::{
@@ -164,6 +162,10 @@ impl RelayApi {
     }
 
     pub fn router(self) -> Router {
+        if let Some(admin) = &self.admin {
+            // Camera-touching Bluetooth actions start only while the relay is on (shading#54).
+            admin.set_start_gate(self.power.clone());
+        }
         build(Shared {
             backend: self.backend,
             admin: self.admin,
@@ -252,12 +254,6 @@ async fn put_state(
     }
 }
 
-/// The answer of a Bluetooth action while the relay is off (shading#54): it would talk to the
-/// camera (a pairing, a scan, a transport switch).
-fn relay_off_ble() -> Response {
-    answer(409, BleActionAnswer::refused(BleRefusal::RelayOff))
-}
-
 fn answer(status: u16, body: bkshading_proto::bluetooth::BleActionAnswer) -> Response {
     let code = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     (code, Json(body)).into_response()
@@ -271,13 +267,10 @@ async fn ble_pair(State(s): State<Shared>, Json(req): Json<BlePairRequest>) -> R
     let Some(admin) = s.admin else {
         return no_admin();
     };
-    // Starts a thread and answers at once; quick, but it takes locks: off the runtime. Only on an on relay, and
-    // never across a `PUT /api/state` (shading#54): the check-and-start is one step under the
-    // switch, so an off cannot land between them (a pairing then runs while the relay is off).
-    let power = s.power.clone();
-    match tokio::task::spawn_blocking(move || power.while_on(|| admin.start_pairing(&req))).await {
-        Ok(None) => relay_off_ble(),
-        Ok(Some((status, body))) => answer(status, body),
+    // Off the runtime (locks, a scan, the rw window). While the relay is off the admin refuses
+    // it `relay-off` through its start gate (shading#54), with no change landing in between.
+    match tokio::task::spawn_blocking(move || admin.start_pairing(&req)).await {
+        Ok((status, body)) => answer(status, body),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
 }
@@ -306,13 +299,10 @@ async fn ble_scan(State(s): State<Shared>) -> Response {
     let Some(admin) = s.admin else {
         return no_admin();
     };
-    // A scan takes seconds: off the runtime. Only on an on relay, and
-    // never across a `PUT /api/state` (shading#54): the check-and-start is one step under the
-    // switch, so an off cannot land between them (a pairing then runs while the relay is off).
-    let power = s.power.clone();
-    match tokio::task::spawn_blocking(move || power.while_on(|| admin.scan())).await {
-        Ok(None) => relay_off_ble(),
-        Ok(Some((status, body))) => answer(status, body),
+    // Off the runtime (locks, a scan, the rw window). While the relay is off the admin refuses
+    // it `relay-off` through its start gate (shading#54), with no change landing in between.
+    match tokio::task::spawn_blocking(move || admin.scan()).await {
+        Ok((status, body)) => answer(status, body),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
 }
@@ -332,14 +322,10 @@ async fn set_transport(State(s): State<Shared>, Json(req): Json<TransportRequest
     let Some(admin) = s.admin else {
         return no_admin();
     };
-    // A scan (seconds) and the rw window: off the runtime. Only on an on relay, and
-    // never across a `PUT /api/state` (shading#54): the check-and-start is one step under the
-    // switch, so an off cannot land between them (a pairing then runs while the relay is off).
-    let power = s.power.clone();
-    match tokio::task::spawn_blocking(move || power.while_on(|| admin.switch_transport(&req))).await
-    {
-        Ok(None) => relay_off_ble(),
-        Ok(Some((status, body))) => answer(status, body),
+    // Off the runtime (locks, a scan, the rw window). While the relay is off the admin refuses
+    // it `relay-off` through its start gate (shading#54), with no change landing in between.
+    match tokio::task::spawn_blocking(move || admin.switch_transport(&req)).await {
+        Ok((status, body)) => answer(status, body),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
 }

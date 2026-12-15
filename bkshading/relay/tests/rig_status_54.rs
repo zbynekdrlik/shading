@@ -434,15 +434,12 @@ fn off_releases_the_bluetooth_link_and_a_pairing_cannot_bring_it_back_54() {
 #[test]
 fn bluetooth_actions_are_refused_while_off_54() {
     use bkshading_proto::bluetooth::RelayTransport;
-    use bkshading_relay::admin::BleAdmin;
     let dir = temp_dir("bleoff");
     std::fs::write(dir.join("relay-state.json"), r#"{"state":"off"}"#).unwrap();
     let cam = FakeCamera::start(Cam::default());
-    let admin = Arc::new(
-        BleAdmin::new(RelayTransport::Rest, None, None, FakeRoot::ro())
-            .with_env_file(dir.join("relay.env"))
-            .with_names_file(dir.join("names.json")),
-    );
+    // A relay with a (fake) radio and the configured camera: every action reaches the admin.
+    let ble = ble_fakes::rig(RelayTransport::Rest);
+    let admin = ble.admin.clone();
     let s = Served::start(
         RelayApi::new(session(&cam))
             .with_admin(admin)
@@ -458,7 +455,12 @@ fn bluetooth_actions_are_refused_while_off_54() {
         assert_eq!(code, 409, "{p}: {a}");
         assert_eq!(a["refusal"], "relay-off", "{p}: {a}");
     }
-    assert!(!dir.join("relay.env").exists());
+    assert!(!ble.env.exists(), "no transport switch was written");
+    assert_eq!(
+        ble.radio.pairs.load(Ordering::SeqCst),
+        0,
+        "no pairing reached the radio"
+    );
 }
 
 /// A Bluetooth action that arrives while `off` is being saved waits for it and is then refused:
@@ -466,7 +468,6 @@ fn bluetooth_actions_are_refused_while_off_54() {
 #[test]
 fn a_bluetooth_action_during_the_switch_off_is_refused_after_it_54() {
     use bkshading_proto::bluetooth::RelayTransport;
-    use bkshading_relay::admin::BleAdmin;
     let dir = temp_dir("blerace");
     let slow = Arc::new(SlowRoot {
         inner: FakeRoot::ro(),
@@ -474,11 +475,9 @@ fn a_bluetooth_action_during_the_switch_off_is_refused_after_it_54() {
         release: AtomicBool::new(false),
     });
     let cam = FakeCamera::start(Cam::default());
-    let admin = Arc::new(
-        BleAdmin::new(RelayTransport::Rest, None, None, FakeRoot::ro())
-            .with_env_file(dir.join("relay.env"))
-            .with_names_file(dir.join("names.json")),
-    );
+    // A relay with a (fake) radio and the configured camera: every action reaches the admin.
+    let ble = ble_fakes::rig(RelayTransport::Rest);
+    let admin = ble.admin.clone();
     let s = Arc::new(Served::start(
         RelayApi::new(session(&cam))
             .with_admin(admin)
@@ -508,6 +507,49 @@ fn a_bluetooth_action_during_the_switch_off_is_refused_after_it_54() {
     let (code, a) = pair.join().unwrap();
     assert_eq!(code, 409, "{a}");
     assert_eq!(a["refusal"], "relay-off", "{a}");
+}
+
+/// While a Bluetooth action runs, `PUT /api/state` is refused 400 (the contract: a pairing or
+/// switch in progress), not 409, and a second action answers `busy` at once instead of queueing.
+#[test]
+fn during_a_bluetooth_action_a_put_is_400_and_a_second_action_is_busy_54() {
+    use bkshading_proto::bluetooth::RelayTransport;
+    let dir = temp_dir("bleslow");
+    let ble = ble_fakes::rig_with(
+        RelayTransport::Rest,
+        Some(ble_fakes::CAM),
+        FakeRoot::ro(),
+        |r| {
+            r.scan_delay = Duration::from_millis(800);
+        },
+    );
+    let cam = FakeCamera::start(Cam::default());
+    let power = Arc::new(RelayPower::open(store(&dir, FakeRoot::ro())));
+    let s = Arc::new(Served::start(
+        RelayApi::new(session(&cam))
+            .with_admin(ble.admin.clone())
+            .with_power(power.clone())
+            .with_rig(rig(dir.join("m.json"))),
+    ));
+    let first = {
+        let s = s.clone();
+        std::thread::spawn(move || s.json("POST", "/api/ble/scan", "{}"))
+    };
+    std::thread::sleep(Duration::from_millis(200));
+    let t = std::time::Instant::now();
+    let (code, e) = s.json("PUT", "/api/state", r#"{"state":"off"}"#);
+    assert_eq!(code, 400, "{e}");
+    assert!(e["error"].as_str().unwrap().contains("Bluetooth"), "{e}");
+    let (code, a) = s.json("POST", "/api/ble/scan", "{}");
+    assert_eq!(code, 409, "{a}");
+    assert_eq!(a["refusal"], "busy", "{a}");
+    assert!(
+        t.elapsed() < Duration::from_millis(400),
+        "both answered at once, not after the running scan"
+    );
+    let (code, a) = first.join().unwrap();
+    assert_eq!(code, 200, "{a}");
+    assert!(power.is_on());
 }
 
 /// The relay stops announcing itself to the shading service while off, and resumes when on.

@@ -2222,8 +2222,11 @@ cert info, token file, TlsState, start), acme.rs (+ acme/double.rs, acme/tests.r
 - **Off is checked under the channel's lock, not only at the pump tick:** `publish_snapshot` and
   `push_camera_update` drop a view polled while on once the switch reads off (a poll in flight
   at the PUT would otherwise overwrite the off view, and the parked pump never corrects it). The
-  relay's BLE pair / scan / transport run inside `RelayPower::while_on` (the switch's gate), so an
-  off cannot land between the on-check and the admin's `busy` (review finding, PR 58).
+  relay's BLE pair / scan / transport RESERVE `busy` through `BleAdmin`'s start gate
+  (`StartGate` = `RelayPower::while_on`, set by `RelayApi::router`), so an off cannot land between
+  the on-check and `busy`; the action itself runs outside the gate, so a `PUT /api/state` during
+  it gets the contract's 400 and a second action `busy` at once (review findings, PR 58). The
+  tally loop resets its tracker on `ServicePower::flips()`, not on a sampled state.
 - A switched-off relay maps to `ControlStatus::CameraOffline` (shading#39: never a new value); the
   panel's `info_of` picks "Relay na Orange je vypnutý" from `state.offlineReason == relay-off`.
 - `PUT /api/state` caller = `ConnectInfo` peer: the relay `main` now serves with

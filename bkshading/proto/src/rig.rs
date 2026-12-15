@@ -262,6 +262,9 @@ pub struct Change {
 /// A service's on/off (§3): read lock-free by every loop, changed by one caller at a time.
 pub struct PowerSwitch {
     on: AtomicBool,
+    /// Counts the applied flips: a poller that samples `is_on` sees an off-and-on between two
+    /// samples by this changing.
+    flips: std::sync::atomic::AtomicU64,
     gate: Mutex<()>,
     /// `Some(reason)` = this service never takes `PUT /api/state`.
     not_switchable: Option<String>,
@@ -271,6 +274,7 @@ impl PowerSwitch {
     pub fn new(initial: PowerState, not_switchable: Option<String>) -> Self {
         PowerSwitch {
             on: AtomicBool::new(initial == PowerState::On),
+            flips: std::sync::atomic::AtomicU64::new(0),
             gate: Mutex::new(()),
             not_switchable,
         }
@@ -278,6 +282,11 @@ impl PowerSwitch {
 
     pub fn is_on(&self) -> bool {
         self.on.load(Ordering::SeqCst)
+    }
+
+    /// How many changes were applied since the start ([`Self::change`] flips).
+    pub fn flips(&self) -> u64 {
+        self.flips.load(Ordering::SeqCst)
     }
 
     pub fn state(&self) -> PowerState {
@@ -318,14 +327,15 @@ impl PowerSwitch {
         check(want).map_err(ChangeError::Refused)?;
         persist(want).map_err(ChangeError::Persist)?;
         self.on.store(want == PowerState::On, Ordering::SeqCst);
+        self.flips.fetch_add(1, Ordering::SeqCst);
         apply(want);
         Ok(Change { from, to: want })
     }
 
-    /// Runs `f` only while on, with no change in between: a change waits for `f`, and `f` waits
-    /// for a running change (then sees its outcome). `None` = off, `f` not run. For work that
-    /// must start only on an on relay and that a later change must see (a Bluetooth pairing sets
-    /// its busy flag inside `f`, and the change's `check` refuses while it is set).
+    /// Runs `f` only while on, never across a change: `f` waits for a running change (then sees
+    /// its outcome), and a change that starts during `f` is refused [`ChangeError::Busy`]. `None`
+    /// = off, `f` not run. Keep `f` short: it only reserves work that a later change's `check`
+    /// must see (a Bluetooth action sets the admin's `busy` flag in it, then runs outside).
     pub fn while_on<R>(&self, f: impl FnOnce() -> R) -> Option<R> {
         let _gate = self.gate.lock().unwrap_or_else(|p| p.into_inner());
         self.is_on().then(f)

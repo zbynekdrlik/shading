@@ -110,6 +110,11 @@ impl ServicePower {
         self.switch.is_on()
     }
 
+    /// [`PowerSwitch::flips`]: changes since the start.
+    pub fn flips(&self) -> u64 {
+        self.switch.flips()
+    }
+
     pub fn state(&self) -> PowerState {
         self.switch.state()
     }

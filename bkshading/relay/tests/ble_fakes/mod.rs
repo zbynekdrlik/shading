@@ -93,6 +93,8 @@ pub struct FakeRadio {
     pub check_delay: Duration,
     /// The scan fails (BlueZ error).
     pub scan_fails: bool,
+    /// How long a scan takes (shading#54: an action in progress).
+    pub scan_delay: Duration,
 }
 
 impl FakeRadio {
@@ -110,6 +112,7 @@ impl FakeRadio {
             after_timeout: Duration::ZERO,
             check_delay: Duration::ZERO,
             scan_fails: false,
+            scan_delay: Duration::ZERO,
         })
     }
 }
@@ -148,6 +151,7 @@ impl BleRadio for FakeRadio {
         if self.scan_fails {
             return Err("org.bluez.Error.NotReady".into());
         }
+        std::thread::sleep(self.scan_delay);
         Ok(self.scan.clone())
     }
     fn advertised_name(&self, address: &str) -> Option<String> {

@@ -531,3 +531,63 @@ async fn a_pump_poll_in_flight_at_the_switch_off_never_publishes_over_the_off_vi
         "no stale camera came back"
     );
 }
+
+/// An off-and-on between two tally ticks (the off's PUT cleared the tally) brings the tally back
+/// at the next read, without waiting for the next cut.
+#[tokio::test]
+async fn an_off_and_on_inside_one_tally_tick_brings_the_tally_back_54() {
+    let dir = tempfile::tempdir().unwrap();
+    let polls = Arc::new(AtomicUsize::new(0));
+    async fn tally(State(p): State<Arc<AtomicUsize>>) -> (StatusCode, String) {
+        p.fetch_add(1, Ordering::SeqCst);
+        (
+            StatusCode::OK,
+            r#"{"pgm": 1, "pvw": 0, "obs_connected": true}"#.into(),
+        )
+    }
+    let app = Router::new()
+        .route("/state", get(tally))
+        .with_state(polls.clone());
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/state", l.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    let power = Arc::new(ServicePower::open(Some(state_file(dir.path()))));
+    let agg = Arc::new(Aggregator::new("0.2.28").unwrap().with_power(power.clone()));
+    let (live_tx, _rx) = tokio::sync::watch::channel(Arc::new(Aggregate {
+        version: "t".into(),
+        tls: None,
+        off: false,
+        cameras: vec![],
+    }));
+    tokio::spawn(bkshading::tally::run(
+        url,
+        Duration::from_millis(300),
+        agg.clone(),
+        Arc::new(live_tx),
+    ));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while agg.tally().is_none() {
+        assert!(tokio::time::Instant::now() < deadline, "tally never read");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // Right after a poll: both changes land inside the next 300 ms tick.
+    let before = polls.load(Ordering::SeqCst);
+    while polls.load(Ordering::SeqCst) == before {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    power
+        .change(bkshading_proto::rig::PowerState::Off, |_| {})
+        .unwrap();
+    agg.set_tally(None); // what `PUT /api/state off` does
+    power
+        .change(bkshading_proto::rig::PowerState::On, |_| {})
+        .unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while agg.tally().is_none() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the tally stayed cleared after an off-and-on inside one tick"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}

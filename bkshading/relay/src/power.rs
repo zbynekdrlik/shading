@@ -260,3 +260,9 @@ pub fn machine_from_env(
         .collect();
     Some(bkshading_proto::rig::machine(name, &addresses))
 }
+
+impl crate::admin::StartGate for RelayPower {
+    fn run_if_on(&self, f: &mut dyn FnMut()) -> bool {
+        self.while_on(f).is_some()
+    }
+}

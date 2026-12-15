@@ -102,6 +102,13 @@ pub trait LinkPause: Send + Sync {
     fn resume(&self);
 }
 
+/// Lets an action start only while the relay is on (shading#54, `RelayPower`): `run_if_on` runs
+/// `f` (which sets `busy`) only on an on relay and never across an on/off change; `false` = off,
+/// `f` not run. The change refuses while `busy` is set, so the action then runs outside the gate.
+pub trait StartGate: Send + Sync {
+    fn run_if_on(&self, f: &mut dyn FnMut()) -> bool;
+}
+
 /// The timing of the admin's waits.
 #[derive(Debug, Clone, Copy)]
 pub struct AdminTiming {
@@ -385,6 +392,8 @@ pub struct BleAdmin {
     names: Mutex<BTreeMap<String, String>>,
     /// The name the configured camera advertises (BlueZ's cache at start, then every scan).
     advertised: Mutex<Option<String>>,
+    /// The relay's on/off (shading#54); unset = always on (a relay without a state store).
+    start_gate: std::sync::OnceLock<Arc<dyn StartGate>>,
 }
 
 impl BleAdmin {
@@ -409,6 +418,47 @@ impl BleAdmin {
             names_file: PathBuf::from(names::NAMES_FILE),
             names: Mutex::new(names::load(std::path::Path::new(names::NAMES_FILE))),
             advertised: Mutex::new(None),
+            start_gate: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// Makes every camera-touching action (pair, scan, transport switch) start only while the
+    /// relay is on (shading#54). Set once; a second call is ignored.
+    pub fn set_start_gate(&self, gate: Arc<dyn StartGate>) {
+        let _ = self.start_gate.set(gate);
+    }
+
+    /// Reserves the relay for one action: sets `busy` and runs `init` under the lock, through the
+    /// start gate. `Err` = the answer: 409 `relay-off` (off) or 409 `busy` (another action runs).
+    fn reserve<R>(
+        &self,
+        what: &'static str,
+        init: impl FnOnce(&mut Inner) -> R,
+    ) -> Result<R, (u16, BleActionAnswer)> {
+        let mut init = Some(init);
+        let mut out: Option<Option<R>> = None;
+        let mut take = || {
+            let mut g = self.shared.lock();
+            out = Some(if g.busy {
+                None
+            } else {
+                g.busy = true;
+                init.take().map(|f| f(&mut g))
+            });
+        };
+        let on = match self.start_gate.get() {
+            Some(gate) => gate.run_if_on(&mut take),
+            None => {
+                take();
+                true
+            }
+        };
+        if !on {
+            return Err(refuse(409, BleRefusal::RelayOff, what));
+        }
+        match out.flatten() {
+            Some(r) => Ok(r),
+            None => Err(refuse(409, BleRefusal::Busy, what)),
         }
     }
 
@@ -516,13 +566,7 @@ impl BleAdmin {
             }
             Some(a) => a.to_ascii_uppercase(),
         };
-        let gen = {
-            let mut g = self.shared.lock();
-            if g.busy {
-                drop(g);
-                return refuse(409, BleRefusal::Busy, "pair: another action runs");
-            }
-            g.busy = true;
+        let reserved = self.reserve("pair: relay off or another action runs", |g| {
             g.gen += 1;
             g.pin = None;
             g.cancel = false;
@@ -534,6 +578,10 @@ impl BleAdmin {
                 since: Instant::now(),
             });
             g.gen
+        });
+        let gen = match reserved {
+            Ok(gen) => gen,
+            Err(answer) => return answer,
         };
         tracing::info!(%address, connect = req.connect, "Bluetooth pairing from the panel: starting");
         let job = PairJob {
@@ -627,13 +675,8 @@ impl BleAdmin {
         let Some(radio) = self.radio.clone() else {
             return refuse(422, BleRefusal::NotSupported, "scan: no Bluetooth");
         };
-        {
-            let mut g = self.shared.lock();
-            if g.busy {
-                drop(g);
-                return refuse(409, BleRefusal::Busy, "scan: another action runs");
-            }
-            g.busy = true;
+        if let Err(answer) = self.reserve("scan: relay off or another action runs", |_| ()) {
+            return answer;
         }
         let busy = BusyGuard::new(&self.shared, "scan");
         let started = Instant::now();
@@ -748,13 +791,8 @@ impl BleAdmin {
     /// `PUT /api/transport`. Blocking (a scan, the rw window): run it in `spawn_blocking`. On a
     /// change the restart hook runs after the answer is built (it exits a moment later).
     pub fn switch_transport(&self, req: &TransportRequest) -> (u16, BleActionAnswer) {
-        {
-            let mut g = self.shared.lock();
-            if g.busy {
-                drop(g);
-                return refuse(409, BleRefusal::Busy, "transport: another action runs");
-            }
-            g.busy = true;
+        if let Err(answer) = self.reserve("transport: relay off or another action runs", |_| ()) {
+            return answer;
         }
         // A panic in the scan or the env write must not leave the relay busy for good (`with_rw_root`
         // already closed its window before the panic left it).
