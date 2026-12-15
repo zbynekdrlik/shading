@@ -15,7 +15,7 @@ use leptos::task::spawn_local;
 use crate::behave::block::is_online;
 use crate::behave::bluetooth::{
     answer_note, badge, camera_sub, camera_title, code_digits, configured_name, connect_text,
-    dialog_state, dialog_title, pair_send, pairing_is_ours, pairing_of, pairing_tone,
+    dialog_state, dialog_title, pair_send, paired_now, pairing_is_ours, pairing_of, pairing_tone,
     pairing_wait_text, row_action, signal_bars, signal_title, usb_note, wrong_code, Action,
     PairRequests, PairSend, RowAction, Tone, AWAY_TEXT, CANCEL, CODE_CHANGES, CONNECT, DIALOG_SUB,
     PAIR_AND_CONNECT, PAIR_STEPS, RANGE_HINT, RENAME_TITLE, SAVE, SCANNING, SCANNING_ROW,
@@ -322,7 +322,7 @@ pub fn BluetoothDialog() -> impl IntoView {
             if wrong_code(p.as_ref(), ui.pin_sent.get_untracked()) {
                 ui.code_bad.set(true);
                 ui.pair(address);
-            } else if phase == Some(PairingPhase::Paired) {
+            } else if paired_now(p.as_ref(), elapsed) {
                 ui.pairing_for.set(None);
             }
         }

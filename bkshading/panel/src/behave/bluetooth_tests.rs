@@ -397,6 +397,26 @@ fn a_pairing_record_is_ours_only_when_it_began_after_the_request_45() {
 }
 
 #[test]
+fn only_a_paired_record_younger_than_the_request_closes_the_row_45() {
+    // Asked 2.5 s ago: a `paired` 0.4 s old is this request's outcome.
+    assert!(paired_now(Some(&pairing("paired", None, 400)), 2_500.0));
+    // A `paired` a minute old is an earlier pairing's (CI run 49530575682): the new one runs on.
+    assert!(!paired_now(Some(&pairing("paired", None, 60_000)), 2_500.0));
+    // Right at the tap, before any push: the record the panel holds is never this tap's.
+    assert!(!paired_now(Some(&pairing("paired", None, 1)), 0.0));
+    // Any other phase, or no record, closes nothing.
+    assert!(!paired_now(
+        Some(&pairing("waiting-for-pin", None, 100)),
+        2_500.0
+    ));
+    assert!(!paired_now(
+        Some(&pairing("failed", Some("canceled"), 100)),
+        2_500.0
+    ));
+    assert!(!paired_now(None, 2_500.0));
+}
+
+#[test]
 fn a_cancel_owed_to_a_pair_request_on_its_way_goes_with_its_own_answer_45() {
     let mut r = PairRequests::default();
     // Nothing on its way: the cancel goes now.
