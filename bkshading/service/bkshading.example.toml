@@ -117,3 +117,10 @@ grab_fps = 60
 # token_file = "/etc/bkshading/cloudflare-token"
 # port = 443
 # data_dir = "/var/lib/bkshading"
+
+# shading#54 (rig-service contract v2): the machine this service runs on, for dcontroller's map
+# (`GET /api/status`). Used only when /etc/mediabox/machine.json does not name the machine; never
+# derived from the hostname. Without either the status reports `health: warn`.
+# [machine]
+# name = "strih-snv"
+# addresses = ["10.77.8.10"]
