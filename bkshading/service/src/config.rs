@@ -10,6 +10,7 @@ use serde::Deserialize;
 
 use std::path::PathBuf;
 
+use crate::power::{default_machine_file, MachineConfig};
 use crate::preview::PreviewConfig;
 use crate::tally::TallyConfig;
 
@@ -42,6 +43,13 @@ pub struct ServiceConfig {
     /// own `expected_shutter` wins. Absent = no venue-wide expectation (no alert).
     #[serde(default)]
     pub expected_shutter: Option<i64>,
+    /// The machine this service runs on (shading#54, rig-service contract v2 §2): the optional
+    /// `[machine]` table, used when the machine file does not name it.
+    #[serde(default)]
+    pub machine: Option<MachineConfig>,
+    /// mediabox's machine identity file (`--machine-file`; not a config key).
+    #[serde(skip, default = "default_machine_file")]
+    pub machine_file: PathBuf,
 }
 
 /// The longest `[tls] propagation_s` (10 min): a longer wait means a misconfiguration.
@@ -244,6 +252,8 @@ impl ServiceConfig {
             tally: TallyConfig::default(),
             tls: None,
             expected_shutter: None,
+            machine: None,
+            machine_file: default_machine_file(),
         }
     }
 }

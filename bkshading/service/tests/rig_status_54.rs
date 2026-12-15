@@ -1,0 +1,449 @@
+//! shading#54: the rig-service contract v2 on the service: `GET /api/status` (app, version, run,
+//! health, machine, on/off) and `PUT /api/state`. The REAL router over a real socket with the REAL
+//! aggregator; the relays are a stub that counts every request it gets (the only replaced part).
+
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::{extract::State, http::StatusCode, routing::get, Router};
+use bkshading::aggregator::Aggregator;
+use bkshading::config::ServiceConfig;
+use bkshading::http::{router, AppState};
+use bkshading::power::ServicePower;
+use bkshading::preview::store::PreviewStore;
+use bkshading::registry::RelayRegistry;
+use bkshading_proto::wire::{Aggregate, RelayState, ShadingParams};
+use serde_json::Value;
+
+/// Counts what a stub relay was asked.
+#[derive(Default)]
+struct Hits {
+    state: AtomicUsize,
+    params: AtomicUsize,
+}
+
+fn online() -> RelayState {
+    RelayState {
+        online: true,
+        camera: Some("Blackmagic Pocket Cinema Camera 4K".into()),
+        params: ShadingParams {
+            iso: Some(400),
+            ..Default::default()
+        },
+        caps: None,
+        fps_supported: true,
+        capture_fps: None,
+        version: "0.2.28".into(),
+        not_applied: vec![],
+        offline_reason: None,
+        not_applied_reason: Default::default(),
+        outside_changes: Vec::new(),
+        bluetooth: None,
+    }
+}
+
+/// A relay that answers `/api/state` and `/api/params`, counting each.
+async fn stub_relay(hits: Arc<Hits>) -> SocketAddr {
+    async fn state(State(h): State<Arc<Hits>>) -> axum::Json<RelayState> {
+        h.state.fetch_add(1, Ordering::SeqCst);
+        axum::Json(online())
+    }
+    async fn params(State(h): State<Arc<Hits>>) -> axum::Json<Value> {
+        h.params.fetch_add(1, Ordering::SeqCst);
+        axum::Json(serde_json::json!({ "applied": 1, "state": online() }))
+    }
+    let app = Router::new()
+        .route("/api/state", get(state))
+        .route("/api/params", axum::routing::put(params))
+        .with_state(hits);
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    addr
+}
+
+fn config(relay: SocketAddr, extra: &str, machine_file: &Path) -> Arc<ServiceConfig> {
+    let mut c = ServiceConfig::from_toml_str(&format!(
+        "{extra}\n[[camera]]\nid = \"cam1\"\nlabel = \"Cam 1\"\ntransport = \"cambox-relay\"\naddress = \"{relay}\"\nndi_preview = \"CAM1 (usb)\"\n"
+    ))
+    .unwrap();
+    c.machine_file = machine_file.to_path_buf();
+    Arc::new(c)
+}
+
+struct Svc {
+    addr: SocketAddr,
+    agg: Arc<Aggregator>,
+    previews: PreviewStore,
+    live: tokio::sync::watch::Receiver<Arc<Aggregate>>,
+}
+
+async fn service(cfg: Arc<ServiceConfig>, power: ServicePower) -> Svc {
+    let registry = RelayRegistry::new();
+    let agg = Arc::new(
+        Aggregator::with_registry("0.2.28", registry.clone())
+            .unwrap()
+            .with_power(Arc::new(power)),
+    );
+    let (live_tx, live_rx) = tokio::sync::watch::channel(Arc::new(Aggregate {
+        version: "0.2.28".into(),
+        tls: None,
+        off: false,
+        cameras: vec![],
+    }));
+    let previews = PreviewStore::on_demand(10_000);
+    let state = AppState {
+        config: cfg,
+        agg: agg.clone(),
+        previews: previews.clone(),
+        live: live_rx.clone(),
+        live_tx: Arc::new(live_tx),
+        registry,
+        layout: bkshading::layout::LayoutStore::with_doc(None, Default::default()),
+    };
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(
+            l,
+            router(state).into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap()
+    });
+    Svc {
+        addr,
+        agg,
+        previews,
+        live: live_rx,
+    }
+}
+
+async fn call(
+    svc: SocketAddr,
+    method: reqwest::Method,
+    path: &str,
+    body: &str,
+) -> (u16, reqwest::header::HeaderMap, Value) {
+    let resp = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .request(method, format!("http://{svc}{path}"))
+        .header("content-type", "application/json")
+        .body(body.to_string())
+        .send()
+        .await
+        .unwrap();
+    let status = resp.status().as_u16();
+    let headers = resp.headers().clone();
+    let text = resp.text().await.unwrap();
+    (
+        status,
+        headers,
+        serde_json::from_str(&text).unwrap_or(Value::Null),
+    )
+}
+
+fn state_file(dir: &Path) -> PathBuf {
+    dir.join("bkshading-state.json")
+}
+
+#[tokio::test]
+async fn the_status_names_the_machine_and_its_state_54() {
+    let dir = tempfile::tempdir().unwrap();
+    let hits = Arc::new(Hits::default());
+    let relay = stub_relay(hits.clone()).await;
+    let machine = "[machine]\nname = \"strih-snv\"\naddresses = [\"10.77.8.10\"]\n";
+    let svc = service(
+        config(relay, machine, &dir.path().join("absent.json")),
+        ServicePower::open(Some(state_file(dir.path()))),
+    )
+    .await;
+    let (code, _, st) = call(svc.addr, reqwest::Method::GET, "/api/status", "").await;
+    assert_eq!(code, 200, "{st}");
+    assert_eq!(st["app"], "bkshading");
+    assert_eq!(st["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(st["contract"], 2);
+    assert_eq!(st["health"], "ok", "{st}");
+    assert_eq!(st["machine"]["name"], "strih-snv");
+    assert_eq!(
+        st["machine"]["addresses"],
+        serde_json::json!(["10.77.8.10"])
+    );
+    assert_eq!(st["state"], "on");
+    assert_eq!(st["switchable"], true);
+    assert!(st["run_id"].as_str().is_some_and(|r| !r.is_empty()));
+    assert_eq!(
+        hits.state.load(Ordering::SeqCst),
+        0,
+        "the status polls no relay"
+    );
+
+    // mediabox's machine file wins over the config.
+    let file = dir.path().join("machine.json");
+    std::fs::write(
+        &file,
+        r#"{"name":"strih-pp","venue":"pp","addresses":["10.77.8.202","192.168.1.5"]}"#,
+    )
+    .unwrap();
+    let svc = service(
+        config(relay, machine, &file),
+        ServicePower::open(Some(state_file(dir.path()))),
+    )
+    .await;
+    let (_, _, st) = call(svc.addr, reqwest::Method::GET, "/api/status", "").await;
+    assert_eq!(st["machine"]["name"], "strih-pp");
+    assert_eq!(
+        st["machine"]["addresses"],
+        serde_json::json!(["10.77.8.202", "192.168.1.5"])
+    );
+}
+
+#[tokio::test]
+async fn without_a_machine_the_status_warns_and_leaves_it_out_54() {
+    let dir = tempfile::tempdir().unwrap();
+    let relay = stub_relay(Arc::new(Hits::default())).await;
+    let svc = service(
+        config(relay, "", &dir.path().join("absent.json")),
+        ServicePower::open(None),
+    )
+    .await;
+    let (_, _, st) = call(svc.addr, reqwest::Method::GET, "/api/status", "").await;
+    assert!(st.get("machine").is_none(), "{st}");
+    assert_eq!(st["health"], "warn");
+    assert!(
+        st["problems"][0].as_str().unwrap().contains("[machine]"),
+        "{st}"
+    );
+    // No --config, no --state-file: not switchable, a PUT is refused with the reason.
+    assert_eq!(st["switchable"], false);
+    let (code, _, e) = call(
+        svc.addr,
+        reqwest::Method::PUT,
+        "/api/state",
+        r#"{"state":"off"}"#,
+    )
+    .await;
+    assert_eq!(code, 400, "{e}");
+    assert!(e["error"].as_str().unwrap().contains("--state-file"), "{e}");
+}
+
+/// Off: no relay is polled (neither by `GET /api/cameras` nor by the pump's snapshot), no write
+/// reaches a relay, the previews are not wanted; the state survives a restart; on polls again.
+#[tokio::test]
+async fn off_stops_every_relay_poll_and_survives_a_restart_54() {
+    let dir = tempfile::tempdir().unwrap();
+    let hits = Arc::new(Hits::default());
+    let relay = stub_relay(hits.clone()).await;
+    let cfg = config(relay, "", &dir.path().join("absent.json"));
+    let svc = service(
+        cfg.clone(),
+        ServicePower::open(Some(state_file(dir.path()))),
+    )
+    .await;
+
+    let (code, _, agg) = call(svc.addr, reqwest::Method::GET, "/api/cameras", "").await;
+    assert_eq!(code, 200);
+    assert_eq!(agg["cameras"][0]["reachable"], true, "{agg}");
+    assert!(agg.get("off").is_none(), "on: the pre-0.2.28 shape: {agg}");
+    assert_eq!(hits.state.load(Ordering::SeqCst), 1);
+
+    let (code, _, st) = call(
+        svc.addr,
+        reqwest::Method::PUT,
+        "/api/state",
+        r#"{"state":"off"}"#,
+    )
+    .await;
+    assert_eq!(code, 202, "{st}");
+    assert_eq!(st["state"], "off");
+    assert_eq!(
+        std::fs::read_to_string(state_file(dir.path()))
+            .unwrap()
+            .trim(),
+        r#"{"state":"off"}"#
+    );
+    // Every panel got the off view at once.
+    assert!(svc.live.borrow().off, "the off view is published");
+
+    for _ in 0..3 {
+        let (_, _, agg) = call(svc.addr, reqwest::Method::GET, "/api/cameras", "").await;
+        assert_eq!(agg["off"], true, "{agg}");
+        assert_eq!(agg["cameras"][0]["reachable"], false, "{agg}");
+    }
+    let _ = svc.agg.snapshot(&cfg, &svc.previews).await; // the pump's own call
+    assert_eq!(
+        hits.state.load(Ordering::SeqCst),
+        1,
+        "no relay poll while off"
+    );
+
+    let (code, h, _) = call(
+        svc.addr,
+        reqwest::Method::PUT,
+        "/api/cameras/cam1/params",
+        r#"{"iso":800}"#,
+    )
+    .await;
+    assert_eq!(code, 409);
+    assert_eq!(h.get("x-bkshading-reason").unwrap(), "service-off");
+    assert_eq!(
+        hits.params.load(Ordering::SeqCst),
+        0,
+        "nothing reached the relay"
+    );
+
+    // A viewer is there, but an off service wants no preview frame (the receivers disconnect).
+    svc.previews
+        .viewer_seen(bkshading::preview::store::wall_clock_ms());
+    assert!(!svc
+        .previews
+        .wanted(bkshading::preview::store::wall_clock_ms()));
+
+    // A restart on the same state file: still off, still no poll.
+    let svc = service(
+        cfg.clone(),
+        ServicePower::open(Some(state_file(dir.path()))),
+    )
+    .await;
+    let (_, _, st) = call(svc.addr, reqwest::Method::GET, "/api/status", "").await;
+    assert_eq!(st["state"], "off");
+    let (_, _, agg) = call(svc.addr, reqwest::Method::GET, "/api/cameras", "").await;
+    assert_eq!(agg["off"], true);
+    assert_eq!(hits.state.load(Ordering::SeqCst), 1);
+
+    // On: polled again, writes go through, previews wanted.
+    let (code, _, st) = call(
+        svc.addr,
+        reqwest::Method::PUT,
+        "/api/state",
+        r#"{"state":"on"}"#,
+    )
+    .await;
+    assert_eq!(code, 202, "{st}");
+    assert_eq!(st["state"], "on");
+    let (_, _, agg) = call(svc.addr, reqwest::Method::GET, "/api/cameras", "").await;
+    assert!(agg.get("off").is_none(), "{agg}");
+    assert_eq!(hits.state.load(Ordering::SeqCst), 2);
+    let (code, _, _) = call(
+        svc.addr,
+        reqwest::Method::PUT,
+        "/api/cameras/cam1/params",
+        r#"{"iso":800}"#,
+    )
+    .await;
+    assert_eq!(code, 200);
+    assert_eq!(hits.params.load(Ordering::SeqCst), 1);
+    svc.previews
+        .viewer_seen(bkshading::preview::store::wall_clock_ms());
+    assert!(svc
+        .previews
+        .wanted(bkshading::preview::store::wall_clock_ms()));
+}
+
+#[tokio::test]
+async fn a_bad_body_is_400_and_a_failed_save_changes_nothing_54() {
+    let dir = tempfile::tempdir().unwrap();
+    let relay = stub_relay(Arc::new(Hits::default())).await;
+    let svc = service(
+        config(relay, "", &dir.path().join("absent.json")),
+        ServicePower::open(Some(state_file(dir.path()))),
+    )
+    .await;
+    for bad in [r#"{"state":"standby"}"#, "off", ""] {
+        let (code, _, e) = call(svc.addr, reqwest::Method::PUT, "/api/state", bad).await;
+        assert_eq!(code, 400, "{bad}: {e}");
+        assert!(e["error"].is_string(), "{e}");
+    }
+    // A state file under a regular file cannot be written.
+    let blocker = dir.path().join("not-a-dir");
+    std::fs::write(&blocker, "x").unwrap();
+    let svc = service(
+        config(relay, "", &dir.path().join("absent.json")),
+        ServicePower::open(Some(blocker.join("bkshading-state.json"))),
+    )
+    .await;
+    let (code, _, e) = call(
+        svc.addr,
+        reqwest::Method::PUT,
+        "/api/state",
+        r#"{"state":"off"}"#,
+    )
+    .await;
+    assert_eq!(code, 500, "{e}");
+    assert!(svc.agg.power().is_on(), "nothing changed");
+}
+
+/// The tally task polls nothing while the service is off and clears the tally; on, it reads again.
+#[tokio::test]
+async fn off_stops_the_tally_polls_54() {
+    let dir = tempfile::tempdir().unwrap();
+    let polls = Arc::new(AtomicUsize::new(0));
+    async fn tally(State(p): State<Arc<AtomicUsize>>) -> (StatusCode, String) {
+        p.fetch_add(1, Ordering::SeqCst);
+        (
+            StatusCode::OK,
+            r#"{"pgm": 1, "pvw": 0, "obs_connected": true}"#.into(),
+        )
+    }
+    let app = Router::new()
+        .route("/state", get(tally))
+        .with_state(polls.clone());
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/state", l.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+
+    let power = Arc::new(ServicePower::open(Some(state_file(dir.path()))));
+    let agg = Arc::new(Aggregator::new("0.2.28").unwrap().with_power(power.clone()));
+    let (live_tx, _rx) = tokio::sync::watch::channel(Arc::new(Aggregate {
+        version: "t".into(),
+        tls: None,
+        off: false,
+        cameras: vec![],
+    }));
+    let live_tx = Arc::new(live_tx);
+    tokio::spawn(bkshading::tally::run(
+        url,
+        Duration::from_millis(20),
+        agg.clone(),
+        live_tx,
+    ));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while agg.tally().is_none() {
+        assert!(tokio::time::Instant::now() < deadline, "tally never read");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let seen = Mutex::new(None);
+    power
+        .change(bkshading_proto::rig::PowerState::Off, |s| {
+            *seen.lock().unwrap() = Some(s)
+        })
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let off_at = polls.load(Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        polls.load(Ordering::SeqCst),
+        off_at,
+        "no tally poll while off"
+    );
+    assert_eq!(agg.tally(), None, "the tally is cleared");
+
+    power
+        .change(bkshading_proto::rig::PowerState::On, |_| {})
+        .unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while agg.tally().is_none() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "tally not read again"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(polls.load(Ordering::SeqCst) > off_at);
+}

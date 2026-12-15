@@ -271,6 +271,10 @@ pub enum BleRefusal {
     NamesNotWritten,
     /// The Bluetooth scan failed (the relay log has the detail; since 0.2.25).
     ScanFailed,
+    /// The relay is switched off (shading#54): no Bluetooth action talks to the camera.
+    RelayOff,
+    /// The shading service is switched off (shading#54): nothing is forwarded to a relay.
+    ServiceOff,
     /// Anything else (the relay / service log has the detail).
     #[serde(other)]
     Other,

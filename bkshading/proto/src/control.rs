@@ -43,6 +43,7 @@ pub fn control_status(state: Option<&RelayState>) -> ControlStatus {
         Some(OfflineReason::NoCameraLink) => ControlStatus::NoCameraLink,
         Some(OfflineReason::CameraNotAnswering) => ControlStatus::CameraNotAnswering,
         Some(OfflineReason::RestOff) => ControlStatus::RestOff,
+        Some(OfflineReason::RelayOff) => ControlStatus::RelayOff,
         Some(OfflineReason::Unknown) | None => ControlStatus::CameraOffline,
     }
 }

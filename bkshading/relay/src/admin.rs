@@ -452,6 +452,12 @@ impl BleAdmin {
     }
 
     /// The relay's own Bluetooth link (BLE transport), paused during a pairing.
+    /// A pairing, a scan, a name write or a transport switch is running (shading#54: the relay's
+    /// on/off waits for it).
+    pub fn busy(&self) -> bool {
+        self.shared.lock().busy
+    }
+
     pub fn set_link(&self, link: Arc<dyn LinkPause>) {
         *self.link.lock().unwrap_or_else(|p| p.into_inner()) = Some(link);
     }

@@ -18,6 +18,7 @@ use anyhow::Result;
 use bkshading_proto::bluetooth::RelayTransport;
 use bkshading_relay::admin::{rootfs::SystemRoot, BleAdmin, BleRadio, LinkPause};
 use bkshading_relay::http::Backend;
+use bkshading_relay::power::{machine_from_env, GatedLink, RelayPower, RigInfo, StateStore};
 use bkshading_relay::transport::{
     parse_camera_addr, parse_capture_fps_env, parse_min_read_interval_env, CameraLocator,
     CameraSession, DEFAULT_MIN_READ_INTERVAL_MS,
@@ -65,6 +66,26 @@ struct Args {
     /// `BKSHADING_BLE_ADDRESS`.
     #[arg(long, env = "BKSHADING_BLE_ADDRESS")]
     ble_address: Option<String>,
+
+    /// The machine identity file mediabox writes (rig-service contract v2, shading#54). When it is
+    /// there it names the machine in `GET /api/status`; else `--machine-name`.
+    #[arg(long, default_value = bkshading_proto::rig::MACHINE_FILE)]
+    machine_file: std::path::PathBuf,
+
+    /// The machine's rig name when no machine file names it (`cam2`, `cam3-shading`), never
+    /// derived from the hostname. Also read from `BKSHADING_MACHINE_NAME`.
+    #[arg(long, env = "BKSHADING_MACHINE_NAME")]
+    machine_name: Option<String>,
+
+    /// The machine's IPv4 addresses on the rig networks, comma-separated, with
+    /// `--machine-name`. Also read from `BKSHADING_MACHINE_ADDRESSES`.
+    #[arg(long, env = "BKSHADING_MACHINE_ADDRESSES")]
+    machine_addresses: Option<String>,
+
+    /// Where a handheld keeps its on/off (`PUT /api/state`, shading#54), written in a rw window
+    /// of the read-only root. A cambox is never switchable.
+    #[arg(long, default_value = bkshading_relay::power::RELAY_STATE_FILE)]
+    state_file: std::path::PathBuf,
 
     #[command(subcommand)]
     command: Option<Command>,
@@ -133,6 +154,28 @@ async fn main() -> Result<()> {
         transport = ?args.transport,
         "bkshading-relay starting"
     );
+    // shading#54: the on/off. A handheld keeps it in its state file; a cambox is never switchable
+    // (its root and its relay lifecycle are camera-box's).
+    let handheld = bkshading_relay::admin::admin_allowed(std::path::Path::new(
+        bkshading_relay::admin::CAMBOX_MARKER,
+    ));
+    let power = Arc::new(if handheld {
+        RelayPower::open(StateStore {
+            path: args.state_file.clone(),
+            root: Arc::new(SystemRoot),
+            ro_retry: bkshading_relay::admin::rootfs::ro_retry(),
+        })
+    } else {
+        RelayPower::fixed(bkshading_relay::power::CAMBOX_NOT_SWITCHABLE)
+    });
+    let rig = RigInfo {
+        machine_file: args.machine_file.clone(),
+        machine_config: machine_from_env(
+            args.machine_name.as_deref(),
+            args.machine_addresses.as_deref(),
+        ),
+        ..RigInfo::new(VERSION)
+    };
     let mut link: Option<Arc<dyn LinkPause>> = None;
     let backend: Backend = match args.transport {
         TransportArg::Rest => {
@@ -181,12 +224,16 @@ async fn main() -> Result<()> {
         Arc::new(SystemRoot),
     );
     if let Some(l) = link {
-        admin.set_link(l);
+        // An off relay never connects: the link is paused before it comes up, and a pairing's
+        // resume leaves it paused while off (shading#54).
+        power.set_link(l.clone());
+        admin.set_link(Arc::new(GatedLink {
+            inner: l,
+            power: power.clone(),
+        }));
     }
     // A cambox serves no Bluetooth controls (no routes, `bluetooth: null`).
-    let admin = if bkshading_relay::admin::admin_allowed(std::path::Path::new(
-        bkshading_relay::admin::CAMBOX_MARKER,
-    )) {
+    let admin = if handheld {
         let admin = Arc::new(admin);
         // The configured camera's advertised name for the panel's connection line (BlueZ's
         // cache; blocking, so on its own thread, never delaying the start).
@@ -209,12 +256,15 @@ async fn main() -> Result<()> {
     // issue 1309: log the startup camera-detect result so the journal records, at boot, whether a
     // camera answers — the relay logs every write + online/offline transition from here on. (A
     // BLE link is still connecting at this point; it logs its own "link up".)
-    {
+    // An off relay reads nothing from its camera (shading#54).
+    if power.is_on() {
         let b = backend.clone();
         let detected = tokio::task::spawn_blocking(move || b.detect())
             .await
             .unwrap_or(None);
         tracing::info!(camera = ?detected, "startup camera detect");
+    } else {
+        tracing::info!("the relay is switched off: no startup camera detect");
     }
     // issue 808 (owner 28.10.2026): a handheld announces itself to the shading service instead of
     // the service dialling a fixed SBC address. A bad flag fails the start by name.
@@ -234,16 +284,22 @@ async fn main() -> Result<()> {
             anyhow::bail!("invalid relay id {id:?} for --register-url (set --relay-id)");
         }
         tracing::info!(id = %id, host = %target.host, port = target.port, "announcing to the shading service");
-        tokio::spawn(register::run(target, id, addr.port()));
+        let p = power.clone();
+        tokio::spawn(register::run(target, id, addr.port(), move || p.is_on()));
     }
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    let app = match admin {
-        Some(admin) => http::router_with_admin(backend, admin),
-        None => http::router(backend),
-    };
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    let mut api = http::RelayApi::new(backend).with_power(power).with_rig(rig);
+    if let Some(admin) = admin {
+        api = api.with_admin(admin);
+    }
+    // ConnectInfo: `PUT /api/state` logs its caller (shading#54).
+    axum::serve(
+        listener,
+        api.router()
+            .into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await?;
     Ok(())
 }
 

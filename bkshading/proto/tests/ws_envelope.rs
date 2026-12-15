@@ -13,6 +13,7 @@ fn state_envelope_is_internally_tagged_state() {
     let msg = ServerMsg::State(Aggregate {
         version: "1.7.0-dev.530".into(),
         tls: None,
+        off: false,
         cameras: vec![],
     });
     let json = serde_json::to_string(&msg).unwrap();
@@ -37,6 +38,7 @@ fn state_envelope_round_trips() {
     let msg = ServerMsg::State(Aggregate {
         version: "v".into(),
         tls: None,
+        off: false,
         cameras: vec![],
     });
     let json = serde_json::to_string(&msg).unwrap();

@@ -49,6 +49,8 @@ pub struct Store {
     pub theme_mode: RwSignal<ThemeMode>,
     /// The service's HTTPS state (shading#41), `None` without `[tls]`.
     pub tls: RwSignal<Option<TlsStatus>>,
+    /// The service is switched off in dcontroller (shading#54): it polls no camera.
+    pub service_off: RwSignal<bool>,
 }
 
 impl Store {
@@ -71,6 +73,7 @@ impl Store {
             card_layout: RwSignal::new(CardLayout::default()),
             theme_mode: RwSignal::new(ThemeMode::default()),
             tls: RwSignal::new(None),
+            service_off: RwSignal::new(false),
         }
     }
 
@@ -140,6 +143,9 @@ impl Store {
         }
         if self.tls.with_untracked(|t| *t != agg.tls) {
             self.tls.set(agg.tls);
+        }
+        if self.service_off.get_untracked() != agg.off {
+            self.service_off.set(agg.off);
         }
         if !self.heard.get_untracked() {
             self.heard.set(true);

@@ -13,6 +13,5 @@ path = "src/lib.rs"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
-
-[dev-dependencies]
+# shading#54: the machine identity file and the persisted on/off are JSON.
 serde_json = "1"

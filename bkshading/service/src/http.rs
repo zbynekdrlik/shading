@@ -21,8 +21,10 @@ use bkshading_proto::bluetooth::{
     BleActionAnswer, BleNameRequest, BlePairRequest, BlePinRequest, TransportRequest,
 };
 use bkshading_proto::layout::{LayoutDoc, LayoutPut};
+use bkshading_proto::rig::{parse_state, ChangeError, PowerState};
 use bkshading_proto::wire::{
-    Aggregate, RelayState, ServerMsg, SetRequest, CAMERA_STATUS_HEADER, NOT_APPLIED_REASON_HEADER,
+    Aggregate, NotAppliedReason, RelayState, ServerMsg, SetRequest, CAMERA_STATUS_HEADER,
+    NOT_APPLIED_REASON_HEADER,
 };
 use rust_embed::RustEmbed;
 use tokio::sync::watch;
@@ -75,6 +77,8 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/", get(|| async { panel_file("index.html") }))
         .route("/api/version", get(version))
+        .route("/api/status", get(rig_status))
+        .route("/api/state", put(put_state))
         .route("/api/cameras", get(cameras))
         .route("/api/cameras/:id/params", put(set_params))
         .route("/api/cameras/:id/ble/pair", post(ble_pair))
@@ -289,6 +293,85 @@ pub fn panel_file(path: &str) -> Response {
         .into_response()
 }
 
+/// `GET /api/status` (rig-service contract v2, shading#54): app, version, run, health, machine,
+/// on/off. Polls no relay.
+async fn rig_status(State(state): State<AppState>) -> Response {
+    let s = state.clone();
+    match tokio::task::spawn_blocking(move || status_now(&s)).await {
+        Ok(st) => Json(st).into_response(),
+        Err(e) => error_json(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    }
+}
+
+fn status_now(state: &AppState) -> bkshading_proto::rig::RigStatus {
+    state.agg.power().status(
+        VERSION,
+        &crate::power::process_run_id(),
+        &state.config.machine_file,
+        state.config.machine.as_ref(),
+    )
+}
+
+fn error_json(status: StatusCode, text: &str) -> Response {
+    (status, Json(serde_json::json!({ "error": text }))).into_response()
+}
+
+/// `PUT /api/state {"state": "on"|"off"}` (shading#54): 202 + the status read back; 400 `{"error"}`
+/// for a bad body or a service that is not switchable; 409 while another change runs; 500 when the
+/// state file could not be written (nothing changed). Off disconnects the NDI previews at once and
+/// publishes the no-poll view to every panel; on lets the pump poll at its next tick. Every
+/// applied change is an INFO line with its caller. No token: the rig LAN is the trust boundary.
+async fn put_state(
+    State(state): State<AppState>,
+    peer: Option<ConnectInfo<std::net::SocketAddr>>,
+    body: axum::body::Bytes,
+) -> Response {
+    let caller = peer.map_or_else(|| "unknown".to_string(), |ConnectInfo(a)| a.to_string());
+    let want = match parse_state(&body) {
+        Ok(w) => w,
+        Err(e) => {
+            tracing::warn!(caller = %caller, error = %e, "PUT /api/state refused: bad body");
+            return error_json(StatusCode::BAD_REQUEST, &ChangeError::BadRequest(e).text());
+        }
+    };
+    let s = state.clone();
+    let changed = tokio::task::spawn_blocking(move || {
+        let previews = s.previews.clone();
+        s.agg.power().change(want, |now| {
+            previews.set_suspended(now == PowerState::Off);
+        })
+    })
+    .await;
+    let change = match changed {
+        Ok(Ok(c)) => c,
+        Ok(Err(e)) => {
+            tracing::warn!(caller = %caller, want = want.as_str(), error = %e.text(), "PUT /api/state not applied");
+            let code =
+                StatusCode::from_u16(e.http_status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+            return error_json(code, &e.text());
+        }
+        Err(e) => return error_json(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    };
+    if change.from == change.to {
+        tracing::info!(caller = %caller, state = change.to.as_str(), "service state unchanged (already in force)");
+    } else {
+        tracing::info!(caller = %caller, from = change.from.as_str(), to = change.to.as_str(), "service state changed");
+        if change.to == PowerState::Off {
+            // The tally is no longer followed, and every panel sees the off view now (no poll).
+            state.agg.set_tally(None);
+            let idle = state.agg.snapshot(&state.config, &state.previews).await;
+            state
+                .live_tx
+                .send_modify(|current| *current = Arc::new(idle));
+        }
+    }
+    let s = state.clone();
+    match tokio::task::spawn_blocking(move || status_now(&s)).await {
+        Ok(st) => (StatusCode::ACCEPTED, Json(st)).into_response(),
+        Err(e) => error_json(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    }
+}
+
 async fn version() -> Json<serde_json::Value> {
     Json(serde_json::json!({ "version": VERSION }))
 }
@@ -444,7 +527,17 @@ async fn set_transport(
 /// (unchanged), plus the additive `x-bkshading-reason` (and `x-bkshading-camera-status`) headers
 /// the relay gave, or `relay-unreachable` when the relay could not be reached (shading#17). Pure.
 pub fn forward_error_response(e: &anyhow::Error) -> Response {
-    let mut resp = (StatusCode::BAD_GATEWAY, e.to_string()).into_response();
+    // shading#54: a switched-off service sent nothing; that is a conflict with its state, not an
+    // upstream failure.
+    let off = e
+        .downcast_ref::<ForwardError>()
+        .is_some_and(|fe| fe.reason.as_deref() == Some(NotAppliedReason::ServiceOff.as_str()));
+    let status = if off {
+        StatusCode::CONFLICT
+    } else {
+        StatusCode::BAD_GATEWAY
+    };
+    let mut resp = (status, e.to_string()).into_response();
     if let Some(fe) = e.downcast_ref::<ForwardError>() {
         let headers = resp.headers_mut();
         if let Some(word) = fe.reason.as_deref() {

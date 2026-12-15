@@ -646,3 +646,21 @@ test("the service's HTTPS line follows Aggregate.tls and is absent without it (s
   await expect(line).toBeHidden();
   gate.assertClean();
 });
+
+test("a service switched off in dcontroller says so in the bar, and the line goes when on (shading#54)", async ({ page }) => {
+  const gate = consoleGate(page);
+  await openWith(page, 2);
+  const line = page.locator('[data-role="service-off"]');
+  // On: the push carries no `off` (the pre-0.2.28 shape): no line.
+  await expect(line).toBeHidden();
+  await pushState(page, { ...cams(2), off: true });
+  await expect(line).toBeVisible();
+  await expect(line).toHaveText("⚠ Shading je vypnutý (dcontroller)");
+  // A narrow phone bar still shows it (the version and HTTPS lines fold away there).
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(line).toBeVisible();
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await pushState(page, cams(2));
+  await expect(line).toBeHidden();
+  gate.assertClean();
+});

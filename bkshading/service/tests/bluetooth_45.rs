@@ -302,6 +302,7 @@ async fn scan_rename_and_cancel_pass_the_service_router_to_the_relay_45() {
     let (live_tx, live_rx) = tokio::sync::watch::channel(Arc::new(Aggregate {
         version: "test".into(),
         tls: None,
+        off: false,
         cameras: vec![],
     }));
     let registry = RelayRegistry::new();

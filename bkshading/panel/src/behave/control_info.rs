@@ -15,13 +15,14 @@ pub struct Info {
 }
 
 /// Every status that shows a warning (all but `Ok`).
-pub const ALL_NOT_OK: [ControlStatus; 6] = [
+pub const ALL_NOT_OK: [ControlStatus; 7] = [
     ControlStatus::RelayUnreachable,
     ControlStatus::RelayTooOld,
     ControlStatus::NoCameraLink,
     ControlStatus::CameraNotAnswering,
     ControlStatus::RestOff,
     ControlStatus::CameraOffline,
+    ControlStatus::RelayOff,
 ];
 
 /// How the rare "remote control not allowed" case is switched on (owner 27.11.2026, shading#14):
@@ -97,6 +98,19 @@ pub fn info_for(status: ControlStatus, transport: Transport) -> Option<Info> {
             title: "Kamera je pripojená, ale neodpovedá",
             cause: "Kamera je pripojená USB-C káblom, ale neodpovedá na ovládanie. Väčšinou sa ešte zapína.",
             step: NOT_ANSWERING_STEP,
+        },
+        // shading#54: dcontroller switched the relay off; it reads nothing from the camera.
+        ControlStatus::RelayOff if orange => Info {
+            badge: "⚠ Relay na Orange je vypnutý",
+            title: "Relay na Orange je vypnutý",
+            cause: "Relay na Orange (malý počítač na kamere) je vypnutý v dcontrolleri: kameru nečíta ani neovláda.",
+            step: "Zapni ho v dcontrolleri (mapa, tento Orange). Ak nevieš ako, povedz technikovi.",
+        },
+        ControlStatus::RelayOff => Info {
+            badge: "⚠ Relay v camboxe je vypnutý",
+            title: "Relay v camboxe je vypnutý",
+            cause: "Relay v camboxe je vypnutý v dcontrolleri: kameru nečíta ani neovláda.",
+            step: "Zapni ho v dcontrolleri (mapa, tento cambox). Ak nevieš ako, povedz technikovi.",
         },
         ControlStatus::RestOff => Info {
             badge: "⚠ Kamera nemá povolené riadenie",
