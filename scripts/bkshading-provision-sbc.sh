@@ -542,7 +542,7 @@ do_install() {
 
   install_gphoto2
   bkshading_sbc_journal_upload_package "$JU_BIN" "$APT_GET" || exit 1
-  bkshading_sbc_bluetooth_install "$APT_GET" "$SYSTEMCTL" "$DPKG_QUERY" || exit 1 # issue 1556
+  bkshading_sbc_bluetooth_install "$APT_GET" "$SYSTEMCTL" "$DPKG_QUERY" "$UNIT_DIR" || exit 1 # issue 1556
 
   # An SBC writes NO CAMERA_BOX_CAPTURE_FPS env (no appliance to derive from; a handheld has no grab
   # comparison). The predicate is the single source of truth; if it ever flips, this branch is where
@@ -974,7 +974,7 @@ do_check() {
   bkshading_sbc_remote_log_check "$JU_SCRIPT" "$JU_DROPIN" "$JU_BIN" "$SYSTEMCTL" || rc=1
   bkshading_sbc_clock_file_note "$FAKE_HWCLOCK"
   # (8) issue 1556: bluetoothd for the relay's Bluetooth transport + the bond kept by the ro root
-  bkshading_sbc_bluetooth_check "$SYSTEMCTL" "$DPKG_QUERY" "$FINDMNT" || rc=1
+  bkshading_sbc_bluetooth_check "$SYSTEMCTL" "$DPKG_QUERY" "$FINDMNT" "$UNIT_DIR" || rc=1
   # (9) issue 1556: the USB rescue console (skipped on a board with no USB device controller)
   bkshading_sbc_usb_console_check "$SYSTEMCTL" "$UNIT_DIR" || rc=1
 

@@ -175,6 +175,14 @@ bkshading_sbc_bluez_package() { printf '%s\n' bluez; }
 bkshading_sbc_bluetooth_unit() { printf '%s\n' bluetooth.service; }
 bkshading_sbc_bluetooth_state_dir() { printf '%s\n' /var/lib/bluetooth; }
 
+# Debian's bluetooth.service has ProtectSystem=strict: bluetoothd then holds its own read-only bind mount
+# of /var/lib/bluetooth in a private mount namespace, which the relay's `mount -o remount,rw /` window
+# never reaches, so the pairing ends BondNotStored (shading#45, live-proven on cam3-shading 15.12.2026).
+# `full` keeps /usr, /boot and /etc read-only for it but gives /var no mount of its own. A write probe from
+# the host passes either way; only one inside bluetoothd's namespace (`nsenter -t <pid> -m`) proves it.
+bkshading_sbc_bluetooth_dropin_path() { printf '%s\n' bluetooth.service.d/bkshading-bond-storage.conf; }
+bkshading_sbc_bluetooth_dropin_text() { printf '%s\n' '[Service]' 'ProtectSystem=full'; }
+
 # bkshading_sbc_bluez_installed DPKG_QUERY -> rc 0 when dpkg says the bluez package is installed.
 bkshading_sbc_bluez_installed() {
   # shellcheck disable=SC2016 # ${db:Status-Status} is dpkg-query's own field syntax, not a shell expansion
@@ -190,11 +198,14 @@ bkshading_sbc_bt_state_fs_ok() {
   return 0
 }
 
-# bkshading_sbc_bluetooth_install APT_GET SYSTEMCTL DPKG_QUERY -> install bluez when dpkg says it is missing
-# (and check it is there after apt), then enable bluetooth.service (enable-only, never started). rc 1 + a
-# named stderr line on a failure. The caller runs it in its rw window, before any board file is written.
+# bkshading_sbc_bluetooth_install APT_GET SYSTEMCTL DPKG_QUERY UNIT_DIR -> install bluez when dpkg says it is
+# missing (and check it is there after apt), write the bond-storage drop-in under UNIT_DIR, then enable
+# bluetooth.service (enable-only, never started: the caller's daemon-reload and the reboot load the
+# drop-in). rc 1 + a named stderr line on a failure. The caller runs it in its rw window, before any board
+# file is written.
 bkshading_sbc_bluetooth_install() {
-  local apt_get="$1" systemctl="$2" dpkg="$3" pkg unit
+  local apt_get="$1" systemctl="$2" dpkg="$3" dropin="$4/" pkg unit
+  dropin+="$(bkshading_sbc_bluetooth_dropin_path)"
   pkg="$(bkshading_sbc_bluez_package)"
   unit="$(bkshading_sbc_bluetooth_unit)"
   if bkshading_sbc_bluez_installed "$dpkg"; then
@@ -206,16 +217,27 @@ bkshading_sbc_bluetooth_install() {
     bkshading_sbc_bluez_installed "$dpkg" \
       || { echo "ERROR: $pkg still not installed after apt-get install (dpkg-query)" >&2; return 1; }
   fi
+  if [ "$(cat "$dropin" 2>/dev/null || true)" = "$(bkshading_sbc_bluetooth_dropin_text)" ]; then
+    echo "  $dropin already in place"
+  else
+    # `mv -T`: a directory in the file's place is an error, never a file moved into it
+    { mkdir -p "${dropin%/*}" && bkshading_sbc_bluetooth_dropin_text >"$dropin.new" \
+      && chmod 0644 "$dropin.new" && mv -fT "$dropin.new" "$dropin"; } \
+      || { rm -f "$dropin.new"; echo "ERROR: could not write $dropin" >&2; return 1; }
+    echo "  wrote $dropin (ProtectSystem=full: bluetoothd can store a bond in the relay's rw window)"
+  fi
   "$systemctl" enable "$unit" || { echo "ERROR: systemctl enable $unit failed" >&2; return 1; }
   echo "  enabled $unit (NOT started -- reboot to take effect; the relay pairs through it)"
 }
 
-# bkshading_sbc_bluetooth_check SYSTEMCTL DPKG_QUERY FINDMNT -> an OK row, or a FAIL row on stderr, for each
-# of: bluez installed, bluetooth.service enabled, the mount holding /var/lib/bluetooth (`findmnt --target`)
+# bkshading_sbc_bluetooth_check SYSTEMCTL DPKG_QUERY FINDMNT UNIT_DIR -> an OK row, or a FAIL row on stderr,
+# for each of: bluez installed, bluetooth.service enabled, the bond-storage drop-in byte-identical, the
+# mount holding /var/lib/bluetooth (`findmnt --target`)
 # keeps a bond across a reboot. rc 1 on any FAIL. bluetoothd's ACTIVE state is not graded (enable-only; the
 # relay's RelayState.bluetooth.supported shows it live).
 bkshading_sbc_bluetooth_check() {
-  local systemctl="$1" dpkg="$2" findmnt="$3" pkg unit dir en fs fail=0
+  local systemctl="$1" dpkg="$2" findmnt="$3" dropin="$4/" pkg unit dir en fs fail=0
+  dropin+="$(bkshading_sbc_bluetooth_dropin_path)"
   pkg="$(bkshading_sbc_bluez_package)"
   unit="$(bkshading_sbc_bluetooth_unit)"
   dir="$(bkshading_sbc_bluetooth_state_dir)"
@@ -230,6 +252,12 @@ bkshading_sbc_bluetooth_check() {
     echo "OK: $unit enabled"
   else
     echo "FAIL: $unit not enabled (is-enabled=${en:-<none>}) -- re-run --install" >&2
+    fail=1
+  fi
+  if [ "$(cat "$dropin" 2>/dev/null || true)" = "$(bkshading_sbc_bluetooth_dropin_text)" ]; then
+    echo "OK: $dropin (bluetoothd can store a bond in the relay's rw window)"
+  else
+    echo "FAIL: $dropin missing or differs (bluetoothd could not store the camera's bond) -- re-run --install" >&2
     fail=1
   fi
   fs="$("$findmnt" -n -o FSTYPE --target "$dir" 2>/dev/null || true)"
