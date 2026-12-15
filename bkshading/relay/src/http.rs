@@ -13,7 +13,7 @@ use axum::{
     routing::{get, post, put},
     Router,
 };
-use bkshading_proto::bluetooth::{BlePairRequest, BlePinRequest, TransportRequest};
+use bkshading_proto::bluetooth::{BleNameRequest, BlePairRequest, BlePinRequest, TransportRequest};
 use bkshading_proto::read::FpsNotSettable;
 use bkshading_proto::wire::{
     NotAppliedReason, RelayState, SetRequest, CAMERA_STATUS_HEADER, NOT_APPLIED_REASON_HEADER,
@@ -102,7 +102,8 @@ pub fn router(session: impl Into<Backend>) -> Router {
 }
 
 /// [`router`] plus the Bluetooth controls (shading#45): `POST /api/ble/pair`,
-/// `POST /api/ble/pin`, `PUT /api/transport`, and `RelayState.bluetooth` in every state.
+/// `POST /api/ble/pin`, `POST /api/ble/cancel`, `POST /api/ble/scan`, `PUT /api/ble/name`,
+/// `PUT /api/transport`, and `RelayState.bluetooth` in every state.
 pub fn router_with_admin(session: impl Into<Backend>, admin: Arc<BleAdmin>) -> Router {
     build(session.into(), Some(admin))
 }
@@ -115,6 +116,9 @@ fn build(backend: Backend, admin: Option<Arc<BleAdmin>>) -> Router {
         .route("/api/params", put(set_params))
         .route("/api/ble/pair", post(ble_pair))
         .route("/api/ble/pin", post(ble_pin))
+        .route("/api/ble/cancel", post(ble_cancel))
+        .route("/api/ble/scan", post(ble_scan))
+        .route("/api/ble/name", put(ble_name))
         .route("/api/transport", put(set_transport))
         .with_state(Shared { backend, admin })
 }
@@ -144,6 +148,38 @@ async fn ble_pin(State(s): State<Shared>, Json(req): Json<BlePinRequest>) -> Res
         return no_admin();
     };
     match tokio::task::spawn_blocking(move || admin.pin(&req)).await {
+        Ok((status, body)) => answer(status, body),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+async fn ble_cancel(State(s): State<Shared>) -> Response {
+    let Some(admin) = s.admin else {
+        return no_admin();
+    };
+    match tokio::task::spawn_blocking(move || admin.cancel()).await {
+        Ok((status, body)) => answer(status, body),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+async fn ble_scan(State(s): State<Shared>) -> Response {
+    let Some(admin) = s.admin else {
+        return no_admin();
+    };
+    // A scan takes seconds: off the runtime.
+    match tokio::task::spawn_blocking(move || admin.scan()).await {
+        Ok((status, body)) => answer(status, body),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+async fn ble_name(State(s): State<Shared>, Json(req): Json<BleNameRequest>) -> Response {
+    let Some(admin) = s.admin else {
+        return no_admin();
+    };
+    // The rw window: off the runtime.
+    match tokio::task::spawn_blocking(move || admin.set_name(&req)).await {
         Ok((status, body)) => answer(status, body),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }

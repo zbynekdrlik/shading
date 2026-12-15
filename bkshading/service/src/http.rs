@@ -18,7 +18,7 @@ use axum::{
     Router,
 };
 use bkshading_proto::bluetooth::{
-    BleActionAnswer, BlePairRequest, BlePinRequest, TransportRequest,
+    BleActionAnswer, BleNameRequest, BlePairRequest, BlePinRequest, TransportRequest,
 };
 use bkshading_proto::layout::{LayoutDoc, LayoutPut};
 use bkshading_proto::wire::{
@@ -79,6 +79,9 @@ pub fn router(state: AppState) -> Router {
         .route("/api/cameras/:id/params", put(set_params))
         .route("/api/cameras/:id/ble/pair", post(ble_pair))
         .route("/api/cameras/:id/ble/pin", post(ble_pin))
+        .route("/api/cameras/:id/ble/cancel", post(ble_cancel))
+        .route("/api/cameras/:id/ble/scan", post(ble_scan))
+        .route("/api/cameras/:id/ble/name", put(ble_name))
         .route("/api/cameras/:id/transport", put(set_transport))
         .route("/api/cameras/:id/preview.jpg", get(preview_jpg))
         .route("/api/preview/viewer", post(preview_viewer))
@@ -377,6 +380,46 @@ async fn ble_pin(
         &id,
         reqwest::Method::POST,
         "/api/ble/pin",
+        ble_body(&req),
+    )
+    .await
+}
+
+/// "Zrušiť": ends the Orange's running pairing (shading#45 v0.2.25).
+async fn ble_cancel(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    forward_ble(
+        &state,
+        &id,
+        reqwest::Method::POST,
+        "/api/ble/cancel",
+        serde_json::json!({}),
+    )
+    .await
+}
+
+/// "Hľadať znova": the Blackmagic cameras in the Orange's Bluetooth range (shading#45 v0.2.25).
+async fn ble_scan(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    forward_ble(
+        &state,
+        &id,
+        reqwest::Method::POST,
+        "/api/ble/scan",
+        serde_json::json!({}),
+    )
+    .await
+}
+
+/// The operator's own name for a Bluetooth camera, kept on the Orange (shading#45 v0.2.25).
+async fn ble_name(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(req): Json<BleNameRequest>,
+) -> Response {
+    forward_ble(
+        &state,
+        &id,
+        reqwest::Method::PUT,
+        "/api/ble/name",
         ble_body(&req),
     )
     .await

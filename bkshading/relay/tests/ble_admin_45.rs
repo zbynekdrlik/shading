@@ -1,279 +1,26 @@
 //! shading#45 (owner ROZHODNUTÉ 14.12.2026): pairing the camera by the PIN typed in the panel and
 //! switching the Orange between USB and Bluetooth, with the bond and relay.env written inside a
-//! rw window of the read-only root. The seams replaced here: the root (a fake mount table, no
-//! root needed), the BlueZ radio (a fake camera that shows a PIN), the relay's own link (records
-//! pause / resume) and the restart hook. relay.env is a real file in a temp dir.
+//! rw window of the read-only root. The seams replaced here (`ble_fakes`): the root (a fake mount
+//! table, no root needed), the BlueZ radio (a fake camera that shows a PIN), the relay's own link
+//! (records pause / resume) and the restart hook. relay.env is a real file in a temp dir.
 
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use bkshading_proto::bluetooth::{
-    BleCamera, BlePairRequest, BlePinRequest, BleRefusal, PairingError, PairingPhase,
-    RelayTransport, TransportRequest,
+    BleCamera, BlePairRequest, BleRefusal, PairingError, PairingPhase, RelayTransport,
+    TransportRequest,
 };
 use bkshading_relay::admin::rootfs::with_rw_root;
-use bkshading_relay::admin::rootfs::{RootFs, RootMode};
+use bkshading_relay::admin::rootfs::RootMode;
 use bkshading_relay::admin::{
-    admin_allowed, cameras_in_range, pair_outcome, AdminTiming, BleAdmin, BleRadio, LinkPause,
-    PairAttempt, PairFailure, PinGate, ScannedDevice,
+    admin_allowed, cameras_in_range, pair_outcome, AdminTiming, BleAdmin, BleRadio, PairAttempt,
+    PairFailure, ScannedDevice,
 };
 
-const CAM: &str = "B4:E3:F9:4B:12:08";
-const PIN: u32 = 123_456;
-
-/// A mount table: the root's mode, what remount does, every call recorded.
-#[derive(Default)]
-struct FakeRoot {
-    mode: Mutex<Option<RootMode>>,
-    /// remount,rw fails.
-    rw_fails: bool,
-    /// How many remount,ro calls fail (busy) before one works; `u32::MAX` = never.
-    ro_fails: AtomicU32,
-    calls: Mutex<Vec<String>>,
-}
-
-impl FakeRoot {
-    fn ro() -> Arc<Self> {
-        Arc::new(FakeRoot {
-            mode: Mutex::new(Some(RootMode::Ro)),
-            ..Default::default()
-        })
-    }
-    fn now(&self) -> Option<RootMode> {
-        *self.mode.lock().unwrap()
-    }
-    fn calls(&self) -> Vec<String> {
-        self.calls.lock().unwrap().clone()
-    }
-}
-
-impl RootFs for FakeRoot {
-    fn mode(&self) -> Result<RootMode, String> {
-        self.now().ok_or_else(|| "unreadable".to_string())
-    }
-    fn remount(&self, mode: RootMode) -> Result<(), String> {
-        self.calls.lock().unwrap().push(format!("{mode:?}"));
-        match mode {
-            RootMode::Rw if self.rw_fails => Err("read-only device".into()),
-            RootMode::Ro if self.ro_fails.load(Ordering::SeqCst) > 0 => {
-                let left = self.ro_fails.load(Ordering::SeqCst);
-                if left != u32::MAX {
-                    self.ro_fails.store(left - 1, Ordering::SeqCst);
-                }
-                Err("mount point is busy".into())
-            }
-            m => {
-                *self.mode.lock().unwrap() = Some(m);
-                Ok(())
-            }
-        }
-    }
-}
-
-/// The camera: shows its PIN, takes only `PIN`; records the root mode and the link while pairing.
-struct FakeRadio {
-    root: Arc<FakeRoot>,
-    link: Arc<FakeLink>,
-    seen: bool,
-    scan: Vec<BleCamera>,
-    pairs: AtomicUsize,
-    /// (root mode, link paused) at the PIN moment.
-    during: Mutex<Vec<(Option<RootMode>, bool)>>,
-    bond_on_disk: bool,
-    /// The radio glue panics at the PIN moment (a bug in it).
-    panics: bool,
-    /// The scan panics.
-    scan_panics: bool,
-    /// How long BlueZ takes to give up after the PIN wait ran out.
-    after_timeout: Duration,
-}
-
-impl FakeRadio {
-    fn new(root: Arc<FakeRoot>, link: Arc<FakeLink>) -> Arc<Self> {
-        Arc::new(FakeRadio {
-            root,
-            link,
-            seen: true,
-            scan: vec![cam(CAM, "Pocket Cinema Camera 4K")],
-            pairs: AtomicUsize::new(0),
-            during: Mutex::new(Vec::new()),
-            bond_on_disk: true,
-            panics: false,
-            scan_panics: false,
-            after_timeout: Duration::ZERO,
-        })
-    }
-}
-
-impl BleRadio for FakeRadio {
-    fn pair(&self, address: &str, pin: Arc<PinGate>, timeout: Duration) -> Result<(), PairFailure> {
-        self.pairs.fetch_add(1, Ordering::SeqCst);
-        assert_eq!(address, CAM);
-        if !self.seen {
-            return Err(PairFailure::CameraNotFound("not seen".into()));
-        }
-        self.during
-            .lock()
-            .unwrap()
-            .push((self.root.now(), self.link.paused()));
-        if self.panics {
-            panic!("radio glue bug (test)");
-        }
-        match pin.wait(timeout) {
-            None => {
-                std::thread::sleep(self.after_timeout);
-                Err(PairFailure::PinTimeout)
-            }
-            Some(p) if p != PIN => Err(PairFailure::Rejected("AuthenticationFailed".into())),
-            Some(_) if !self.bond_on_disk => Err(PairFailure::BondNotStored("no key".into())),
-            Some(_) => Ok(()),
-        }
-    }
-    fn scan(&self, _secs: u64) -> Result<Vec<BleCamera>, String> {
-        if self.scan_panics {
-            panic!("scan glue bug (test)");
-        }
-        Ok(self.scan.clone())
-    }
-}
-
-#[derive(Default)]
-struct FakeLink {
-    events: Mutex<Vec<&'static str>>,
-}
-
-impl FakeLink {
-    fn paused(&self) -> bool {
-        self.events.lock().unwrap().last() == Some(&"pause")
-    }
-    fn events(&self) -> Vec<&'static str> {
-        self.events.lock().unwrap().clone()
-    }
-}
-
-impl LinkPause for FakeLink {
-    fn pause(&self) {
-        self.events.lock().unwrap().push("pause");
-    }
-    fn resume(&self) {
-        self.events.lock().unwrap().push("resume");
-    }
-}
-
-fn cam(a: &str, n: &str) -> BleCamera {
-    BleCamera {
-        address: a.into(),
-        name: n.into(),
-    }
-}
-
-fn env_dir() -> PathBuf {
-    static N: AtomicUsize = AtomicUsize::new(0);
-    let d = std::env::temp_dir().join(format!(
-        "bkshading-admin-45-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
-
-struct Rig {
-    admin: Arc<BleAdmin>,
-    root: Arc<FakeRoot>,
-    link: Arc<FakeLink>,
-    radio: Arc<FakeRadio>,
-    env: PathBuf,
-    restarts: Arc<AtomicUsize>,
-}
-
-fn timing() -> AdminTiming {
-    AdminTiming {
-        pin_timeout: Duration::from_secs(5),
-        scan_secs: 0,
-        ro_retry: Duration::from_millis(1),
-    }
-}
-
-fn rig_with(
-    transport: RelayTransport,
-    address: Option<&str>,
-    root: Arc<FakeRoot>,
-    tweak: impl FnOnce(&mut FakeRadio),
-) -> Rig {
-    let link = Arc::new(FakeLink::default());
-    let mut radio = Arc::try_unwrap(FakeRadio::new(root.clone(), link.clone()))
-        .ok()
-        .unwrap();
-    tweak(&mut radio);
-    let radio = Arc::new(radio);
-    let env = env_dir().join("relay.env");
-    let restarts = Arc::new(AtomicUsize::new(0));
-    let r = restarts.clone();
-    let admin = BleAdmin::new(
-        transport,
-        address.map(str::to_string),
-        Some(radio.clone() as Arc<dyn BleRadio>),
-        root.clone(),
-    )
-    .with_env_file(&env)
-    .with_restart(Arc::new(move || {
-        r.fetch_add(1, Ordering::SeqCst);
-    }))
-    .with_timing(timing());
-    admin.set_link(link.clone());
-    Rig {
-        admin: Arc::new(admin),
-        root,
-        link,
-        radio,
-        env,
-        restarts,
-    }
-}
-
-fn rig(transport: RelayTransport) -> Rig {
-    rig_with(transport, Some(CAM), FakeRoot::ro(), |_| {})
-}
-
-fn phase(r: &Rig) -> Option<(PairingPhase, Option<PairingError>)> {
-    r.admin.view().pairing.map(|p| (p.phase, p.error))
-}
-
-fn wait_phase(r: &Rig, want: PairingPhase) -> (PairingPhase, Option<PairingError>) {
-    let t0 = Instant::now();
-    loop {
-        if let Some(p) = phase(r).filter(|p| p.0 == want) {
-            return p;
-        }
-        assert!(
-            t0.elapsed() < Duration::from_secs(5),
-            "no {want:?}, last {:?}",
-            phase(r)
-        );
-        std::thread::sleep(Duration::from_millis(2));
-    }
-}
-
-fn wait_done(r: &Rig) -> (PairingPhase, Option<PairingError>) {
-    let t0 = Instant::now();
-    loop {
-        if let Some(p) = r.admin.view().pairing.filter(|p| !p.running()) {
-            // `busy` drops right after the phase: let the job finish.
-            std::thread::sleep(Duration::from_millis(5));
-            return (p.phase, p.error);
-        }
-        assert!(t0.elapsed() < Duration::from_secs(5), "{:?}", phase(r));
-        std::thread::sleep(Duration::from_millis(2));
-    }
-}
-
-fn pin(r: &Rig, p: &str) -> (u16, Option<BleRefusal>) {
-    let (s, a) = r.admin.pin(&BlePinRequest { pin: p.into() });
-    (s, a.refusal)
-}
+mod ble_fakes;
+use ble_fakes::*;
 
 #[test]
 fn the_web_pin_pairs_the_camera_inside_a_rw_window_with_the_link_paused_45() {
@@ -472,11 +219,13 @@ fn a_pairing_needs_an_address_and_bluetooth_45() {
     assert_eq!((s, a.refusal), (409, Some(BleRefusal::NoAddress)));
     let (s, a) = r.admin.start_pairing(&BlePairRequest {
         address: Some("B4:E3:F9:4B:12".into()),
+        ..Default::default()
     });
     assert_eq!((s, a.refusal), (400, Some(BleRefusal::BadAddress)));
     // An explicit address works without one configured (lower case taken as upper).
     let (s, _) = r.admin.start_pairing(&BlePairRequest {
         address: Some(CAM.to_ascii_lowercase()),
+        ..Default::default()
     });
     assert_eq!(s, 202);
     wait_phase(&r, PairingPhase::WaitingForPin);
@@ -609,7 +358,8 @@ fn a_switch_on_a_root_that_cannot_go_rw_writes_nothing_and_stays_45() {
     assert_eq!(
         r.admin
             .start_pairing(&BlePairRequest {
-                address: Some(CAM.into())
+                address: Some(CAM.into()),
+                ..Default::default()
             })
             .0,
         202
@@ -671,7 +421,7 @@ fn the_http_api_serves_the_bluetooth_controls_45() {
     assert!(st.starts_with("HTTP/1.1 200"), "{st}");
     assert!(
         st.contains(&format!(
-            r#""bluetooth":{{"transport":"ble","address":"{CAM}","supported":true,"pairing":null}}"#
+            r#""bluetooth":{{"transport":"ble","address":"{CAM}","supported":true,"pairing":null,"customName":null,"advertisedName":null}}"#
         )),
         "{st}"
     );
@@ -729,6 +479,7 @@ fn nothing_starts_after_a_switch_that_restarts_the_relay_45() {
     assert_eq!((s, a.restarting), (200, true));
     let (s, a) = r.admin.start_pairing(&BlePairRequest {
         address: Some(CAM.into()),
+        ..Default::default()
     });
     assert_eq!((s, a.refusal), (409, Some(BleRefusal::Busy)));
     let (s, a) = r.admin.switch_transport(&TransportRequest {
@@ -749,7 +500,7 @@ fn a_switch_without_a_restart_frees_the_relay_45() {
         ble_address: Some(CAM.into()),
     });
     assert!(!a.restarting);
-    let (s, _) = r.admin.start_pairing(&BlePairRequest { address: None });
+    let (s, _) = r.admin.start_pairing(&BlePairRequest::default());
     assert_eq!(s, 202);
     wait_phase(&r, PairingPhase::WaitingForPin);
     assert_eq!(pin(&r, "123456").0, 202);
@@ -763,10 +514,7 @@ fn a_panicking_radio_leaves_the_root_ro_the_link_running_and_the_relay_free_45()
     let r = rig_with(RelayTransport::Ble, Some(CAM), FakeRoot::ro(), |c| {
         c.panics = true
     });
-    assert_eq!(
-        r.admin.start_pairing(&BlePairRequest { address: None }).0,
-        202
-    );
+    assert_eq!(r.admin.start_pairing(&BlePairRequest::default()).0, 202);
     assert_eq!(
         wait_done(&r),
         (PairingPhase::Failed, Some(PairingError::Other))
@@ -775,10 +523,7 @@ fn a_panicking_radio_leaves_the_root_ro_the_link_running_and_the_relay_free_45()
     assert_eq!(r.root.calls(), vec!["Rw", "Ro"]);
     assert_eq!(r.link.events(), vec!["pause", "resume"]);
     // Free again: a second pairing starts.
-    assert_eq!(
-        r.admin.start_pairing(&BlePairRequest { address: None }).0,
-        202
-    );
+    assert_eq!(r.admin.start_pairing(&BlePairRequest::default()).0, 202);
     wait_done(&r);
 }
 
@@ -828,14 +573,22 @@ fn a_scan_offers_only_cameras_heard_now_strongest_first_45() {
         camera_service: svc,
         rssi,
         connected: false,
+        paired: false,
     };
+    // Since 0.2.25 a camera also carries its RSSI / paired / connected: compare who and in which
+    // order.
+    let who = |v: Vec<BleCamera>| -> Vec<(String, String)> {
+        v.into_iter().map(|c| (c.address, c.name)).collect()
+    };
+    let pair = |a: &str| (a.to_string(), format!("n{a}"));
     let got = cameras_in_range(vec![
         dev("A", true, Some(-80)),
         dev("B", true, None),
         dev("C", false, Some(-40)),
         dev("D", true, Some(-55)),
     ]);
-    assert_eq!(got, vec![cam("D", "nD"), cam("A", "nA")]);
+    assert_eq!(got[0].rssi, Some(-55));
+    assert_eq!(who(got), vec![pair("D"), pair("A")]);
     assert!(cameras_in_range(vec![dev("B", true, None)]).is_empty());
     // A camera BlueZ still holds a link to (after the relay's restart) no longer advertises: it has
     // no RSSI, yet it is the camera right here, offered first.
@@ -844,7 +597,8 @@ fn a_scan_offers_only_cameras_heard_now_strongest_first_45() {
         ..dev("E", true, None)
     };
     let got = cameras_in_range(vec![dev("A", true, Some(-50)), held]);
-    assert_eq!(got, vec![cam("E", "nE"), cam("A", "nA")]);
+    assert!(got[0].connected);
+    assert_eq!(who(got), vec![pair("E"), pair("A")]);
 }
 
 /// Re-review: a PIN sent after the wait ran out (while BlueZ still gives up) is refused, never
@@ -870,10 +624,7 @@ fn a_pin_after_the_wait_ran_out_is_refused_45() {
         ),
         ..r
     };
-    assert_eq!(
-        r.admin.start_pairing(&BlePairRequest { address: None }).0,
-        202
-    );
+    assert_eq!(r.admin.start_pairing(&BlePairRequest::default()).0, 202);
     wait_phase(&r, PairingPhase::WaitingForPin);
     wait_phase(&r, PairingPhase::Checking);
     assert_eq!(pin(&r, "123456"), (409, Some(BleRefusal::NotWaitingForPin)));
@@ -897,10 +648,7 @@ fn a_panicking_switch_frees_the_relay_45() {
     }));
     assert!(caught.is_err());
     // Free again: a pairing starts.
-    assert_eq!(
-        r.admin.start_pairing(&BlePairRequest { address: None }).0,
-        202
-    );
+    assert_eq!(r.admin.start_pairing(&BlePairRequest::default()).0, 202);
     wait_phase(&r, PairingPhase::WaitingForPin);
     assert_eq!(pin(&r, "123456").0, 202);
     assert_eq!(wait_done(&r).0, PairingPhase::Paired);
@@ -912,10 +660,7 @@ fn a_panicked_pairing_that_left_the_root_rw_names_it_45() {
     let root = FakeRoot::ro();
     root.ro_fails.store(u32::MAX, Ordering::SeqCst);
     let r = rig_with(RelayTransport::Ble, Some(CAM), root, |c| c.panics = true);
-    assert_eq!(
-        r.admin.start_pairing(&BlePairRequest { address: None }).0,
-        202
-    );
+    assert_eq!(r.admin.start_pairing(&BlePairRequest::default()).0, 202);
     assert_eq!(
         wait_done(&r),
         (PairingPhase::Failed, Some(PairingError::RootLeftRw))

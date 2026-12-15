@@ -8,6 +8,13 @@
 
 use serde::{Deserialize, Serialize};
 
+/// How long a web pairing waits for the PIN the camera shows (and for the camera before it), in
+/// seconds. The relay's wait and the panel's countdown both read it.
+pub const PIN_TIMEOUT_S: u64 = 120;
+
+/// The longest custom camera name (characters) the panel may give a Bluetooth camera.
+pub const NAME_MAX_CHARS: usize = 32;
+
 /// How the relay reaches its camera right now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -48,6 +55,13 @@ pub struct RelayBluetooth {
     /// The pairing in progress, or the last one's result; `None` before the first.
     #[serde(default)]
     pub pairing: Option<BlePairing>,
+    /// The operator's own name for the camera at [`address`](Self::address) (since 0.2.25; the
+    /// camera's Bluetooth name cannot be changed on the camera).
+    #[serde(default)]
+    pub custom_name: Option<String>,
+    /// The name the camera at [`address`](Self::address) advertises, when BlueZ knows it (0.2.25).
+    #[serde(default)]
+    pub advertised_name: Option<String>,
 }
 
 /// One web pairing's progress.
@@ -113,6 +127,8 @@ pub enum PairingError {
     RootLeftRw,
     /// Paired, but the long term key is not on disk: it would be lost at the next power-off.
     BondNotStored,
+    /// The operator canceled it (`POST /api/ble/cancel`, since 0.2.25).
+    Canceled,
     /// Anything else (the relay log has the detail).
     #[serde(other)]
     Other,
@@ -124,6 +140,10 @@ pub enum PairingError {
 pub struct BlePairRequest {
     #[serde(default)]
     pub address: Option<String>,
+    /// After a stored bond, switch the relay to Bluetooth with this camera (relay.env, then a
+    /// restart), in the same read-write window as the pairing (since 0.2.25).
+    #[serde(default)]
+    pub connect: bool,
 }
 
 /// `POST /api/ble/pin`: the 6 digits the camera shows.
@@ -143,12 +163,39 @@ pub struct TransportRequest {
     pub ble_address: Option<String>,
 }
 
-/// A Blackmagic camera seen in a Bluetooth scan.
+/// `PUT /api/ble/name` (since 0.2.25): the operator's own name for the camera at `address`; an
+/// empty name removes it (the advertised name shows again).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BleNameRequest {
+    pub address: String,
+    pub name: String,
+}
+
+/// A Blackmagic camera seen in a Bluetooth scan. Every field after `name` arrived in 0.2.25
+/// (`POST /api/ble/scan`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BleCamera {
     pub address: String,
+    /// The name the camera advertises (empty when it has none).
     pub name: String,
+    /// The signal strength (dBm) heard during the scan; `None` for a connected camera (it stops
+    /// advertising).
+    #[serde(default)]
+    pub rssi: Option<i16>,
+    /// This Orange holds a bond with it (no PIN needed to connect).
+    #[serde(default)]
+    pub paired: bool,
+    /// BlueZ holds a link to it now.
+    #[serde(default)]
+    pub connected: bool,
+    /// The relay runs Bluetooth to this camera now.
+    #[serde(default)]
+    pub in_use: bool,
+    /// The operator's own name for it.
+    #[serde(default)]
+    pub custom_name: Option<String>,
 }
 
 /// The answer to each of the three actions. `ok: false` comes with a [`BleRefusal`]; a scan that
@@ -214,6 +261,10 @@ pub enum BleRefusal {
     NotHandheld,
     /// The service could not reach the block's relay.
     RelayUnreachable,
+    /// A custom name that is too long or has control characters (since 0.2.25).
+    BadName,
+    /// The camera names could not be written (since 0.2.25).
+    NamesNotWritten,
     /// Anything else (the relay / service log has the detail).
     #[serde(other)]
     Other,
@@ -234,4 +285,28 @@ pub fn parse_pin(raw: &str) -> Option<u32> {
     (digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_digit()))
         .then(|| digits.parse().ok())
         .flatten()
+}
+
+/// The custom name the operator typed, cleaned: trimmed, inner whitespace runs kept as typed.
+/// `Some("")` = remove the name; `None` = refused (longer than [`NAME_MAX_CHARS`] or a control
+/// character). Pure.
+pub fn clean_name(raw: &str) -> Option<String> {
+    let name = raw.trim();
+    (name.chars().count() <= NAME_MAX_CHARS && !name.chars().any(char::is_control))
+        .then(|| name.to_string())
+}
+
+/// The name a camera is shown by: the operator's own, else the advertised one, else its address.
+/// Pure.
+pub fn display_name<'a>(
+    custom: Option<&'a str>,
+    advertised: Option<&'a str>,
+    address: &'a str,
+) -> &'a str {
+    [custom, advertised]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|n| !n.is_empty())
+        .unwrap_or(address)
 }
