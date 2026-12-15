@@ -24,6 +24,12 @@ pub fn reason_text(reason: Option<NotAppliedReason>) -> &'static str {
         Some(NotAppliedReason::CameraNotAnswering) => "Kamera neodpovedá",
         Some(NotAppliedReason::CameraOffline) => "Kamera je offline, nič sa nezapísalo",
         Some(NotAppliedReason::RelayUnreachable) => "Relé kamery je nedostupné",
+        Some(NotAppliedReason::RelayOff) => {
+            "Relé kamery je vypnuté (v dcontrolleri), nič sa nezapísalo"
+        }
+        Some(NotAppliedReason::ServiceOff) => {
+            "Shading je vypnutý (v dcontrolleri), nič sa neodoslalo"
+        }
         Some(NotAppliedReason::Unknown) | None => NOT_APPLIED_TITLE,
     }
 }

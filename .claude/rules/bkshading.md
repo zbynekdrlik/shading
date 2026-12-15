@@ -2200,3 +2200,37 @@ cert info, token file, TlsState, start), acme.rs (+ acme/double.rs, acme/tests.r
 - **cargo deny** runs in CI (`deny` job, needed by `release`) from `deny.toml`; ignored advisories
   are unmaintained-only, each with its reason. Run `cargo deny --locked check` before pushing a
   dependency change.
+
+## Rig-service contract v2: `GET /api/status`, `PUT /api/state` (shading#54, v0.2.28)
+- Both services speak dcontroller's contract (`docs/rig-service-contract.md` in dcontroller) §1.1,
+  §2, §3, §5. The wire shape lives ONCE in `bkshading-proto::rig` (`RigStatus`, `PowerSwitch`,
+  `resolve_machine`, `parse_state`); each crate only does its own file I/O (`relay/src/power.rs`,
+  `service/src/power.rs`). §1.2-1.4 (config/schema/sources) and §4 (machine service) are NOT done.
+- Machine: `/etc/mediabox/machine.json` wins, else relay.env `BKSHADING_MACHINE_NAME` +
+  `BKSHADING_MACHINE_ADDRESSES` / service `[machine]`. Never the hostname; none = no `machine` +
+  `health: warn`. The file is read per status call (mediabox may write it later).
+- Off gates live where every path passes: relay = the HTTP handlers (`/api/state` answers
+  `offlineReason: relay-off` with no camera read, `/api/params` 502 `relay-off`, BLE pair/scan/
+  transport 409 `relay-off`), the BLE link via `RelayPower::set_link` + `GatedLink` (a pairing's
+  resume cannot reconnect an off relay), `register::run`'s `active` closure. Service = the pump
+  (`continue` while off), `Aggregator::snapshot_timed` (no poll, `Aggregate.off`), `forward_set` /
+  `forward_ble`, `tally::run`, `PreviewStore::set_suspended`.
+- Persistence: service `bkshading-state.json` next to `--config` (no config = not switchable);
+  Orange `/etc/bkshading/relay-state.json` in a `with_rw_root` window; **cambox never switchable**
+  (camera-box owns its root + lifecycle). Decision + rejected alternatives: shading#54 design
+  comment. A relay.env line was rejected: camera-box grades relay.env byte for byte.
+- **Off is checked under the channel's lock, not only at the pump tick:** `publish_snapshot` and
+  `push_camera_update` drop a view polled while on once the switch reads off (a poll in flight
+  at the PUT would otherwise overwrite the off view, and the parked pump never corrects it). The
+  relay's BLE pair / scan / transport RESERVE `busy` through `BleAdmin`'s start gate
+  (`StartGate` = `RelayPower::while_on`, set by `RelayApi::router`), so an off cannot land between
+  the on-check and `busy`; the action itself runs outside the gate, so a `PUT /api/state` during
+  it gets the contract's 400 and a second action `busy` at once (review findings, PR 58). The
+  tally loop resets its tracker on `ServicePower::flips()`, not on a sampled state.
+- A switched-off relay maps to `ControlStatus::CameraOffline` (shading#39: never a new value); the
+  panel's `info_of` picks "Relay na Orange je vypnutý" from `state.offlineReason == relay-off`.
+- `PUT /api/state` caller = `ConnectInfo` peer: the relay `main` now serves with
+  `into_make_service_with_connect_info`; a test router without it logs `caller=unknown`.
+- Tests: `relay/tests/rig_status_54.rs` (fake camera `seen()` count proves no read while off),
+  `service/tests/rig_status_54.rs` (counting stub relay + tally), panel E2E `theme.spec.js`
+  "switched off in dcontroller".

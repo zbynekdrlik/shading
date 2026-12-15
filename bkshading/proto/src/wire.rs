@@ -229,6 +229,12 @@ pub enum NotAppliedReason {
     /// A failed write: the service cannot reach the camera's relay (no answer, not registered).
     /// Sent by the service, never by a relay.
     RelayUnreachable,
+    /// A failed write: the relay is switched off (`PUT /api/state`, shading#54); nothing was
+    /// written. Sent by a relay since 0.2.28.
+    RelayOff,
+    /// A failed write: the shading service is switched off (shading#54); nothing was sent to the
+    /// relay. Sent by the service since 0.2.28.
+    ServiceOff,
     /// A reason this reader does not know (a newer relay). Never sent.
     #[serde(other)]
     Unknown,
@@ -254,6 +260,8 @@ impl NotAppliedReason {
             NotAppliedReason::CameraNotAnswering => "camera-not-answering",
             NotAppliedReason::CameraOffline => "camera-offline",
             NotAppliedReason::RelayUnreachable => "relay-unreachable",
+            NotAppliedReason::RelayOff => "relay-off",
+            NotAppliedReason::ServiceOff => "service-off",
             NotAppliedReason::Unknown => "unknown",
         }
     }
@@ -268,7 +276,7 @@ impl NotAppliedReason {
     }
 
     /// Every reason a relay or the service sends.
-    pub const KNOWN: [NotAppliedReason; 10] = [
+    pub const KNOWN: [NotAppliedReason; 12] = [
         NotAppliedReason::LensEnd,
         NotAppliedReason::NotControllable,
         NotAppliedReason::IrisNotFollowing,
@@ -279,6 +287,8 @@ impl NotAppliedReason {
         NotAppliedReason::CameraNotAnswering,
         NotAppliedReason::CameraOffline,
         NotAppliedReason::RelayUnreachable,
+        NotAppliedReason::RelayOff,
+        NotAppliedReason::ServiceOff,
     ];
 }
 
@@ -295,6 +305,9 @@ pub enum OfflineReason {
     /// Something answers HTTP at the camera's address, but not the REST API: a redirect (307), 404
     /// on every probe, or a web page. Live on PP cam7 with Web media manager OFF.
     RestOff,
+    /// The relay is switched off (`PUT /api/state`, shading#54): it reads nothing from the camera.
+    /// Since 0.2.28.
+    RelayOff,
     /// A reason this reader does not know (a newer relay). Never sent by this relay.
     #[serde(other)]
     Unknown,
@@ -629,6 +642,15 @@ pub struct Aggregate {
     /// a service without `[tls]` sends the pre-0.2.18 shape byte for byte).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tls: Option<TlsStatus>,
+    /// The service is switched off (`PUT /api/state`, shading#54): it polls no relay, so every
+    /// camera reads as not reached. Absent from the JSON while on (the pre-0.2.28 shape byte for
+    /// byte); the panel says it in its header.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub off: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 /// The state of the service's HTTPS name (shading#41): which name, until when its served

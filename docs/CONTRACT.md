@@ -397,6 +397,38 @@ UseDomains=no
   - `autoWb: true` now runs the camera's auto white balance.
   - A camera that refuses a write (e.g. 403 while auto exposure owns the iris) answers 502 with
     the camera's own status and text.
+- **Rig-service contract v2: the status and the on/off (since v0.2.28, shading#54, additive).**
+  dcontroller's contract (`zbynekdrlik/dcontroller` `docs/rig-service-contract.md`) §1.1, §2, §3
+  and §5. Two NEW routes; `GET /api/state` (`RelayState`), `PUT /api/params` and every other route
+  keep their shape and meaning.
+  - `GET /api/status` answers `{app: "bkshading-relay", version, run_id, contract: 2, health:
+    "ok"|"warn", problems: [text], machine?: {name, addresses}, state: "on"|"off", switchable}`.
+    It reads no camera.
+  - **The machine** comes from `/etc/mediabox/machine.json` (`{name, venue, addresses}`, written
+    by mediabox, camera-box#1602) when it is there (`--machine-file` moves it), else from relay.env:
+    the NEW optional keys `BKSHADING_MACHINE_NAME` (`--machine-name`) and
+    `BKSHADING_MACHINE_ADDRESSES` (comma-separated IPv4, `--machine-addresses`). The relay never
+    derives the name from its hostname: with neither, `machine` is left out and `health` is
+    `warn` with a problem naming both sources. A provisioning check that grades relay.env byte for
+    byte must accept those two keys when camera-box writes them.
+  - `PUT /api/state` `{"state": "on"|"off"}` answers 202 + the status read back; 400
+    `{"error"}` for a bad body, a relay that is not switchable, or a Bluetooth pairing / switch
+    in progress; 409 `{"error"}` while another change runs (nothing queues); 500 `{"error"}`
+    when the state could not be saved (nothing changed). No token: the rig LAN is the trust
+    boundary, as for every other route. Every applied change is one INFO journal line
+    `relay state changed caller=<peer> from=<s> to=<s>`.
+  - **Off** = no camera traffic: `GET /api/state` answers `online: false` with the NEW
+    `offlineReason` value `"relay-off"` (the existing "values may be added" rule) without a camera
+    read; `PUT /api/params` answers `502` with the NEW `x-bkshading-reason: relay-off`, nothing
+    written; `GET /api/detect` answers `{"camera": null}`; the Bluetooth link is released; the
+    Bluetooth pairing, scan and transport switch answer 409 with the NEW refusal `relay-off`; the
+    relay stops announcing itself to the service (`BKSHADING_REGISTER_URL`). The API stays up.
+  - **Off survives a restart and a reboot on the handheld Orange only:** the relay writes the NEW
+    file `/etc/bkshading/relay-state.json` (`{"state":"off"}`; missing = on; `--state-file`
+    moves it) inside the same rw/ro remount window as `ble-names.json`. A provisioning check must
+    leave that file alone. **A cambox relay is never switchable** (`switchable: false`, a PUT
+    answers 400): its read-only root and its lifecycle belong to camera-box (`rig-mode.sh`, the
+    box's machine service), and an off a reboot forgets would break the contract.
 - **Read-only root.** The relay writes nothing to disk at runtime, so it runs on a read-only root.
   The deploy procedure stays camera-box's (`scripts/bkshading-deploy-relay.sh`): rig-busy gated,
   stop a running relay before the swap, stage then atomic `mv`, close the root read-only through
@@ -516,6 +548,26 @@ UseDomains=no
   hide its WebView on GTK `visibility-notify-event` `fully-obscured` and show it on
   `unobscured` / `partially-obscured`: WebKitGTK alone reports a window under OBS as visible, so
   without it the kiosk behind OBS keeps the receivers connected.
+- **Rig-service contract v2: the status and the on/off (since v0.2.28, shading#54, additive).**
+  Two NEW routes on the service's port (8770); every existing route keeps its shape.
+  - `GET /api/status` answers `{app: "bkshading", version, run_id, contract: 2, health, problems,
+    machine?: {name, addresses}, state, switchable}`. It polls no relay.
+  - **The machine** comes from `/etc/mediabox/machine.json` when it is there (`--machine-file`
+    moves it), else from the NEW optional config table `[machine]` (`name = "strih-snv"`,
+    `addresses = ["10.77.8.10"]`, an optional `venue` as in machine.json; any other key is
+    refused at load, so `--check-config` catches a typo). Neither = no `machine`, `health: warn`.
+  - `PUT /api/state` answers as on the relay (202 / 400 / 409 / 500, INFO line `service state
+    changed caller=<peer> from=<s> to=<s>`). The state lives in the NEW file `bkshading-state.json` next to
+    `--config` (the layout file's rule; `--state-file` moves it); a service started without
+    either is not switchable. The file is written only by a PUT.
+  - **Off** = the service polls no relay (pump and `GET /api/cameras`), polls no tally, holds no
+    NDI preview receiver, and refuses the panel's writes (`PUT /api/cameras/<id>/params` answers
+    `409` with `x-bkshading-reason: service-off`) and Bluetooth actions (409, refusal
+    `service-off`) before they reach a relay. `Aggregate` (`/api/cameras`, `/ws`) carries the NEW
+    `off: true` while off and has no `off` key while on (the old shape byte for byte); the panel
+    says it in its bar. A switched-off relay keeps `CameraView.control: camera-offline` (no new
+    `ControlStatus` value); the panel reads the relay's `offlineReason: relay-off` for its text.
+    While off, `previewLive` is `false` for every camera.
 
 ## Not shading's
 

@@ -3,7 +3,7 @@
 //! (`CameraView.control`); the texts live here only (ported verbatim from the JS panel).
 
 use bkshading_proto::bluetooth::RelayTransport;
-use bkshading_proto::wire::{CameraView, ControlStatus, Transport};
+use bkshading_proto::wire::{CameraView, ControlStatus, OfflineReason, Transport};
 
 /// One status's texts. `cause` may hold `{version}` (the relay's version).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,6 +113,13 @@ pub fn info_of(cam: &CameraView) -> Option<Info> {
     if cam.control == ControlStatus::RelayUnreachable && cam.relay_refused {
         return Some(no_relay(cam.transport));
     }
+    let relay_off = cam
+        .state
+        .as_ref()
+        .is_some_and(|s| !s.online && s.offline_reason == Some(OfflineReason::RelayOff));
+    if relay_off {
+        return Some(ORANGE_RELAY_OFF);
+    }
     let on_bluetooth = cam.transport == Transport::SbcRelay
         && cam
             .state
@@ -129,6 +136,16 @@ pub fn info_of(cam: &CameraView) -> Option<Info> {
     }
     info_for(cam.control, cam.transport)
 }
+
+/// shading#54: the Orange's relay is switched off in dcontroller (its `offlineReason` is
+/// `relay-off`; the control status stays `camera-offline`, shading#39). Only an Orange is
+/// switchable: a cambox relay never reports it.
+pub const ORANGE_RELAY_OFF: Info = Info {
+    badge: "⚠ Relay na Orange je vypnutý",
+    title: "Relay na Orange je vypnutý",
+    cause: "Relay na Orange (malý počítač na kamere) je vypnutý v dcontrolleri: kameru nečíta ani neovláda.",
+    step: "Zapni ho v dcontrolleri (mapa, tento Orange). Ak nevieš ako, povedz technikovi.",
+};
 
 /// The texts for a device that answers while its relay does not run.
 fn no_relay(transport: Transport) -> Info {
@@ -221,7 +238,10 @@ mod tests {
             Transport::EthernetRest,
         ] {
             let every = ALL_NOT_OK.map(|s| info_for(s, t).unwrap());
-            for i in every.into_iter().chain([no_relay(t), ORANGE_NO_BLUETOOTH]) {
+            for i in every
+                .into_iter()
+                .chain([no_relay(t), ORANGE_NO_BLUETOOTH, ORANGE_RELAY_OFF])
+            {
                 for text in [i.badge, i.title, i.cause, i.step] {
                     assert!(!text.contains("Web media manager"), "{t:?}: {text}");
                 }
@@ -285,6 +305,36 @@ mod tests {
             Some("⚠ Kamera neodpovedá")
         );
         assert_eq!(badge("sbc-relay", "ble", "ok"), None);
+    }
+
+    #[test]
+    fn a_relay_switched_off_names_it_on_a_camera_offline_status_54() {
+        // shading#54: the service keeps `camera-offline` (no new ControlStatus, shading#39); the
+        // relay's own `offlineReason: relay-off` picks the text, on USB-C and on Bluetooth.
+        let view = |bt: &str, reason: &str| -> CameraView {
+            serde_json::from_value(serde_json::json!({
+                "id": "cam3", "label": "Cam 3", "transport": "sbc-relay", "hasPreview": false,
+                "reachable": true, "grabFps": null, "fpsSync": "unknown", "control": "camera-offline",
+                "state": {
+                    "online": false, "camera": null, "params": {}, "caps": null,
+                    "fpsSupported": false, "version": "0.2.28", "offlineReason": reason,
+                    "bluetooth": {"transport": bt, "supported": true}
+                }
+            }))
+            .unwrap()
+        };
+        for bt in ["rest", "ble"] {
+            assert_eq!(
+                info_of(&view(bt, "relay-off")).map(|i| i.badge),
+                Some("⚠ Relay na Orange je vypnutý"),
+                "{bt}"
+            );
+        }
+        assert_eq!(
+            info_of(&view("rest", "no-camera-link")).map(|i| i.badge),
+            Some("⚠ Orange nemá USB-C do kamery"),
+            "any other reason keeps its text"
+        );
     }
 
     #[test]

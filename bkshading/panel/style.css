@@ -78,6 +78,8 @@ button { font: inherit; color: inherit; }
 .ver { color: var(--dim); font-size: 15px; }
 .tls { color: var(--dim); font-size: 15px; white-space: nowrap; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .tls.bad { color: var(--bad-text); }
+/* shading#54: the service is switched off in dcontroller; never hidden on a narrow bar. */
+.svc-off { color: var(--bad-text); font-size: 15px; font-weight: 600; white-space: nowrap; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .conn { color: var(--ok); font-size: 15px; font-weight: 600; }
 .conn::before { content: "● "; }
 .conn.bad { color: var(--bad-text); }

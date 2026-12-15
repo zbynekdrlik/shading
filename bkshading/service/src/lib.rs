@@ -8,6 +8,7 @@ pub mod http;
 pub mod https;
 pub mod layout;
 pub mod monitor;
+pub mod power;
 pub mod preview;
 pub mod registry;
 pub mod tally;

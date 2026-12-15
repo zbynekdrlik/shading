@@ -54,10 +54,21 @@ struct Args {
     #[arg(long, value_name = "FILE")]
     layout_file: Option<PathBuf>,
 
+    /// Where the service keeps its on/off (`PUT /api/state`, rig-service contract v2,
+    /// shading#54). Default: `bkshading-state.json` next to `--config`; without either the service
+    /// is not switchable.
+    #[arg(long, value_name = "FILE")]
+    state_file: Option<PathBuf>,
+
+    /// mediabox's machine identity file (shading#54): when it is there it names the machine in
+    /// `GET /api/status`; else the config's `[machine]` table.
+    #[arg(long, value_name = "FILE", default_value = bkshading_proto::rig::MACHINE_FILE)]
+    machine_file: PathBuf,
+
     /// Load this config file, print `ok: <N> cameras` and exit 0, or exit non-zero naming the
     /// file and the reason. Starts nothing and binds no port: camera-box runs it from the pinned
     /// release on its generated strih seed (shading#1, docs/CONTRACT.md).
-    #[arg(long, value_name = "FILE", conflicts_with_all = ["config", "bind", "layout_file"])]
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["config", "bind", "layout_file", "state_file"])]
     check_config: Option<PathBuf>,
 }
 
@@ -91,13 +102,19 @@ async fn main() -> Result<()> {
     if let Some(bind) = args.bind {
         config.bind = bind;
     }
+    config.machine_file = args.machine_file.clone();
 
     let addr: SocketAddr = config.bind.parse()?;
 
     let config = Arc::new(config);
     // issue 808: relays that announce themselves (a handheld SBC on venue WiFi).
     let registry = bkshading::registry::RelayRegistry::new();
-    let agg = Arc::new(Aggregator::with_registry(VERSION, registry.clone())?);
+    // shading#54: the on/off, next to the config unless --state-file says otherwise.
+    let power = Arc::new(bkshading::power::ServicePower::open(
+        bkshading::power::state_path(args.state_file.as_deref(), args.config.as_deref()),
+    ));
+    let agg =
+        Arc::new(Aggregator::with_registry(VERSION, registry.clone())?.with_power(power.clone()));
     // shading#41: the HTTPS state exists before the first snapshot, so every push (the first
     // included) carries `tls`; its listener starts below, once the router exists.
     let tls_state = config.tls.as_ref().map(|tls| {
@@ -110,6 +127,8 @@ async fn main() -> Result<()> {
     // shared store the `preview.jpg` HTTP handler reads. Cameras without a preview name get
     // no worker (params-only blocks).
     let previews = bkshading::preview::start_all(&config);
+    // An off service never connects a preview receiver (shading#54).
+    power.apply_to_previews(&previews);
     let preview_workers = config
         .cameras
         .iter()
@@ -172,6 +191,11 @@ async fn main() -> Result<()> {
             ticker.tick().await; // consume the immediate first tick (channel is already seeded)
             loop {
                 ticker.tick().await;
+                // shading#54: a switched-off service polls no relay; `PUT /api/state` published
+                // the off view, and the pump resumes at the first tick after `on`.
+                if !agg.power().is_on() {
+                    continue;
+                }
                 cycle = cycle.wrapping_add(1);
                 let (fresh, polled_from) = agg.snapshot_timed(&config, &previews).await;
                 let snapshot = Arc::new(fresh);

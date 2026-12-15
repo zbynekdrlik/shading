@@ -143,6 +143,15 @@ pub fn Header() -> impl IntoView {
             >
                 {move || tls_line().map(|l| l.text).unwrap_or_default()}
             </span>
+            // shading#54: switched off in dcontroller; the cards then show no camera.
+            <span
+                class="svc-off"
+                data-role="service-off"
+                hidden=move || !store.service_off.get()
+                title="Shading je vypnutý v dcontrolleri: nečíta ani neovláda kamery. Zapni ho tam."
+            >
+                "⚠ Shading je vypnutý (dcontroller)"
+            </span>
             <span class="conn" class:bad=move || !store.connected() data-role="conn" id="conn-status">
                 {move || if store.connected() { "spojené" } else { "odpojené" }}
             </span>

@@ -40,7 +40,8 @@ pub fn stronger(a: OfflineReason, b: OfflineReason) -> OfflineReason {
         OfflineReason::RestOff => 3,
         OfflineReason::CameraNotAnswering => 2,
         OfflineReason::NoCameraLink => 1,
-        OfflineReason::Unknown => 0,
+        // Never a camera lookup's own reason (the HTTP layer answers it while off).
+        OfflineReason::RelayOff | OfflineReason::Unknown => 0,
     };
     if rank(b) > rank(a) {
         b

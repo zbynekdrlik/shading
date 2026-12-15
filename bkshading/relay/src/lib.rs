@@ -6,5 +6,6 @@
 
 pub mod admin;
 pub mod http;
+pub mod power;
 pub mod register;
 pub mod transport;

@@ -14,7 +14,7 @@
 //! stored frame stays for diagnostics.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -61,6 +61,9 @@ pub struct PreviewStore {
     demand_ms: Option<u64>,
     /// Wall-clock ms of the last viewer; 0 = none yet.
     viewer_ms: Arc<AtomicU64>,
+    /// The service is switched off (shading#54): nobody's frames are wanted, every receiver
+    /// disconnects.
+    suspended: Arc<AtomicBool>,
 }
 
 impl PreviewStore {
@@ -77,6 +80,17 @@ impl PreviewStore {
         }
     }
 
+    /// The service is switched off (`true`) or on again (shading#54): while off no frame is
+    /// wanted, whoever watches, so the workers drop their NDI receivers and park.
+    pub fn set_suspended(&self, off: bool) {
+        self.suspended.store(off, Ordering::SeqCst);
+    }
+
+    /// Whether the service is switched off (shading#54).
+    pub fn suspended(&self) -> bool {
+        self.suspended.load(Ordering::SeqCst)
+    }
+
     /// A viewer was seen at `now_ms` (a preview fetch, or the panel's viewer call).
     pub fn viewer_seen(&self, now_ms: u64) {
         // The newest call wins (a clock stepped back is followed, not ignored); at least 1, since 0
@@ -89,6 +103,9 @@ impl PreviewStore {
     /// seen (the stamp moves to the new time, so the window is never stretched by the step), never
     /// as an underflow.
     pub fn wanted(&self, now_ms: u64) -> bool {
+        if self.suspended.load(Ordering::SeqCst) {
+            return false;
+        }
         let Some(window) = self.demand_ms else {
             return true;
         };

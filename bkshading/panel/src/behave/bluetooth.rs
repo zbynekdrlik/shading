@@ -563,6 +563,8 @@ pub fn refusal_text(r: BleRefusal) -> &'static str {
         BleRefusal::BadName => "Meno môže mať najviac 32 znakov.",
         BleRefusal::NamesNotWritten => "Orange nevie uložiť meno kamery. Povedz technikovi.",
         BleRefusal::ScanFailed => "Hľadanie kamier zlyhalo. Skús znova.",
+        BleRefusal::RelayOff => "Relay na Orange je vypnutý (v dcontrolleri). Najprv ho tam zapni.",
+        BleRefusal::ServiceOff => "Shading je vypnutý (v dcontrolleri). Najprv ho tam zapni.",
         BleRefusal::Other => "Nepodarilo sa. Skús znova.",
     }
 }

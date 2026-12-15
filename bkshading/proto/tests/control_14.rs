@@ -122,3 +122,17 @@ fn camera_view_control_is_kebab_and_defaults_to_ok_14() {
     let back: CameraView = serde_json::from_str(older).unwrap();
     assert_eq!(back.control, ControlStatus::Ok);
 }
+
+/// shading#54: a switched-off relay is `camera-offline` for the service, never a new
+/// `ControlStatus` value (shading#39: an older open page would drop the whole push); the relay's
+/// own `offlineReason: relay-off` reaches the panel in the camera's state.
+#[test]
+fn a_switched_off_relay_is_camera_offline_with_its_own_reason_54() {
+    let st = offline("0.2.28", Some(OfflineReason::RelayOff));
+    assert_eq!(control_status(Some(&st)), ControlStatus::CameraOffline);
+    let json = serde_json::to_value(&st).unwrap();
+    assert_eq!(json["offlineReason"], "relay-off");
+    // A 0.2.27 service reads the new value as Unknown, never a parse failure.
+    let back: RelayState = serde_json::from_value(json).unwrap();
+    assert_eq!(back.offline_reason, Some(OfflineReason::RelayOff));
+}

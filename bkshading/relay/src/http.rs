@@ -7,7 +7,8 @@
 use std::sync::Arc;
 
 use axum::{
-    extract::State,
+    body::Bytes,
+    extract::{ConnectInfo, State},
     http::{HeaderName, HeaderValue, StatusCode},
     response::{IntoResponse, Json, Response},
     routing::{get, post, put},
@@ -15,11 +16,14 @@ use axum::{
 };
 use bkshading_proto::bluetooth::{BleNameRequest, BlePairRequest, BlePinRequest, TransportRequest};
 use bkshading_proto::read::FpsNotSettable;
+use bkshading_proto::rig::{parse_state, ChangeError};
 use bkshading_proto::wire::{
-    NotAppliedReason, RelayState, SetRequest, CAMERA_STATUS_HEADER, NOT_APPLIED_REASON_HEADER,
+    NotAppliedReason, OfflineReason, RelayState, SetRequest, CAMERA_STATUS_HEADER,
+    NOT_APPLIED_REASON_HEADER,
 };
 
 use crate::admin::BleAdmin;
+use crate::power::{RelayPower, RigInfo};
 use crate::transport::ble::{BleLinkError, BleSession};
 use crate::transport::rest::{CameraOffline, RestError};
 use crate::transport::{ApplyOutcome, CameraSession};
@@ -84,6 +88,10 @@ impl Backend {
 struct Shared {
     backend: Backend,
     admin: Option<Arc<BleAdmin>>,
+    /// The relay's on/off (shading#54); a router without one is always on, never switchable.
+    power: Arc<RelayPower>,
+    /// What `GET /api/status` reports about the relay itself (shading#54).
+    rig: Arc<RigInfo>,
 }
 
 impl Shared {
@@ -93,26 +101,86 @@ impl Shared {
         }
         st
     }
+
+    /// The state an off relay answers, read from nothing (shading#54).
+    fn off_state(&self) -> RelayState {
+        let mut st = RelayState::offline(self.backend.version());
+        st.offline_reason = Some(OfflineReason::RelayOff);
+        self.with_bluetooth(st)
+    }
 }
 
 /// Builds the relay router. `GET /healthz` liveness, `GET /api/detect` model probe,
-/// `GET /api/state` live shading state, `PUT /api/params` write.
+/// `GET /api/state` live shading state, `PUT /api/params` write, and the rig-service contract's
+/// `GET /api/status` + `PUT /api/state` (shading#54; this router is never switchable).
 pub fn router(session: impl Into<Backend>) -> Router {
-    build(session.into(), None)
+    RelayApi::new(session).router()
 }
 
 /// [`router`] plus the Bluetooth controls (shading#45): `POST /api/ble/pair`,
 /// `POST /api/ble/pin`, `POST /api/ble/cancel`, `POST /api/ble/scan`, `PUT /api/ble/name`,
 /// `PUT /api/transport`, and `RelayState.bluetooth` in every state.
 pub fn router_with_admin(session: impl Into<Backend>, admin: Arc<BleAdmin>) -> Router {
-    build(session.into(), Some(admin))
+    RelayApi::new(session).with_admin(admin).router()
 }
 
-fn build(backend: Backend, admin: Option<Arc<BleAdmin>>) -> Router {
+/// Everything the relay's router serves (shading#54 added the on/off and the status).
+pub struct RelayApi {
+    backend: Backend,
+    admin: Option<Arc<BleAdmin>>,
+    power: Arc<RelayPower>,
+    rig: Arc<RigInfo>,
+}
+
+impl RelayApi {
+    /// The camera routes only: no Bluetooth controls, always on, never switchable, the machine
+    /// from [`bkshading_proto::rig::MACHINE_FILE`].
+    pub fn new(session: impl Into<Backend>) -> Self {
+        let backend = session.into();
+        let rig = Arc::new(RigInfo::new(backend.version()));
+        RelayApi {
+            backend,
+            admin: None,
+            power: Arc::new(RelayPower::fixed("this relay has no state store")),
+            rig,
+        }
+    }
+
+    pub fn with_admin(mut self, admin: Arc<BleAdmin>) -> Self {
+        self.admin = Some(admin);
+        self
+    }
+
+    pub fn with_power(mut self, power: Arc<RelayPower>) -> Self {
+        self.power = power;
+        self
+    }
+
+    pub fn with_rig(mut self, rig: RigInfo) -> Self {
+        self.rig = Arc::new(rig);
+        self
+    }
+
+    pub fn router(self) -> Router {
+        if let Some(admin) = &self.admin {
+            // Camera-touching Bluetooth actions start only while the relay is on (shading#54).
+            admin.set_start_gate(self.power.clone());
+        }
+        build(Shared {
+            backend: self.backend,
+            admin: self.admin,
+            power: self.power,
+            rig: self.rig,
+        })
+    }
+}
+
+fn build(shared: Shared) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
         .route("/api/detect", get(detect))
-        .route("/api/state", get(state))
+        .route("/api/state", get(state).put(put_state))
+        .route("/api/status", get(status))
         .route("/api/params", put(set_params))
         .route("/api/ble/pair", post(ble_pair))
         .route("/api/ble/pin", post(ble_pin))
@@ -120,7 +188,70 @@ fn build(backend: Backend, admin: Option<Arc<BleAdmin>>) -> Router {
         .route("/api/ble/scan", post(ble_scan))
         .route("/api/ble/name", put(ble_name))
         .route("/api/transport", put(set_transport))
-        .with_state(Shared { backend, admin })
+        .with_state(shared)
+}
+
+/// `GET /api/status` (rig-service contract v2, shading#54): app, version, run, health, machine,
+/// on/off. Reads no camera.
+async fn status(State(s): State<Shared>) -> Response {
+    let (rig, power) = (s.rig.clone(), s.power.clone());
+    match tokio::task::spawn_blocking(move || rig.status(&power)).await {
+        Ok(st) => Json(st).into_response(),
+        Err(e) => error_json(500, &e.to_string()),
+    }
+}
+
+fn error_json(status: u16, text: &str) -> Response {
+    let code = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    (code, Json(serde_json::json!({ "error": text }))).into_response()
+}
+
+/// `PUT /api/state {"state": "on"|"off"}` (shading#54): 202 + the status read back; 400 `{"error"}`
+/// for a bad body, a relay that is not switchable, or a Bluetooth action in progress; 409 while
+/// another change runs; 500 when the state could not be saved (nothing changed). Every applied
+/// change is an INFO line with its caller. No token: the rig LAN is the trust boundary, as for
+/// every other route.
+async fn put_state(
+    State(s): State<Shared>,
+    peer: Option<ConnectInfo<std::net::SocketAddr>>,
+    body: Bytes,
+) -> Response {
+    let caller = peer.map_or_else(|| "unknown".to_string(), |ConnectInfo(a)| a.to_string());
+    let want = match parse_state(&body) {
+        Ok(w) => w,
+        Err(e) => {
+            tracing::warn!(caller = %caller, error = %e, "PUT /api/state refused: bad body");
+            return error_json(400, &ChangeError::BadRequest(e).text());
+        }
+    };
+    let shared = s.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let admin = shared.admin.clone();
+        let out = shared.power.change(want, |_| match &admin {
+            Some(a) if a.busy() => Err(
+                "a Bluetooth pairing or switch is running on this relay; try again when it ends"
+                    .into(),
+            ),
+            _ => Ok(()),
+        });
+        (out, shared.rig.status(&shared.power))
+    })
+    .await;
+    match result {
+        Ok((Ok(change), status)) => {
+            if change.from == change.to {
+                tracing::info!(caller = %caller, state = %change.to.as_str(), "relay state unchanged (already in force)");
+            } else {
+                tracing::info!(caller = %caller, from = %change.from.as_str(), to = %change.to.as_str(), "relay state changed");
+            }
+            (StatusCode::ACCEPTED, Json(status)).into_response()
+        }
+        Ok((Err(e), _)) => {
+            tracing::warn!(caller = %caller, want = %want.as_str(), error = %e.text(), "PUT /api/state not applied");
+            error_json(e.http_status(), &e.text())
+        }
+        Err(e) => error_json(500, &e.to_string()),
+    }
 }
 
 fn answer(status: u16, body: bkshading_proto::bluetooth::BleActionAnswer) -> Response {
@@ -136,7 +267,8 @@ async fn ble_pair(State(s): State<Shared>, Json(req): Json<BlePairRequest>) -> R
     let Some(admin) = s.admin else {
         return no_admin();
     };
-    // Starts a thread and answers at once; quick, but it takes locks: off the runtime.
+    // Off the runtime (locks, a scan, the rw window). While the relay is off the admin refuses
+    // it `relay-off` through its start gate (shading#54), with no change landing in between.
     match tokio::task::spawn_blocking(move || admin.start_pairing(&req)).await {
         Ok((status, body)) => answer(status, body),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
@@ -167,7 +299,8 @@ async fn ble_scan(State(s): State<Shared>) -> Response {
     let Some(admin) = s.admin else {
         return no_admin();
     };
-    // A scan takes seconds: off the runtime.
+    // Off the runtime (locks, a scan, the rw window). While the relay is off the admin refuses
+    // it `relay-off` through its start gate (shading#54), with no change landing in between.
     match tokio::task::spawn_blocking(move || admin.scan()).await {
         Ok((status, body)) => answer(status, body),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
@@ -189,7 +322,8 @@ async fn set_transport(State(s): State<Shared>, Json(req): Json<TransportRequest
     let Some(admin) = s.admin else {
         return no_admin();
     };
-    // A scan (seconds) and the rw window: off the runtime.
+    // Off the runtime (locks, a scan, the rw window). While the relay is off the admin refuses
+    // it `relay-off` through its start gate (shading#54), with no change landing in between.
     match tokio::task::spawn_blocking(move || admin.switch_transport(&req)).await {
         Ok((status, body)) => answer(status, body),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
@@ -201,6 +335,9 @@ async fn healthz() -> &'static str {
 }
 
 async fn detect(State(shared): State<Shared>) -> Json<serde_json::Value> {
+    if !shared.power.is_on() {
+        return Json(serde_json::json!({ "camera": null }));
+    }
     let s = shared.backend.clone();
     let camera = tokio::task::spawn_blocking(move || s.detect())
         .await
@@ -209,6 +346,9 @@ async fn detect(State(shared): State<Shared>) -> Json<serde_json::Value> {
 }
 
 async fn state(State(shared): State<Shared>) -> Json<RelayState> {
+    if !shared.power.is_on() {
+        return Json(shared.off_state());
+    }
     let s = shared.backend.clone();
     let st = tokio::task::spawn_blocking(move || s.read_state())
         .await
@@ -217,6 +357,19 @@ async fn state(State(shared): State<Shared>) -> Json<RelayState> {
 }
 
 async fn set_params(State(shared): State<Shared>, Json(req): Json<SetRequest>) -> Response {
+    if !shared.power.is_on() {
+        tracing::info!("PUT /api/params refused: the relay is switched off");
+        let mut resp = (
+            StatusCode::BAD_GATEWAY,
+            "the relay is switched off: nothing written",
+        )
+            .into_response();
+        resp.headers_mut().insert(
+            HeaderName::from_static(NOT_APPLIED_REASON_HEADER),
+            HeaderValue::from_static(NotAppliedReason::RelayOff.as_str()),
+        );
+        return resp;
+    }
     let s = shared.backend.clone();
     // issue 1309/1337: funnel through the single-flight FIFO gate so rapid SETs never write to the
     // camera at once. An `Applied` write returns 200 with the applied count AND the state read back

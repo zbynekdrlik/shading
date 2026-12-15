@@ -147,6 +147,7 @@ fn a_snapshot_older_than_a_write_keeps_the_written_shutter_verdict_47() {
     let agg = |shutter| Aggregate {
         version: "0.2.19".into(),
         tls: None,
+        off: false,
         cameras: vec![camera_view(
             &cfg.cameras[0],
             Some(online(Some(shutter))),

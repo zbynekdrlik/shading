@@ -22,6 +22,7 @@ use bkshading_proto::wire::{
 use bkshading_proto::wire::{NotAppliedReason, CAMERA_STATUS_HEADER, NOT_APPLIED_REASON_HEADER};
 
 use crate::config::{CameraConfig, ServiceConfig};
+use crate::power::ServicePower;
 use crate::preview::store::{wall_clock_ms, PreviewStore};
 use crate::registry::RelayRegistry;
 use crate::tally::{apply_tally, TallyState};
@@ -227,6 +228,8 @@ pub struct Aggregator {
     /// The service's HTTPS state (shading#41), `None` without `[tls]`: every snapshot carries
     /// its status as `Aggregate.tls`.
     tls: Arc<Mutex<Option<Arc<crate::tls::TlsState>>>>,
+    /// The service's on/off (shading#54): while off no relay is polled or written.
+    power: Arc<ServicePower>,
 }
 
 impl Aggregator {
@@ -257,7 +260,19 @@ impl Aggregator {
             last_write_done: Arc::new(Mutex::new(HashMap::new())),
             tally: Arc::new(Mutex::new(None)),
             tls: Arc::new(Mutex::new(None)),
+            power: Arc::new(ServicePower::default()),
         })
+    }
+
+    /// This aggregator with the service's on/off (shading#54).
+    pub fn with_power(mut self, power: Arc<ServicePower>) -> Self {
+        self.power = power;
+        self
+    }
+
+    /// The service's on/off (shading#54).
+    pub fn power(&self) -> &Arc<ServicePower> {
+        &self.power
     }
 
     /// Publishes a pump snapshot (shading#27, shading#25): under the channel's lock, so the view it
@@ -273,6 +288,15 @@ impl Aggregator {
         polled_from: Instant,
     ) {
         live_tx.send_modify(|current| {
+            // shading#54: a snapshot polled while on, published after `PUT /api/state off` landed,
+            // would overwrite the off view with stale cameras (the pump then parks). Read under the
+            // channel's lock: `put_state` publishes the off view under the same lock after the flip.
+            if !snapshot.off && !self.power.is_on() {
+                tracing::debug!(
+                    "pump snapshot dropped: the service was switched off while it polled"
+                );
+                return;
+            }
             let merged = merge_fresher(current, snapshot, polled_from, &self.last_writes());
             *current = Arc::new(apply_tally(&merged, self.tally().as_ref()));
         });
@@ -353,7 +377,13 @@ impl Aggregator {
         // Poll every relay CONCURRENTLY: /api/cameras latency is bounded by the SLOWEST relay
         // (~one client timeout), not the SUM — the normal M1 state has several relays down, and
         // each unreachable relay would otherwise burn a full connect timeout in series.
-        let states = futures::future::join_all(listed.iter().map(|cam| self.poll_state(cam))).await;
+        // shading#54: a switched-off service polls nothing (every camera reads not reached).
+        let off = !self.power.is_on();
+        let states = if off {
+            listed.iter().map(|_| Polled::default()).collect()
+        } else {
+            futures::future::join_all(listed.iter().map(|cam| self.poll_state(cam))).await
+        };
         // Read the clock AFTER the polls (up to one client timeout), so liveness is judged at the
         // moment the snapshot is published.
         let now_ms = wall_clock_ms();
@@ -363,7 +393,8 @@ impl Aggregator {
             .into_iter()
             .zip(states)
             .map(|(cam, polled)| {
-                let live = previews.is_live(&cam.id, now_ms, max_age_ms);
+                // An off service holds no preview receiver: a frame stored just before is not live.
+                let live = !off && previews.is_live(&cam.id, now_ms, max_age_ms);
                 let mut view = camera_view(cam, polled.state, live);
                 view.relay_refused = polled.refused;
                 view.registration = self.registry.view_for(&cam.address, now);
@@ -374,6 +405,7 @@ impl Aggregator {
             version: self.version.clone(),
             cameras,
             tls: self.tls_status(),
+            off,
         };
         (apply_tally(&agg, self.tally().as_ref()), polled_from)
     }
@@ -423,6 +455,15 @@ impl Aggregator {
         req: &SetRequest,
     ) -> anyhow::Result<Option<RelayState>> {
         let params = summarize_set_request(req);
+        if !self.power.is_on() {
+            tracing::info!(id = %cam.id, params = %params, "PUT /api/params refused: the service is switched off");
+            return Err(ForwardError {
+                message: "the shading service is switched off: nothing sent".into(),
+                reason: Some(NotAppliedReason::ServiceOff.as_str().to_string()),
+                camera_status: None,
+            }
+            .into());
+        }
         let Some(address) = self.registry.resolve_camera(
             &cam.address,
             cam.fallback_address.as_deref(),
@@ -517,6 +558,10 @@ impl Aggregator {
         path: &str,
         body: serde_json::Value,
     ) -> (u16, BleActionAnswer) {
+        if !self.power.is_on() {
+            tracing::info!(id = %cam.id, path, "Bluetooth action refused: the service is switched off");
+            return (409, BleActionAnswer::refused(BleRefusal::ServiceOff));
+        }
         if cam.transport != Transport::SbcRelay {
             tracing::warn!(id = %cam.id, path, transport = ?cam.transport,
                 "Bluetooth action refused: not a handheld (sbc-relay) block");

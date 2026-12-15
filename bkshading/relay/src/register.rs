@@ -136,12 +136,46 @@ pub fn outcome(result: &Result<u16, String>) -> Outcome {
     }
 }
 
-/// Announce forever, every [`REGISTER_INTERVAL`], logging each change of outcome once.
-pub async fn run(target: RegisterTarget, id: String, relay_port: u16) {
+/// Announce forever, every [`REGISTER_INTERVAL`], logging each change of outcome once; nothing
+/// while `active` says no (the relay is switched off, shading#54).
+pub async fn run(
+    target: RegisterTarget,
+    id: String,
+    relay_port: u16,
+    active: impl Fn() -> bool + Send + 'static,
+) {
+    run_every(target, id, relay_port, REGISTER_INTERVAL, active).await
+}
+
+/// [`run`] at `interval`.
+pub async fn run_every(
+    target: RegisterTarget,
+    id: String,
+    relay_port: u16,
+    interval: Duration,
+    active: impl Fn() -> bool + Send + 'static,
+) {
     let mut last: Option<Outcome> = None;
-    let mut ticker = tokio::time::interval(REGISTER_INTERVAL);
+    // Seeded from the state at start: a relay that boots persisted off logs that once here, not
+    // as a switch on its first tick.
+    let mut was_active = active();
+    if !was_active {
+        tracing::info!(id = %id, "relay is off: no announcements until it is switched on");
+    }
+    let mut ticker = tokio::time::interval(interval);
     loop {
         ticker.tick().await;
+        let now_active = active();
+        if now_active != was_active {
+            tracing::info!(id = %id, announcing = now_active, "relay switched {}: announcements {}",
+                if now_active { "on" } else { "off" },
+                if now_active { "resume" } else { "stop" });
+            was_active = now_active;
+            last = None;
+        }
+        if !now_active {
+            continue;
+        }
         let now = outcome(&announce_once(&target, &id, relay_port).await);
         if last.as_ref() != Some(&now) {
             match &now {
