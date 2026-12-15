@@ -397,6 +397,24 @@ fn a_pairing_record_is_ours_only_when_it_began_after_the_request_45() {
 }
 
 #[test]
+fn a_pairing_row_ignores_the_record_of_an_earlier_pairing_45() {
+    let old = pairing("paired", None, 60_000);
+    let fresh = pairing("waiting-for-pin", None, 300);
+    // This dialog pairs the row's camera: an older record reads as none.
+    assert_eq!(own_pairing(Some(&old), true, 1_000.0), None);
+    assert_eq!(own_pairing(Some(&fresh), true, 1_000.0), Some(&fresh));
+    // Nothing reads as Paired then, so a refused request can be started again.
+    assert_eq!(
+        pair_send(own_pairing(Some(&old), true, 1_000.0), "", false),
+        PairSend::Restart
+    );
+    assert_eq!(pair_send(Some(&old), "", false), PairSend::Wait);
+    // A row this dialog is not pairing shows the relay's record as it is.
+    assert_eq!(own_pairing(Some(&old), false, 1_000.0), Some(&old));
+    assert_eq!(own_pairing(None, true, 1_000.0), None);
+}
+
+#[test]
 fn only_a_paired_record_younger_than_the_request_closes_the_row_45() {
     // Asked 2.5 s ago: a `paired` 0.4 s old is this request's outcome.
     assert!(paired_now(Some(&pairing("paired", None, 400)), 2_500.0));

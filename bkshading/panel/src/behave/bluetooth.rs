@@ -289,6 +289,15 @@ pub fn pairing_is_ours(p: &BlePairing, elapsed_ms: f64) -> bool {
     p.running() || (p.age_ms as f64) <= elapsed_ms
 }
 
+/// The relay's record a row shows and acts on. While this dialog pairs the row's camera
+/// (`asked`, `elapsed_ms` since the request), a record older than the request is an earlier
+/// pairing's and reads as none: the row then says nothing yet instead of an old "Spárované", and
+/// "Spárovať a pripojiť" can start the pairing again after a refused request instead of waiting on
+/// a record that is not this one's.
+pub fn own_pairing(p: Option<&BlePairing>, asked: bool, elapsed_ms: f64) -> Option<&BlePairing> {
+    p.filter(|p| !asked || pairing_is_ours(p, elapsed_ms))
+}
+
 /// Whether the relay's record says the pairing this dialog asked for `elapsed_ms` ago ended
 /// paired (the row then closes). A `paired` record older than the request is an earlier
 /// pairing's: the relay keeps its last record, and the service's cached state can still carry the

@@ -234,10 +234,12 @@ test("a pairing record from before the tap never swallows Zrušiť's cancel (sha
       },
     },
   });
+  // The service polled the old record before the page opens, so its first push carries it.
+  const gets = async () => (await (await request.get(`${BLE_STUB}/__gets`)).json()).gets;
+  const before = await gets();
+  await expect.poll(gets).toBeGreaterThan(before);
   await page.goto(BLE_PANEL);
   const dialog = await openBluetooth(page);
-  // The service carries the old record to the panel before the tap (its poll runs every 2 s).
-  await page.waitForTimeout(2500);
   const k6 = row(dialog, POCKET_6K);
   await k6.locator('[data-role="ble-camera-pick"]').click();
   await expect(k6.locator('[data-role="ble-pair-wait"]')).toContainText("Kamera čaká na kód ešte");

@@ -353,8 +353,9 @@ Orange's OTG port gives a root shell, no network needed.
     `/etc/systemd/system/serial-getty@ttyGS0.service.d/autologin.conf`:
     `[Service]` `ExecStart=` then
     `ExecStart=-/sbin/agetty --autologin root --keep-baud 115200,57600,38400,9600 %I $TERM`.
-- **On the PC it shows up as `/dev/ttyACM0`**: `screen /dev/ttyACM0 115200` (or `picocom`), Enter,
-  root shell. Then fix the WiFi (`wpa_supplicant@wlan0`, section above) inside a rw window
+- **On the PC it is expected as `/dev/ttyACM0`** (the CDC-ACM gadget): `screen /dev/ttyACM0
+  115200` (or `picocom`), Enter, root shell. UNVERIFIED: no PC has been cabled to the OTG port yet
+  (#45 open line "Live proof: OTG port cabled to strih-snv"). Then fix the WiFi (`wpa_supplicant@wlan0`, section above) inside a rw window
   (`mount -o remount,rw /` … `mount -o remount,ro /`; the root is read-only).
 - **Only a board with a UDC** (`/sys/class/udc` non-empty) can do it; a board without one has no
   gadget port (skip it, never fail).

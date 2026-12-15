@@ -472,7 +472,9 @@ USB-C, so that ONE handheld's Orange Pi relay talks to the camera over Bluetooth
   - **A `paired` record older than the tap is not this tap's outcome** (`paired_now`, main CI run
     49530575682): the relay keeps its last record and the service's cached state can carry the
     previous one for a poll (2 s). The row closes only on a `paired` younger than the request
-    (`pairing_is_ours`); before, an old one cleared `pairing_for` and Zrušiť sent no cancel. The
+    (`pairing_is_ours`); before, an old one cleared `pairing_for` and Zrušiť sent no cancel. While
+    the dialog pairs a row, the row reads an older record as none (`own_pairing`): no old
+    "Spárované" text, and "Spárovať a pripojiť" can restart after a refused request. The
     stub ages its records like the relay (`_ble_phase_at`); `/__state` with a `bluetooth.pairing`
     keeps the injected `ageMs` (E2E "a pairing record from before the tap…").
   - **Stub gotcha:** `stub_relay.py`'s pairing timers carry the `/__reset` generation
