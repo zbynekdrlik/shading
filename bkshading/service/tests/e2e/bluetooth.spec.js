@@ -219,6 +219,37 @@ test("Zrušiť ends the pairing on the Orange; the Orange goes back to the USB-C
   gate.assertClean();
 });
 
+test("a pairing record from before the tap never swallows Zrušiť's cancel (shading#45, CI run 49530575682)", async ({ page, request }) => {
+  // The relay keeps its last pairing record: here the 6K's `paired` from a minute ago (an earlier
+  // pairing whose bond is gone, or the previous test's pairing still in the service's cached
+  // state). The panel took that old record for this tap's outcome, closed its pairing and sent no
+  // cancel, while the relay's new pairing kept its rw window open.
+  const gate = consoleGate(page);
+  const initial = await (await request.get(`${BLE_STUB}/api/state`)).json();
+  await request.post(`${BLE_STUB}/__state`, {
+    data: {
+      bluetooth: {
+        ...initial.bluetooth,
+        pairing: { phase: "paired", address: POCKET_6K, error: null, ageMs: 60000 },
+      },
+    },
+  });
+  await page.goto(BLE_PANEL);
+  const dialog = await openBluetooth(page);
+  // The service carries the old record to the panel before the tap (its poll runs every 2 s).
+  await page.waitForTimeout(2500);
+  const k6 = row(dialog, POCKET_6K);
+  await k6.locator('[data-role="ble-camera-pick"]').click();
+  await expect(k6.locator('[data-role="ble-pair-wait"]')).toContainText("Kamera čaká na kód ešte");
+  await k6.locator('[data-role="ble-pair-cancel"]').click();
+  await expect(k6.locator('[data-role="ble-pair-strip"]')).toHaveCount(0);
+  await expect.poll(async () => (await seen(request)).map((c) => c[0])).toContain("/api/ble/cancel");
+  await expect
+    .poll(async () => (await (await request.get(`${BLE_STUB}/api/state`)).json()).bluetooth.pairing)
+    .toMatchObject({ phase: "failed", error: "canceled" });
+  gate.assertClean();
+});
+
 test("a camera gets the operator's own name, shown in the list and on the block, kept by the Orange (shading#45)", async ({ page, request }) => {
   const gate = consoleGate(page);
   await page.goto(BLE_PANEL);
