@@ -40,6 +40,9 @@ pub struct Store {
     pub info_for: RwSignal<Option<String>>,
     /// The camera whose Bluetooth dialog is open (shading#45).
     pub ble_for: RwSignal<Option<String>>,
+    /// The Orange (camera id) the operator last paired or switched to Bluetooth, and when
+    /// (`Date.now()` ms): its block reads "pripája sa" meanwhile (shading#45).
+    pub ble_connecting: RwSignal<Option<(String, f64)>>,
     /// How the cards stand (shading#24), remembered per device.
     pub card_layout: RwSignal<CardLayout>,
     /// The colour mode for the room (shading#24), remembered per device.
@@ -64,6 +67,7 @@ impl Store {
             note_timer: StoredValue::new(NoteTimer::default()),
             info_for: RwSignal::new(None),
             ble_for: RwSignal::new(None),
+            ble_connecting: RwSignal::new(None),
             card_layout: RwSignal::new(CardLayout::default()),
             theme_mode: RwSignal::new(ThemeMode::default()),
             tls: RwSignal::new(None),
@@ -88,6 +92,12 @@ impl Store {
     pub fn camera_ids(&self) -> Vec<String> {
         self.cameras
             .with(|c| c.iter().map(|c| c.id.clone()).collect())
+    }
+
+    /// When the operator last paired or switched Orange `id` to Bluetooth (tracked).
+    pub fn connecting_since(&self, id: &str) -> Option<f64> {
+        self.ble_connecting
+            .with(|c| c.as_ref().filter(|(i, _)| i == id).map(|(_, t)| *t))
     }
 
     /// The camera `id` of the last push (tracked).

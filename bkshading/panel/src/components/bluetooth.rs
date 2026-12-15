@@ -15,11 +15,12 @@ use leptos::task::spawn_local;
 use crate::behave::block::is_online;
 use crate::behave::bluetooth::{
     answer_note, badge, camera_sub, camera_title, code_digits, configured_name, connect_text,
-    dialog_state, dialog_title, own_pairing, pair_send, paired_now, pairing_is_ours, pairing_of,
-    pairing_tone, pairing_wait_text, row_action, signal_bars, signal_title, usb_note, wrong_code,
-    Action, PairRequests, PairSend, RowAction, Tone, AWAY_TEXT, CANCEL, CODE_CHANGES, CONNECT,
-    DIALOG_SUB, PAIR_AND_CONNECT, PAIR_STEPS, RANGE_HINT, RENAME_TITLE, SAVE, SCANNING,
-    SCANNING_ROW, SCAN_AGAIN, TO_USB, WRONG_CODE,
+    controls, dialog_state, dialog_title, link_state, own_pairing, pair_send, paired_now,
+    pairing_is_ours, pairing_of, pairing_tone, pairing_wait_text, row_action, signal_bars,
+    signal_title, starts_connecting, usb_note, wrong_code, Action, Link, PairRequests, PairSend,
+    RowAction, Tone, AWAY_TEXT, CANCEL, CODE_CHANGES, CONNECT, DIALOG_SUB, PAIR_AND_CONNECT,
+    PAIR_STEPS, RANGE_HINT, RENAME_TITLE, SAVE, SCANNING, SCANNING_ROW, SCAN_AGAIN, TO_USB,
+    WRONG_CODE,
 };
 use crate::store::{net, Store};
 
@@ -70,12 +71,16 @@ impl Ui {
     fn b<T>(&self, f: impl FnOnce(&RelayBluetooth) -> T) -> Option<T> {
         self.shown.with(|s| s.as_ref().map(|s| f(&s.2)))
     }
-    /// The block's camera link lives (the relay reports `online`).
-    fn linked(&self) -> bool {
+    /// The block's camera link (the relay's `online`, its pairing, the operator's last step).
+    fn link(&self) -> Link {
         let Some(id) = self.store.ble_for.get() else {
-            return false;
+            return Link::Down;
         };
-        self.store.camera(&id).as_ref().is_some_and(is_online)
+        let cam = self.store.camera(&id);
+        let online = cam.as_ref().is_some_and(is_online);
+        let since = self.store.connecting_since(&id);
+        let now = self.store.now.get();
+        link_state(online, cam.as_ref().and_then(controls), since, now)
     }
 
     /// Sends one action and handles its answer with `then` (on the dialog, which may be gone).
@@ -94,6 +99,12 @@ impl Ui {
         self.note.set(None);
         spawn_local(async move {
             let answer = net::ble_action(&id, method, tail, body).await;
+            if starts_connecting(action, answer.as_ref()) {
+                let _ = self
+                    .store
+                    .ble_connecting
+                    .try_set(Some((id.clone(), net::now_ms())));
+            }
             let _ = self.note.try_set(answer_note(action, answer.as_ref()));
             let _ = self.sending.try_set(false);
             then(answer);
@@ -462,10 +473,11 @@ pub fn BluetoothDialog() -> impl IntoView {
 fn CameraRow(ui: Ui, cam: BleCamera) -> impl IntoView {
     let address = StoredValue::new(cam.address.clone());
     let title = camera_title(&cam).to_string();
-    let action = row_action(&cam);
     let (badge_text, badge_class) = badge(&cam);
     let bars = signal_bars(cam.rssi);
     let cam = StoredValue::new(cam);
+    // Read live: the link of the camera in use can drop while the dialog is open.
+    let action = move || cam.with_value(|c| row_action(c, ui.link() == Link::Up));
     let open = move || {
         ui.selected
             .with(|s| s.as_deref() == Some(address.get_value().as_str()))
@@ -499,7 +511,7 @@ fn CameraRow(ui: Ui, cam: BleCamera) -> impl IntoView {
         }
         ui.close_row();
         ui.selected.set(Some(address.get_value()));
-        if action == RowAction::Pair && ui.live_untracked() {
+        if untrack(action) == RowAction::Pair && ui.live_untracked() {
             ui.pair(address.get_value());
         }
     };
@@ -581,7 +593,7 @@ fn CameraRow(ui: Ui, cam: BleCamera) -> impl IntoView {
                     <span class="nm">
                         <b data-role="ble-camera-name">{title}</b>
                         <span data-role="ble-camera-sub">
-                            {move || cam.with_value(|c| camera_sub(c, ui.linked()))}
+                            {move || cam.with_value(|c| camera_sub(c, ui.link()))}
                         </span>
                     </span>
                     <span class=format!("badge {badge_class}") data-role="ble-badge">{badge_text}</span>
@@ -621,7 +633,7 @@ fn CameraRow(ui: Ui, cam: BleCamera) -> impl IntoView {
                     </div>
                 </form>
             })}
-            {move || (open() && !renaming() && action == RowAction::Connect).then(|| view! {
+            {move || (open() && !renaming() && action() == RowAction::Connect).then(|| view! {
                 <div class="act" data-role="ble-connect-strip">
                     <p>{move || connect_text(current().as_deref())}</p>
                     <div class="go">
@@ -637,7 +649,7 @@ fn CameraRow(ui: Ui, cam: BleCamera) -> impl IntoView {
                     </div>
                 </div>
             })}
-            {move || (open() && !renaming() && action == RowAction::Pair).then(|| view! {
+            {move || (open() && !renaming() && action() == RowAction::Pair).then(|| view! {
                 <div class="act" data-role="ble-pair-strip">
                     <div class="err" data-role="ble-code-error" hidden=move || !bad()>{WRONG_CODE}</div>
                     <ol class="steps" hidden=bad>

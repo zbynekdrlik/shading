@@ -367,3 +367,63 @@ test("closing the dialog while the pair request is still on its way cancels afte
     .toMatchObject({ phase: "failed", error: "canceled" });
   gate.assertClean();
 });
+
+test("the camera in use with its link down and no bond can be paired again by tapping it (shading#45, owner 15.12.2026)", async ({ page, request }) => {
+  // The owner's case: the Orange was set to cam5 over Bluetooth, its bond was lost, the block said
+  // "odpojená", the row "používa sa" – and tapping the row did nothing.
+  await request.post(`${BLE_STUB}/__ble`, {
+    data: { scan: [{ address: POCKET_4K, name: "Pocket Cinema Camera 4K", rssi: -55, paired: false }] },
+  });
+  await request.post(`${BLE_STUB}/__state`, {
+    data: {
+      online: false,
+      bluetooth: { transport: "ble", address: POCKET_4K, supported: true, pairing: null },
+    },
+  });
+  const gate = consoleGate(page);
+  await page.goto(BLE_PANEL);
+  const link = block(page, "cam3").locator('[data-role="ble-open"]');
+  await expect(link.locator('[data-role="ble-link-dot"]')).toHaveText("odpojená");
+  await link.click();
+  const dialog = page.locator('[data-role="ble-dialog"]');
+  await expect(dialog.locator('[data-role="ble-way-ble"]')).toHaveAttribute("aria-checked", "true");
+  const k4 = row(dialog, POCKET_4K);
+  await expect(k4.locator('[data-role="ble-badge"]')).toHaveText("používa sa");
+  await k4.locator('[data-role="ble-camera-pick"]').click();
+  // The tap starts the pairing at once: the code step opens under the row.
+  const strip = k4.locator('[data-role="ble-pair-strip"]');
+  await expect(strip).toContainText("Zadaj 6-miestny kód z displeja kamery.");
+  await strip.locator('[data-role="ble-code"]').fill("123456");
+  await strip.locator('[data-role="ble-pair-send"]').click();
+  await expect
+    .poll(async () => (await seen(request)).filter((c) => c[0] !== "/api/ble/scan"))
+    .toEqual([
+      ["/api/ble/pair", { address: POCKET_4K, connect: true }],
+      ["/api/ble/pin", { pin: "123456" }],
+    ]);
+  gate.assertClean();
+});
+
+test("after the code the block reads pripája sa until the camera is linked (shading#45, owner 15.12.2026)", async ({ page, request }) => {
+  // The owner: after the code the block said "odpojená", then "pripojená"; it must say it connects.
+  const gate = consoleGate(page);
+  await page.goto(BLE_PANEL);
+  const dialog = await openBluetooth(page);
+  const k6 = row(dialog, POCKET_6K);
+  await k6.locator('[data-role="ble-camera-pick"]').click();
+  const strip = k6.locator('[data-role="ble-pair-strip"]');
+  await expect(strip.locator('[data-role="ble-pair-wait"]')).toContainText("Kamera čaká na kód ešte");
+  // The stub's camera is offline from here: the Orange restarts and has not reached it yet.
+  await request.post(`${BLE_STUB}/__state`, { data: { online: false } });
+  await strip.locator('[data-role="ble-code"]').fill("123456");
+  await strip.locator('[data-role="ble-pair-send"]').click();
+  const dot = block(page, "cam3").locator('[data-role="ble-open"]').locator('[data-role="ble-link-dot"]');
+  await expect(dot).toHaveText("pripája sa", AFTER_RESTART);
+  await expect(dot).toHaveClass(/\bwait\b/);
+  await expect(k6.locator('[data-role="ble-badge"]')).toHaveText("používa sa", AFTER_RESTART);
+  // The camera answers: linked.
+  await request.post(`${BLE_STUB}/__state`, { data: { online: true } });
+  await expect(dot).toHaveText("pripojená", AFTER_RESTART);
+  await expect(dot).toHaveClass(/\bon\b/);
+  gate.assertClean();
+});

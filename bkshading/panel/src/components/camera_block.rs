@@ -18,7 +18,7 @@ use crate::behave::block::{
     fps_sync, has_tally, is_online, number_text, online_text, status_line, status_title,
     tally_badge,
 };
-use crate::behave::bluetooth::{link_line, LINK_TITLE};
+use crate::behave::bluetooth::{link_line, Link, LINK_TITLE};
 use crate::behave::holds::WriteAnswer;
 use crate::behave::refusal::{header_reason, new_refusal_note, reason_text};
 use crate::behave::steppers::{Pane, Row, RowView, Steppers};
@@ -187,7 +187,11 @@ pub fn CameraBlock(id: String) -> impl IntoView {
     let sync = move || cam.with(|c| c.as_ref().and_then(fps_sync));
     // shading#45: an Orange's connection row (USB-C kábel / Bluetooth + the camera, pripojená /
     // odpojená), opening the connection dialog.
-    let link = move || cam.with(|c| c.as_ref().and_then(link_line));
+    let link = move || {
+        let since = store.connecting_since(&id.get_value());
+        let now = store.now.get();
+        cam.with(|c| c.as_ref().and_then(|c| link_line(c, since, now)))
+    };
     // shading#47: the red shutter alert; shading#46: the last value changed outside shading, with
     // every kept change in the tooltip.
     let shutter = move || cam.with(|c| c.as_ref().and_then(shutter_alert));
@@ -314,7 +318,7 @@ pub fn CameraBlock(id: String) -> impl IntoView {
                     <span class="what">
                         <span class="l1">
                             <span data-role="ble-link-way">{l.way()}</span>
-                            <span class="dot" class:on=l.connected class:off=!l.connected data-role="ble-link-dot">
+                            <span class="dot" class:on=l.connected() class:wait=l.link == Link::Connecting class:off=l.link == Link::Down data-role="ble-link-dot">
                                 {l.dot()}
                             </span>
                         </span>
