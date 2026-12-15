@@ -80,14 +80,15 @@ set -euo pipefail
 #              filesystem is read-only + the root writers (bkshading_sbc_masked_units) masked +
 #              the logrotate drop-in (state in /run) in place + the journal shipped off-box
 #              (issue 808: systemd-journal-upload enabled, its wrapper + drop-in current) + bluez,
-#              bluetooth.service enabled, /var/lib/bluetooth not on a tmpfs/overlay (issue 1556);
-#              0 if all OK, 1 + remediation.
+#              bluetooth.service enabled, /var/lib/bluetooth not on a tmpfs/overlay, the USB rescue
+#              console (issue 1556); 0 if all OK, 1 + remediation.
 #   --install  install gphoto2 + bluez (if missing; bluetooth.service enabled, issue 1556), install +
 #              enable the (reused) relay unit (relay.env keeps the relay's own transport lines), take the
 #              WiFi over from netplan + install the heal (a wl* board), write the read-only fstab +
 #              volatile journald + mask the root writers + the logrotate drop-in, ship the RAM journal
 #              to the venue strih (issue 808: strih.lan, the host the relay registers with) and move
 #              a stale /etc/fake-hwclock.data forward from a synchronized clock;
+#              the USB rescue console (g_cdc + a normal login on ttyGS0, a board with a UDC only);
 #              enable-only, effective at the next reboot. Refuses (exit 2) on a cambox: setup-device.sh owns a cambox's root.
 #   --wifi-add / --wifi-drop-old  (issue 1595) a new rig WiFi password: add reads `SSID=` + `PASSWORD=`
 #              on STDIN (never argv or a terminal) and adds a 2nd block BELOW the old one (priority one
@@ -114,7 +115,7 @@ set -euo pipefail
 #   BKSHADING_SBC_UNIT_DEST).
 #   Off-box journal + clock (issue 808): BKSHADING_SBC_JU_BIN, BKSHADING_SBC_JU_SCRIPT,
 #   BKSHADING_SBC_APT_GET, BKSHADING_SBC_FAKE_HWCLOCK, BKSHADING_SBC_TIMEDATECTL, BKSHADING_SBC_NOW,
-#   BKSHADING_SBC_DPKG_QUERY (issue 1556).
+#   BKSHADING_SBC_DPKG_QUERY (issue 1556). USB console: BKSHADING_SBC_MODULES_LOAD_DIR, BKSHADING_SBC_UDC_SYSFS.
 # ---------------------------------------------------------------------------------------------
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -135,6 +136,8 @@ REPO="$(cd "$HERE/.." && pwd)"
 . "$HERE/lib/bkshading-sbc-wifi-rotate.sh" # issue 1595: the WiFi rotate's pure conf decisions
 # shellcheck source=scripts/lib/bkshading-sbc-bluetooth.sh
 . "$HERE/lib/bkshading-sbc-bluetooth.sh" # issue 1556: relay.env's two writers (shading v0.2.24)
+# shellcheck source=scripts/lib/bkshading-sbc-usb-console.sh
+. "$HERE/lib/bkshading-sbc-usb-console.sh" # issue 1556: a login over a USB cable when the WiFi is lost
 
 UNIT_NAME="$(bkshading_relay_unit_name)"
 UNIT_SRC="$REPO/systemd/$UNIT_NAME"
@@ -566,6 +569,7 @@ do_install() {
 
   apply_wifi
   bkshading_sbc_remote_log_install "$JU_SCRIPT" "$JU_DROPIN" "$JU_BIN" || exit 1
+  bkshading_sbc_usb_console_install "$SYSTEMCTL" "$UNIT_DIR" || exit 1 # issue 1556
 
   # ENABLE-ONLY: never start/restart the relay here (provisioning-scripts.md) — reboot / the
   # post-reboot verify brings it live.
@@ -971,6 +975,8 @@ do_check() {
   bkshading_sbc_clock_file_note "$FAKE_HWCLOCK"
   # (8) issue 1556: bluetoothd for the relay's Bluetooth transport + the bond kept by the ro root
   bkshading_sbc_bluetooth_check "$SYSTEMCTL" "$DPKG_QUERY" "$FINDMNT" || rc=1
+  # (9) issue 1556: the USB rescue console (skipped on a board with no USB device controller)
+  bkshading_sbc_usb_console_check "$SYSTEMCTL" "$UNIT_DIR" || rc=1
 
   if [ "$rc" -ne 0 ]; then
     cat >&2 <<MSG
