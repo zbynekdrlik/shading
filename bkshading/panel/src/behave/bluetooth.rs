@@ -1,13 +1,17 @@
-//! The Orange's Bluetooth controls (shading#45, owner ROZHODNUTÉ 14.12.2026: "vo webke zadáme heslo
-//! a bežíme"): on a handheld block, switch the Orange between the USB-C cable and Bluetooth and
-//! pair the camera by typing the 6-digit PIN it shows. The wire carries enums; every Slovak text
-//! lives here.
+//! The handheld camera's connection (shading#45, the owner-approved redesign of 15.12.2026,
+//! `docs/mockups/ble-connection-v1.html`): the block's connection row (USB-C cable or Bluetooth +
+//! the camera, connected or not), and the dialog "Spojenie kamery …" with the USB-C | Bluetooth
+//! choice, the cameras in Bluetooth range, connecting a paired one, pairing an unpaired one by the
+//! 6-digit code, and the operator's own camera names. The wire carries enums; every Slovak text and
+//! every rule lives here (unit-tested, no DOM).
 
 use bkshading_proto::bluetooth::{
-    parse_pin, BleActionAnswer, BleCamera, BlePairing, BleRefusal, PairingError, PairingPhase,
-    RelayBluetooth, RelayTransport,
+    display_name, BleActionAnswer, BleCamera, BlePairing, BleRefusal, PairingError, PairingPhase,
+    RelayBluetooth, RelayTransport, PIN_TIMEOUT_S,
 };
 use bkshading_proto::wire::{CameraView, Transport};
+
+use crate::behave::block::is_online;
 
 /// How long a finished pairing's result stays on the dialog's status line.
 pub const RESULT_SHOW_MS: u64 = 10 * 60 * 1000;
@@ -48,42 +52,285 @@ pub fn dialog_state(
 /// The status line while the relay does not answer (it restarts after a switch, ~10 s).
 pub const AWAY_TEXT: &str = "Orange sa reštartuje alebo neodpovedá, čakám…";
 
-/// The block's small button: what the Orange runs now.
-pub fn entry_label(b: &RelayBluetooth) -> &'static str {
-    match b.transport {
-        RelayTransport::Ble => "Bluetooth",
-        _ => "USB-C",
+// ---------------------------------------------------------------------------------------------
+// The block's connection row (mockup frames A, D, D2)
+// ---------------------------------------------------------------------------------------------
+
+/// The block's connection row: the way, whether the camera link lives, and the second line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkLine {
+    pub ble: bool,
+    pub connected: bool,
+    pub sub: String,
+}
+
+impl LinkLine {
+    /// The row's icon: `⎓` (cable) or `ᛒ` (Bluetooth).
+    pub fn icon(&self) -> &'static str {
+        if self.ble {
+            "ᛒ"
+        } else {
+            "⎓"
+        }
+    }
+    /// The way, the row's first word.
+    pub fn way(&self) -> &'static str {
+        if self.ble {
+            "Bluetooth"
+        } else {
+            "USB-C kábel"
+        }
+    }
+    /// The dot's word.
+    pub fn dot(&self) -> &'static str {
+        if self.connected {
+            "pripojená"
+        } else {
+            "odpojená"
+        }
     }
 }
 
-/// The button's tooltip.
-pub const ENTRY_TITLE: &str = "Spojenie Orange s kamerou: USB-C kábel alebo Bluetooth, párovanie";
+/// The row's tooltip; the whole row is the button opening the dialog.
+pub const LINK_TITLE: &str = "Zmeniť spojenie s kamerou";
 
-/// The dialog's line about the current connection.
-pub fn transport_text(b: &RelayBluetooth) -> String {
-    match (b.transport, b.address.as_deref()) {
-        (RelayTransport::Ble, Some(a)) => format!("Teraz: Bluetooth (kamera {a})"),
-        (RelayTransport::Ble, None) => "Teraz: Bluetooth".into(),
-        _ => "Teraz: USB-C kábel".into(),
+/// The second line on USB-C.
+pub const USB_SUB: &str = "kábel z Orange Pi do kamery";
+
+/// The block's connection row for an Orange whose relay reports its Bluetooth controls.
+pub fn link_line(cam: &CameraView) -> Option<LinkLine> {
+    let b = controls(cam)?;
+    let ble = b.transport == RelayTransport::Ble;
+    let sub = if ble {
+        configured_name(b).unwrap_or_else(|| "kamera nevybraná".into())
+    } else {
+        USB_SUB.into()
+    };
+    Some(LinkLine {
+        ble,
+        connected: is_online(cam),
+        sub,
+    })
+}
+
+/// The name of the camera the relay is set up for: the operator's own, else the advertised one,
+/// else its address. `None` = no camera set up.
+pub fn configured_name(b: &RelayBluetooth) -> Option<String> {
+    let address = b.address.as_deref()?;
+    Some(
+        display_name(
+            b.custom_name.as_deref(),
+            b.advertised_name.as_deref(),
+            address,
+        )
+        .to_string(),
+    )
+}
+
+// ---------------------------------------------------------------------------------------------
+// The dialog (mockup frames B, C, C2)
+// ---------------------------------------------------------------------------------------------
+
+/// The dialog's title.
+pub fn dialog_title(label: &str) -> String {
+    format!("Spojenie kamery {label}")
+}
+
+pub const DIALOG_SUB: &str = "Ako sa ručný Orange Pi spája s kamerou.";
+pub const RANGE_HINT: &str = "Kamera musí byť zapnutá a mať zapnutý Bluetooth.";
+pub const SCAN_AGAIN: &str = "↻ Hľadať znova";
+pub const SCANNING: &str = "Hľadám…";
+pub const SCANNING_ROW: &str = "Hľadám ďalšie kamery…";
+pub const NONE_IN_RANGE: &str =
+    "Žiadna kamera v dosahu. Zapni na kamere Bluetooth (menu Setup) a daj Orange bližšie.";
+
+/// The USB-C side's note.
+pub fn usb_note(b: &RelayBluetooth) -> &'static str {
+    if b.transport == RelayTransport::Ble {
+        "Orange Pi sa teraz s kamerou spája cez Bluetooth. Ak je kábel z Orange Pi zapojený do \
+         USB-C kamery, prepni sem."
+    } else {
+        "Orange Pi sa s kamerou spája USB-C káblom (kábel z Orange Pi do USB-C kamery)."
     }
 }
 
-/// Whether a pairing can start now: the relay knows the camera's address (switch to Bluetooth
-/// first) and no pairing runs.
-pub fn can_pair(b: &RelayBluetooth) -> bool {
-    b.address.is_some() && !b.pairing.as_ref().is_some_and(BlePairing::running)
+/// The USB-C side's switch button, offered only while the Orange runs Bluetooth.
+pub const TO_USB: &str = "Prepnúť na USB-C kábel";
+
+/// The 4 signal bars from the scan's RSSI (dBm); 0 = not known (a connected camera stops
+/// advertising). The camera's radio is weak: links drop at about -85 dBm.
+pub fn signal_bars(rssi: Option<i16>) -> u8 {
+    match rssi {
+        None => 0,
+        Some(r) if r >= -60 => 4,
+        Some(r) if r >= -70 => 3,
+        Some(r) if r >= -80 => 2,
+        Some(_) => 1,
+    }
 }
 
-/// Whether the camera shows its PIN and the relay waits for it.
-pub fn pin_wanted(b: &RelayBluetooth) -> bool {
+/// The signal's tooltip.
+pub fn signal_title(rssi: Option<i16>) -> String {
+    match rssi {
+        Some(r) => format!("signál {r} dBm"),
+        None => "signál neznámy (pripojená kamera nevysiela)".into(),
+    }
+}
+
+/// The camera's name in the list: the operator's own, else the advertised one, else its address.
+pub fn camera_title(c: &BleCamera) -> &str {
+    display_name(c.custom_name.as_deref(), Some(&c.name), &c.address)
+}
+
+/// The camera's small second line: the advertised name when a custom name hides it, then its
+/// state (`linked` = the block's camera link lives).
+pub fn camera_sub(c: &BleCamera, linked: bool) -> String {
+    let state = if c.in_use {
+        if linked {
+            "pripojená"
+        } else {
+            "odpojená"
+        }
+    } else if c.paired {
+        "spárovaná s týmto Orange"
+    } else {
+        "ešte nepoužitá"
+    };
+    let custom = c
+        .custom_name
+        .as_deref()
+        .is_some_and(|n| !n.trim().is_empty());
+    let advertised = c.name.trim();
+    if custom && !advertised.is_empty() {
+        format!("{advertised} · {state}")
+    } else {
+        state.into()
+    }
+}
+
+/// The row's badge: (text, class).
+pub fn badge(c: &BleCamera) -> (&'static str, &'static str) {
+    if c.in_use {
+        ("používa sa", "used")
+    } else if c.paired {
+        ("spárovaná", "paired")
+    } else {
+        ("nespárovaná", "unpaired")
+    }
+}
+
+/// What tapping a camera row does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowAction {
+    /// The camera in use: nothing to do.
+    None,
+    /// A paired camera: "Pripojiť" switches at once.
+    Connect,
+    /// An unpaired camera: the inline code step ("Spárovať a pripojiť").
+    Pair,
+}
+
+pub fn row_action(c: &BleCamera) -> RowAction {
+    if c.in_use {
+        RowAction::None
+    } else if c.paired {
+        RowAction::Connect
+    } else {
+        RowAction::Pair
+    }
+}
+
+/// The "Pripojiť" strip's sentence; `current` = the name of the camera in use, if any.
+pub fn connect_text(current: Option<&str>) -> String {
+    match current {
+        Some(n) => format!("Prepnúť ručný Orange Pi na túto kameru. Spojenie s {n} sa ukončí."),
+        None => "Prepnúť ručný Orange Pi na túto kameru cez Bluetooth.".into(),
+    }
+}
+
+pub const CONNECT: &str = "Pripojiť";
+pub const PAIR_AND_CONNECT: &str = "Spárovať a pripojiť";
+pub const PAIR_STEPS: [&str; 2] = [
+    "Na kamere otvor menu Bluetooth.",
+    "Zadaj 6-miestny kód z displeja kamery.",
+];
+pub const WRONG_CODE: &str = "✕ Nesprávny kód, skús znova";
+pub const CODE_CHANGES: &str = "Kód sa na kamere po chvíli zmení – opíš aktuálny z displeja.";
+
+/// The code field's digits from what was typed: digits only, at most 6.
+pub fn code_digits(typed: &str) -> String {
+    typed.chars().filter(char::is_ascii_digit).take(6).collect()
+}
+
+/// The pairing of `address` from the relay's view, if it is that camera's.
+pub fn pairing_of<'a>(b: &'a RelayBluetooth, address: &str) -> Option<&'a BlePairing> {
     b.pairing
         .as_ref()
-        .is_some_and(|p| p.phase == PairingPhase::WaitingForPin)
+        .filter(|p| p.address.eq_ignore_ascii_case(address))
 }
 
-/// Whether the PIN field holds 6 digits (spaces allowed).
-pub fn pin_ready(typed: &str) -> bool {
-    parse_pin(typed).is_some()
+/// Whether "Spárovať a pripojiť" sends the code now: the relay waits for it and 6 digits are in.
+pub fn code_sendable(p: Option<&BlePairing>, digits: &str) -> bool {
+    p.is_some_and(|p| p.phase == PairingPhase::WaitingForPin) && digits.len() == 6
+}
+
+/// Whether "Spárovať a pripojiť" starts the pairing again: none runs for this camera (it failed,
+/// timed out or was canceled).
+pub fn pairing_restartable(p: Option<&BlePairing>) -> bool {
+    !p.is_some_and(BlePairing::running) && !p.is_some_and(|p| p.phase == PairingPhase::Paired)
+}
+
+/// What "Spárovať a pripojiť" does now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PairSend {
+    /// Send the 6 digits.
+    Pin,
+    /// Start the pairing again (the last one ended).
+    Restart,
+    /// Nothing yet (the button waits).
+    Wait,
+}
+
+/// What "Spárovať a pripojiť" does, given the relay's pairing of this camera, the typed digits and
+/// whether this dialog asked for a pairing the relay has not reported running yet (the relay's
+/// state arrives with the next push, ~2 s: a second request then would only answer "busy").
+pub fn pair_send(p: Option<&BlePairing>, digits: &str, requested: bool) -> PairSend {
+    if code_sendable(p, digits) {
+        PairSend::Pin
+    } else if !requested && pairing_restartable(p) {
+        PairSend::Restart
+    } else {
+        PairSend::Wait
+    }
+}
+
+/// Whether a pairing failed on a wrong code (the row turns red and the pairing restarts, so the
+/// camera shows a fresh code).
+pub fn wrong_code(p: Option<&BlePairing>) -> bool {
+    p.is_some_and(|p| p.phase == PairingPhase::Failed && p.error == Some(PairingError::Rejected))
+}
+
+/// The pairing's line under the code step, or none.
+pub fn pairing_wait_text(p: Option<&BlePairing>) -> Option<String> {
+    let p = p?;
+    Some(match p.phase {
+        PairingPhase::Starting => {
+            "Hľadám kameru… (Bluetooth na kamere zapnutý, Orange do 30 cm od kamery)".into()
+        }
+        PairingPhase::WaitingForPin => {
+            let left = PIN_TIMEOUT_S.saturating_sub(p.age_ms / 1000);
+            format!("Kamera čaká na kód ešte {left} s.")
+        }
+        PairingPhase::Checking => "Overujem kód…".into(),
+        PairingPhase::Paired => {
+            "Spárované. Orange sa pripája ku kamere (reštart asi 10 sekúnd).".into()
+        }
+        PairingPhase::Failed => match p.error {
+            Some(PairingError::Rejected) => return None,
+            e => format!("Chyba: {}", error_text(e.unwrap_or(PairingError::Other))),
+        },
+        PairingPhase::Unknown => "Neznámy stav párovania".into(),
+    })
 }
 
 /// The status line's tone (`data-tone`).
@@ -104,33 +351,13 @@ impl Tone {
     }
 }
 
-/// The pairing's status line, or none (no pairing yet, or a result older than
-/// [`RESULT_SHOW_MS`]).
-pub fn pairing_line(p: Option<&BlePairing>) -> Option<(String, Tone)> {
-    let p = p?;
-    if !p.running() && p.age_ms > RESULT_SHOW_MS {
-        return None;
+/// The tone of [`pairing_wait_text`].
+pub fn pairing_tone(p: &BlePairing) -> Tone {
+    match (p.phase, p.error) {
+        (PairingPhase::Paired, None) => Tone::Ok,
+        (PairingPhase::Paired, Some(_)) | (PairingPhase::Failed, _) => Tone::Bad,
+        _ => Tone::Wait,
     }
-    Some(match (p.phase, p.error) {
-        (PairingPhase::Starting, _) => (
-            "Hľadám kameru… (Bluetooth na kamere zapnutý, Orange do 30 cm od kamery)".into(),
-            Tone::Wait,
-        ),
-        (PairingPhase::WaitingForPin, _) => (
-            "Čakám na kód z kamery: zadaj 6 číslic, ktoré teraz ukazuje kamera".into(),
-            Tone::Wait,
-        ),
-        (PairingPhase::Checking, _) => ("Overujem kód…".into(), Tone::Wait),
-        (PairingPhase::Paired, None) => ("Spárované".into(), Tone::Ok),
-        (PairingPhase::Paired, Some(e)) => {
-            (format!("Spárované, ale: {}", error_text(e)), Tone::Bad)
-        }
-        (PairingPhase::Failed, e) => (
-            format!("Chyba: {}", error_text(e.unwrap_or(PairingError::Other))),
-            Tone::Bad,
-        ),
-        (PairingPhase::Unknown, _) => ("Neznámy stav párovania".into(), Tone::Wait),
-    })
 }
 
 /// Why a pairing failed, in Slovak.
@@ -151,6 +378,7 @@ pub fn error_text(e: PairingError) -> &'static str {
         PairingError::BondNotStored => {
             "spárovanie sa neuložilo, po vypnutí Orange by sa stratilo. Skús znova."
         }
+        PairingError::Canceled => "párovanie zrušené.",
         PairingError::Other => "nečakaná chyba. Skús znova; ak to nepomôže, povedz technikovi.",
     }
 }
@@ -158,20 +386,24 @@ pub fn error_text(e: PairingError) -> &'static str {
 /// Why an action was not done, in Slovak.
 pub fn refusal_text(r: BleRefusal) -> &'static str {
     match r {
-        BleRefusal::Busy => "Orange práve páruje alebo prepína. Počkaj chvíľu.",
-        BleRefusal::NoAddress => "Najprv zapni Bluetooth, aby Orange vedel, s ktorou kamerou sa spojiť.",
+        BleRefusal::Busy => "Orange práve páruje, hľadá alebo prepína. Počkaj chvíľu.",
+        BleRefusal::NoAddress => "Vyber kameru zo zoznamu.",
         BleRefusal::BadAddress => "Neplatná adresa kamery.",
         BleRefusal::BadPin => "Kód má 6 číslic.",
         BleRefusal::NotWaitingForPin => "Kamera teraz kód nečaká. Spusti párovanie znova.",
-        BleRefusal::NoCameraFound => {
-            "Nablízku nie je žiadna kamera s Bluetooth. Zapni na kamere Bluetooth (menu Setup) a daj Orange bližšie."
+        BleRefusal::NoCameraFound => NONE_IN_RANGE,
+        BleRefusal::SeveralCameras => {
+            "Nablízku je viac kamier. Vyber, s ktorou sa má Orange spojiť."
         }
-        BleRefusal::SeveralCameras => "Nablízku je viac kamier. Vyber, s ktorou sa má Orange spojiť.",
-        BleRefusal::NotSupported => "Tento Orange nevie Bluetooth.",
-        BleRefusal::RootNotWritable => "Orange nevie zapísať nastavenie na kartu. Povedz technikovi.",
+        BleRefusal::NotSupported => "Tento Orange nevie Bluetooth (alebo ho treba aktualizovať).",
+        BleRefusal::RootNotWritable => {
+            "Orange nevie zapísať nastavenie na kartu. Povedz technikovi."
+        }
         BleRefusal::RootLeftRw => "Orange zostal v režime zápisu na kartu. Povedz technikovi.",
         BleRefusal::NotHandheld => "Bluetooth je len pre Orange na kamere s gimbalom.",
         BleRefusal::RelayUnreachable => "Orange neodpovedá.",
+        BleRefusal::BadName => "Meno môže mať najviac 32 znakov.",
+        BleRefusal::NamesNotWritten => "Orange nevie uložiť meno kamery. Povedz technikovi.",
         BleRefusal::Other => "Nepodarilo sa. Skús znova.",
     }
 }
@@ -182,295 +414,48 @@ pub enum Action {
     Switch(RelayTransport),
     Pair,
     Pin,
+    Scan,
+    Name,
+    Cancel,
 }
 
-/// What the dialog shows after an action's answer: its note (none = the status line says it) and
-/// the cameras to choose from (a scan that found several). `None` answer = it never arrived.
-pub fn answer_note(
-    action: Action,
-    answer: Option<&BleActionAnswer>,
-) -> (Option<String>, Vec<BleCamera>) {
+/// The note an action's answer leaves on the dialog (none = the list or the status line says it).
+/// `None` answer = it never arrived.
+pub fn answer_note(action: Action, answer: Option<&BleActionAnswer>) -> Option<String> {
     let Some(a) = answer else {
-        return (
-            Some("Panel sa nespojil s Orange. Skús znova.".into()),
-            Vec::new(),
-        );
+        return Some("Panel sa nespojil s Orange. Skús znova.".into());
     };
     if !a.ok {
-        let text = refusal_text(a.refusal.unwrap_or(BleRefusal::Other)).to_string();
-        let cameras = if a.refusal == Some(BleRefusal::SeveralCameras) {
-            a.cameras.clone()
-        } else {
-            Vec::new()
-        };
-        return (Some(text), cameras);
+        return Some(refusal_text(a.refusal.unwrap_or(BleRefusal::Other)).to_string());
     }
-    let note = match action {
+    let left_rw = if a.refusal == Some(BleRefusal::RootLeftRw) {
+        format!(" {}", refusal_text(BleRefusal::RootLeftRw))
+    } else {
+        String::new()
+    };
+    match action {
         Action::Switch(t) if a.restarting => {
             let to = if t == RelayTransport::Ble {
                 "Bluetooth"
             } else {
                 "USB-C kábel"
             };
-            let mut s = format!("Orange sa reštartuje a prejde na {to} (asi 10 sekúnd).");
-            if a.refusal == Some(BleRefusal::RootLeftRw) {
-                s.push(' ');
-                s.push_str(refusal_text(BleRefusal::RootLeftRw));
-            }
-            Some(s)
+            Some(format!(
+                "Orange sa reštartuje a prejde na {to} (asi 10 sekúnd).{left_rw}"
+            ))
         }
         Action::Switch(_) => Some("Orange už je takto nastavený.".into()),
-        Action::Pair | Action::Pin => None,
-    };
-    (note, Vec::new())
-}
-
-/// A camera's choice button text.
-pub fn camera_text(c: &BleCamera) -> String {
-    if c.name.trim().is_empty() {
-        c.address.clone()
-    } else {
-        format!("{} ({})", c.name.trim(), c.address)
+        Action::Scan if a.cameras.is_empty() => Some(NONE_IN_RANGE.into()),
+        Action::Name if !left_rw.is_empty() => Some(left_rw.trim().to_string()),
+        Action::Pair | Action::Pin | Action::Scan | Action::Name | Action::Cancel => None,
     }
 }
+
+/// The rename field's tooltip and the pencil's.
+pub const RENAME_TITLE: &str = "Premenovať kameru (meno sa uloží v Orange)";
+pub const SAVE: &str = "Uložiť";
+pub const CANCEL: &str = "Zrušiť";
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn view(transport: &str, bluetooth: serde_json::Value) -> CameraView {
-        serde_json::from_value(serde_json::json!({
-            "id": "cam3", "label": "Cam 3", "transport": transport, "hasPreview": false,
-            "reachable": true, "grabFps": null, "fpsSync": "unknown",
-            "state": {
-                "online": false, "camera": null, "params": {}, "caps": null,
-                "fpsSupported": false, "version": "0.2.24", "bluetooth": bluetooth
-            }
-        }))
-        .unwrap()
-    }
-
-    fn bt(transport: &str, address: Option<&str>, pairing: serde_json::Value) -> RelayBluetooth {
-        serde_json::from_value(serde_json::json!({
-            "transport": transport, "address": address, "supported": true, "pairing": pairing
-        }))
-        .unwrap()
-    }
-
-    fn pairing(phase: &str, error: Option<&str>, age_ms: u64) -> BlePairing {
-        serde_json::from_value(serde_json::json!({
-            "phase": phase, "address": "B4:E3:F9:4B:12:08", "error": error, "ageMs": age_ms
-        }))
-        .unwrap()
-    }
-
-    #[test]
-    fn only_an_orange_with_a_bluetooth_relay_offers_the_controls_45() {
-        let b = serde_json::json!({"transport": "rest", "supported": true});
-        assert!(controls(&view("sbc-relay", b.clone())).is_some());
-        assert!(controls(&view("cambox-relay", b)).is_none());
-        assert!(
-            controls(&view("sbc-relay", serde_json::Value::Null)).is_none(),
-            "older relay"
-        );
-        let no = serde_json::json!({"transport": "rest", "supported": false});
-        assert!(
-            controls(&view("sbc-relay", no)).is_none(),
-            "built without Bluetooth"
-        );
-    }
-
-    #[test]
-    fn the_dialog_waits_through_the_relays_restart_45() {
-        let b = serde_json::json!({"transport": "ble", "address": "A", "supported": true});
-        let live = view("sbc-relay", b);
-        let last = controls(&live).cloned();
-        let (got, is_live) = dialog_state(Some(&live), None).unwrap();
-        assert!(is_live);
-        assert_eq!(got.address.as_deref(), Some("A"));
-        // The relay restarts: the service has no state for it.
-        let mut away = live.clone();
-        away.state = None;
-        let (got, is_live) = dialog_state(Some(&away), last.as_ref()).unwrap();
-        assert!(!is_live);
-        assert_eq!(got.address.as_deref(), Some("A"));
-        assert_eq!(
-            dialog_state(Some(&away), None),
-            None,
-            "never seen with the controls"
-        );
-        let no_controls = view("sbc-relay", serde_json::Value::Null);
-        assert_eq!(
-            dialog_state(Some(&no_controls), last.as_ref()),
-            None,
-            "a relay that answers without the controls closes the dialog"
-        );
-        let cambox = view("cambox-relay", serde_json::Value::Null);
-        assert_eq!(dialog_state(Some(&cambox), last.as_ref()), None);
-        assert_eq!(
-            dialog_state(None, last.as_ref()),
-            None,
-            "the camera left the config"
-        );
-    }
-
-    #[test]
-    fn the_entry_and_the_transport_line_name_the_connection_45() {
-        let usb = bt("rest", None, serde_json::Value::Null);
-        let ble = bt("ble", Some("B4:E3:F9:4B:12:08"), serde_json::Value::Null);
-        assert_eq!(entry_label(&usb), "USB-C");
-        assert_eq!(entry_label(&ble), "Bluetooth");
-        assert_eq!(transport_text(&usb), "Teraz: USB-C kábel");
-        assert_eq!(
-            transport_text(&ble),
-            "Teraz: Bluetooth (kamera B4:E3:F9:4B:12:08)"
-        );
-    }
-
-    #[test]
-    fn pairing_needs_an_address_and_no_pairing_running_45() {
-        assert!(!can_pair(&bt("rest", None, serde_json::Value::Null)));
-        assert!(can_pair(&bt("ble", Some("A"), serde_json::Value::Null)));
-        let running = serde_json::to_value(pairing("waiting-for-pin", None, 0)).unwrap();
-        let b = bt("ble", Some("A"), running);
-        assert!(!can_pair(&b));
-        assert!(pin_wanted(&b));
-        let done = serde_json::to_value(pairing("failed", Some("rejected"), 0)).unwrap();
-        let b = bt("ble", Some("A"), done);
-        assert!(can_pair(&b));
-        assert!(!pin_wanted(&b));
-        assert!(pin_ready("123 456"));
-        assert!(!pin_ready("12345"));
-    }
-
-    #[test]
-    fn the_status_line_tells_each_phase_in_slovak_45() {
-        let line = |phase, err, age| pairing_line(Some(&pairing(phase, err, age)));
-        assert_eq!(line("waiting-for-pin", None, 0).unwrap().1, Tone::Wait);
-        assert!(line("waiting-for-pin", None, 0)
-            .unwrap()
-            .0
-            .starts_with("Čakám na kód z kamery"));
-        assert_eq!(
-            line("paired", None, 0),
-            Some(("Spárované".into(), Tone::Ok))
-        );
-        let (t, tone) = line("failed", Some("rejected"), 0).unwrap();
-        assert!(t.starts_with("Chyba: kamera kód neprijala"), "{t}");
-        assert_eq!(tone, Tone::Bad);
-        let (t, tone) = line("paired", Some("root-left-rw"), 0).unwrap();
-        assert!(t.starts_with("Spárované, ale"), "{t}");
-        assert_eq!(tone, Tone::Bad);
-        // An old result goes; a running pairing never does.
-        assert_eq!(line("paired", None, RESULT_SHOW_MS + 1), None);
-        assert!(line("checking", None, RESULT_SHOW_MS + 1).is_some());
-        assert_eq!(pairing_line(None), None);
-        // A newer relay's unknown error still says "Chyba".
-        assert!(line("failed", Some("solar-flare"), 0)
-            .unwrap()
-            .0
-            .starts_with("Chyba:"));
-    }
-
-    #[test]
-    fn answers_become_notes_and_the_camera_choice_45() {
-        let ok = |restarting| BleActionAnswer {
-            ok: true,
-            restarting,
-            ..Default::default()
-        };
-        assert_eq!(
-            answer_note(Action::Switch(RelayTransport::Ble), Some(&ok(true)))
-                .0
-                .unwrap(),
-            "Orange sa reštartuje a prejde na Bluetooth (asi 10 sekúnd)."
-        );
-        assert_eq!(
-            answer_note(Action::Switch(RelayTransport::Rest), Some(&ok(false)))
-                .0
-                .unwrap(),
-            "Orange už je takto nastavený."
-        );
-        assert_eq!(
-            answer_note(Action::Pair, Some(&ok(false))),
-            (None, Vec::new())
-        );
-        let two = vec![
-            BleCamera {
-                address: "A".into(),
-                name: "Pocket 4K".into(),
-            },
-            BleCamera {
-                address: "B".into(),
-                name: String::new(),
-            },
-        ];
-        let several = BleActionAnswer {
-            ok: false,
-            refusal: Some(BleRefusal::SeveralCameras),
-            cameras: two.clone(),
-            restarting: false,
-        };
-        let (note, cams) = answer_note(Action::Switch(RelayTransport::Ble), Some(&several));
-        assert!(note.unwrap().contains("viac kamier"));
-        assert_eq!(cams, two);
-        assert_eq!(camera_text(&two[0]), "Pocket 4K (A)");
-        assert_eq!(camera_text(&two[1]), "B");
-        let (note, cams) = answer_note(Action::Pin, None);
-        assert!(note.unwrap().contains("nespojil"));
-        assert!(cams.is_empty());
-        let left = BleActionAnswer {
-            ok: true,
-            refusal: Some(BleRefusal::RootLeftRw),
-            restarting: true,
-            ..Default::default()
-        };
-        assert!(
-            answer_note(Action::Switch(RelayTransport::Ble), Some(&left))
-                .0
-                .unwrap()
-                .contains("Povedz technikovi")
-        );
-    }
-
-    /// The owner's rule (shading#14): never "Web media manager" in a panel text.
-    #[test]
-    fn no_text_names_the_web_media_manager_45() {
-        use BleRefusal::*;
-        use PairingError as E;
-        let errors = [
-            E::NoBluetooth,
-            E::CameraNotFound,
-            E::PinTimeout,
-            E::Rejected,
-            E::RootNotWritable,
-            E::RootLeftRw,
-            E::BondNotStored,
-            E::Other,
-        ];
-        let refusals = [
-            Busy,
-            NoAddress,
-            BadAddress,
-            BadPin,
-            NotWaitingForPin,
-            NoCameraFound,
-            SeveralCameras,
-            NotSupported,
-            RootNotWritable,
-            RootLeftRw,
-            NotHandheld,
-            RelayUnreachable,
-            Other,
-        ];
-        for t in errors
-            .map(error_text)
-            .into_iter()
-            .chain(refusals.map(refusal_text))
-            .chain([AWAY_TEXT])
-        {
-            assert!(!t.contains("Web media manager"), "{t}");
-            assert!(!t.is_empty());
-        }
-    }
-}
+#[path = "bluetooth_tests.rs"]
+mod tests;

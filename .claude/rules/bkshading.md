@@ -432,6 +432,32 @@ USB-C, so that ONE handheld's Orange Pi relay talks to the camera over Bluetooth
     pick a free port with `ss -ltn` before adding an E2E instance. The service types an absent
     field as `null`, so the stub sees `{"address": null}` for a pair without an address.
   - UNVERIFIED in code: the live pairing on the Orange (main session, cam3-shading).
+- **The connection redesign (v0.2.25, owner-approved mockup `docs/mockups/ble-connection-v1.html`,
+  ROZHODNUTÉ 15.12.2026 on #45).** The block's `.reg` button is gone; the block has its own
+  fixed-height connection row `button.link` (`data-role="ble-open"`, `behave::bluetooth::link_line`:
+  way, `.dot` pripojená/odpojená, camera name or "kábel z Orange Pi do kamery") outside `.panes`.
+  The dialog "Spojenie kamery camN": a USB-C kábel | Bluetooth radiogroup; Bluetooth scans at once
+  (`POST /api/ble/scan`, "Hľadám…" + a dashed row) and lists the cameras in range (signal bars from
+  RSSI, badge používa sa / spárovaná / nespárovaná, in-use first). A paired row opens "Pripojiť" (=
+  the transport switch with that address); an unpaired row STARTS the pairing on tap
+  (`POST /api/ble/pair {address, connect: true}`) and shows the 6 code boxes (an invisible input
+  laid over them). The relay pairs AND switches in ONE rw window (`admin/pairjob.rs`,
+  `Paired::{Only,Switched,SwitchFailed}`; the same camera already in use = no restart). A wrong
+  code turns the row red and the panel starts the pairing again at once (the camera shows a fresh
+  code). Zrušiť / closing the dialog sends `POST /api/ble/cancel` (the PinGate wakes, the pairing
+  ends `failed/canceled`, the rw window closes at once instead of after 120 s).
+  - **"Spárovať a pripojiť" waits for the relay's state** (`behave::bluetooth::pair_send`,
+    `Ui.pair_requested`): the state reaches the panel only with the next ~2 s push, and a second
+    pairing in between answers `busy` (found by a manual early click, 15.12.2026).
+  - **Camera names** (owner addition 15.12.2026): the BLE MAC stays the key; the name lives on the
+    relay in `/etc/bkshading/ble-names.json` (`admin/names.rs`, written in the rw/ro window,
+    survives reboots), `PUT /api/ble/name`. `proto::bluetooth::display_name` = custom, else the
+    advertised name, else the MAC; the advertised name stays as the row's second line. The relay
+    learns the configured camera's advertised name at start (thread "ble-name") and at each scan.
+  - Tests: `relay/tests/ble_connection_45.rs` (shared fakes in `relay/tests/ble_fakes/`),
+    `service/tests/bluetooth_45.rs` (scan/name/cancel through both real routers), panel
+    `behave/bluetooth_tests.rs`, E2E `bluetooth.spec.js` (4 tests; the stub scan takes 0.6 s, a
+    pair with `connect` restarts the stub into Bluetooth after the right PIN `123456`).
 - **Write op (v0.2.22):** the camera drops a GATT write WITHOUT response (bluer's default
   `WriteOp::Command`); `write_control` sends `WriteOp::Request` (`control_write_request`).
 - **Tests** `relay/tests/ble_transport_45.rs`: a fake camera behind `BleLink` (the only replaced
