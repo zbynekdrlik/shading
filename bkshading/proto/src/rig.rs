@@ -335,7 +335,8 @@ impl PowerSwitch {
     /// Runs `f` only while on, never across a change: `f` waits for a running change (then sees
     /// its outcome), and a change that starts during `f` is refused [`ChangeError::Busy`]. `None`
     /// = off, `f` not run. Keep `f` short: it only reserves work that a later change's `check`
-    /// must see (a Bluetooth action sets the admin's `busy` flag in it, then runs outside).
+    /// must see (a Bluetooth action sets the admin's `busy` flag in it, then runs outside). A PUT
+    /// landing in those microseconds reads 409 like a running change; the caller retries.
     pub fn while_on<R>(&self, f: impl FnOnce() -> R) -> Option<R> {
         let _gate = self.gate.lock().unwrap_or_else(|p| p.into_inner());
         self.is_on().then(f)

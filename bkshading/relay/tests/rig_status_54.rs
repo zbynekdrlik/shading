@@ -520,7 +520,7 @@ fn during_a_bluetooth_action_a_put_is_400_and_a_second_action_is_busy_54() {
         Some(ble_fakes::CAM),
         FakeRoot::ro(),
         |r| {
-            r.scan_delay = Duration::from_millis(800);
+            r.scan_delay = Duration::from_secs(2);
         },
     );
     let cam = FakeCamera::start(Cam::default());
@@ -535,7 +535,10 @@ fn during_a_bluetooth_action_a_put_is_400_and_a_second_action_is_busy_54() {
         let s = s.clone();
         std::thread::spawn(move || s.json("POST", "/api/ble/scan", "{}"))
     };
-    std::thread::sleep(Duration::from_millis(200));
+    // The first scan holds the relay (`busy` is set before the radio is reached).
+    while ble.radio.scans_started.load(Ordering::SeqCst) == 0 {
+        std::thread::sleep(Duration::from_millis(5));
+    }
     let t = std::time::Instant::now();
     let (code, e) = s.json("PUT", "/api/state", r#"{"state":"off"}"#);
     assert_eq!(code, 400, "{e}");
@@ -544,7 +547,7 @@ fn during_a_bluetooth_action_a_put_is_400_and_a_second_action_is_busy_54() {
     assert_eq!(code, 409, "{a}");
     assert_eq!(a["refusal"], "busy", "{a}");
     assert!(
-        t.elapsed() < Duration::from_millis(400),
+        t.elapsed() < Duration::from_secs(1),
         "both answered at once, not after the running scan"
     );
     let (code, a) = first.join().unwrap();

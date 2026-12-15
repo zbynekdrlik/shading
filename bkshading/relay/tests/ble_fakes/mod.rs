@@ -95,6 +95,8 @@ pub struct FakeRadio {
     pub scan_fails: bool,
     /// How long a scan takes (shading#54: an action in progress).
     pub scan_delay: Duration,
+    /// Scans that reached the radio (the admin had set `busy` before).
+    pub scans_started: AtomicUsize,
 }
 
 impl FakeRadio {
@@ -113,6 +115,7 @@ impl FakeRadio {
             check_delay: Duration::ZERO,
             scan_fails: false,
             scan_delay: Duration::ZERO,
+            scans_started: AtomicUsize::new(0),
         })
     }
 }
@@ -145,6 +148,7 @@ impl BleRadio for FakeRadio {
         }
     }
     fn scan(&self, _secs: u64) -> Result<Vec<BleCamera>, String> {
+        self.scans_started.fetch_add(1, Ordering::SeqCst);
         if self.scan_panics {
             panic!("scan glue bug (test)");
         }
