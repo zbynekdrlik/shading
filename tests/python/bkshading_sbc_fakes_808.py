@@ -448,7 +448,7 @@ AARCH64 = 183
 X86_64 = 62
 
 
-def _fake_systemctl(record_path, fail_on=None, disabled_units=()):
+def _fake_systemctl(record_path, fail_on=None, disabled_units=(), failed_units=()):
     d = tempfile.mkdtemp()
     p = os.path.join(d, "systemctl")
     fail = (f'if [ "$1" = "{fail_on}" ]; then exit 1; fi\n') if fail_on else ""
@@ -456,6 +456,11 @@ def _fake_systemctl(record_path, fail_on=None, disabled_units=()):
     disabled = "".join(
         f'if [ "$1" = "is-enabled" ] && [ "$2" = "{u}" ]; then echo disabled; exit 1; fi\n'
         for u in disabled_units
+    )
+    # PR #59 review: a unit listed here answers is-failed with "failed" (exit 0, like systemd).
+    disabled += "".join(
+        f'if [ "$1" = "is-failed" ] && [ "$2" = "{u}" ]; then echo failed; exit 0; fi\n'
+        for u in failed_units
     )
     # issue 808 --check masked rows: a unit this fake masked earlier answers like a real masked
     # unit ("masked", exit 1)
@@ -634,11 +639,13 @@ def _run_provision(mode, root, bin_machine=AARCH64, make_bin=True, net_ifaces=No
                    persistent_dropin=True, cambox=False, systemctl_fail_on=None,
                    netplan_files=None, net_state=None, disabled_units=(), netplan_other=None,
                    env_extra=None, ju_present=True, stdin_text=None, stdin=None,
-                   bluez_present=True, udc=("musb-hdrc.4.auto",), swap_active=True):
+                   bluez_present=True, udc=("musb-hdrc.4.auto",), swap_active=True,
+                   failed_units=()):
     sysd = os.path.join(root, "systemd-system")
     binp = os.path.join(root, "bin", "bkshading-relay")
     calls = os.path.join(root, "systemctl-calls.log")
-    sc = _fake_systemctl(calls, fail_on=systemctl_fail_on, disabled_units=disabled_units)
+    sc = _fake_systemctl(calls, fail_on=systemctl_fail_on, disabled_units=disabled_units,
+                         failed_units=failed_units)
     paths = _sbc_paths(root)
     # issue 808 WiFi: the board's own netplan files, seeded once (a re-run keeps whatever an
     # earlier --install moved aside); default = the live handheld-1 set incl. the WiFi preset.

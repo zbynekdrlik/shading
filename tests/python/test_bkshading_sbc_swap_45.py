@@ -126,6 +126,7 @@ def test_the_script_turns_on_a_zram_swap_sized_to_the_ram(tmp_path):
     r = subprocess.run([str(script), "start"], capture_output=True, text=True, env=env, check=False)
     assert r.returncode == 0, r.stderr
     assert pathlib.Path(log).read_text().splitlines() == [
+        "swapon --show --noheadings",
         "modprobe zram",
         "zramctl --find --size 3944M",
         "mkswap /dev/zram1",
@@ -144,3 +145,30 @@ def test_the_script_fails_loudly_on_an_unreadable_ram_size(tmp_path):
     assert r.returncode == 1
     assert "MemTotal" in r.stderr
     assert not pathlib.Path(log).exists()
+
+
+# --- PR #59 review: an image that already has a swap (Armbian's armbian-zram-config) ------------------
+
+def test_the_script_adopts_a_swap_the_image_already_made(tmp_path):
+    script, log, env = _board(tmp_path, 4038656)
+    swapon = tmp_path / "bin" / "swapon"
+    swapon.write_text(f'#!/usr/bin/env bash\nprintf "swapon %s\\n" "$*" >> "{log}"\n'
+                      '[ "$1" = --show ] && echo "/dev/zram0 partition 1.9G 0B 5"\nexit 0\n')
+    r = subprocess.run([str(script), "start"], capture_output=True, text=True, env=env, check=False)
+    assert r.returncode == 0, r.stderr
+    assert pathlib.Path(log).read_text().splitlines() == ["swapon --show --noheadings"]
+    assert "already active" in r.stdout, r.stdout
+    assert not (tmp_path / "state").exists()
+
+
+def test_the_unit_runs_after_the_images_own_zram():
+    unit = _lib('bkshading_sbc_swap_unit_text /usr/local/sbin/x').stdout
+    assert re.search(r"^After=.*armbian-zram-config\.service", unit, re.M), unit
+
+
+def test_check_fails_a_swap_unit_that_failed(tmp_path):
+    root = str(tmp_path)
+    assert _run_provision("--install", root)[0].returncode == 0
+    r, _c, _b = _run_provision("--check", root, failed_units=(UNIT,))
+    assert r.returncode == 1
+    assert f"FAIL: {UNIT} failed" in r.stderr, r.stderr

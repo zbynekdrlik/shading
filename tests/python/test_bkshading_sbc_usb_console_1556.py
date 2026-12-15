@@ -214,3 +214,17 @@ def test_the_gadgets_usb0_is_never_the_camera_link():
     text = _read(os.path.join(REPO, "scripts", "lib", "bkshading-camera-link.sh"))
     match = text.split("[Match]\n", 1)[1].split("\n\n", 1)[0]
     assert match.splitlines() == ["Driver=cdc_ncm", "Property=ID_VENDOR_ID=1edb"]
+
+
+# --- PR #59 review: the module file + an enabled getty do not prove the gadget runs this boot ---------
+
+def test_check_warns_when_the_gadget_is_not_loaded_this_boot(tmp_path):
+    root = str(tmp_path)
+    _install(root)
+    missing = os.path.join(root, "sys-module-g_cdc")
+    r, _c, _b = _run_provision("--check", root, env_extra={"BKSHADING_SBC_GADGET_MODULE_DIR": missing})
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert "WARNING: g_cdc is not loaded this boot" in r.stdout, r.stdout
+    os.makedirs(missing)
+    r2, _c2, _b2 = _run_provision("--check", root, env_extra={"BKSHADING_SBC_GADGET_MODULE_DIR": missing})
+    assert "OK: g_cdc loaded" in r2.stdout, r2.stdout
