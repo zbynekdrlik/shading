@@ -1,15 +1,39 @@
 ---
 paths:
   - "bkshading/relay/**"
+  - "scripts/bkshading-provision-sbc.sh"
+  - "scripts/bkshading-wifi-heal.sh"
+  - "scripts/bkshading_sbc_netplan_wifi.py"
+  - "scripts/lib/bkshading-sbc-*.sh"
+  - "scripts/lib/bkshading-relay-runtime.sh"
+  - "scripts/lib/bkshading-camera-link.sh"
+  - "scripts/lib/ro-root.sh"
+  - "systemd/bkshading-relay.service"
+  - "systemd/bkshading-wifi-heal.*"
+  - "tests/python/bkshading_sbc_fakes_808.py"
+  - "tests/python/test_bkshading_sbc_*.py"
+  - "tests/python/test_bkshading_wifi_heal*.py"
 ---
 
-> **Split from camera-box (shading#1, 2.11.2026).** SBC provisioning (the scripts, units, flash
-> script, `ro-root.sh` and their tests named below) stays in **camera-box**. This repo builds the
-> arm64 relay it installs (`bkshading-relay-linux-arm64`, `docs/CONTRACT.md`); the rest is context.
->
-> **shading#6 (v0.2.0):** the relay reaches the camera over REST on its USB-C CDC-NCM link, not
-> PTP/gphoto2. The SBC needs the `05-bkshading-camera.network` file from `docs/CONTRACT.md`
-> (networkd) instead of gphoto2; the gphoto2/PTP mentions below are history.
+> **Moved from camera-box (shading#45, owner 15.12.2026: "the Orange is shading's").** The handheld
+> SBC's install script, its libs, units and tests live in THIS repo now; camera-box changes nothing
+> there. This repo also builds the arm64 relay it installs (`bkshading-relay-linux-arm64`,
+> `docs/CONTRACT.md`).
+> - **Separate copies.** `scripts/lib/ro-root.sh`, `ro-window.sh`, `bkshading-relay-runtime.sh` and
+>   `bkshading-camera-link.sh` are shading's OWN copies for the SBC; camera-box keeps its copies for the
+>   cambox path. The two drift freely: a fix in one is NOT a fix in the other (tell camera-box when a
+>   bug is in both).
+> - **Stayed in camera-box (cambox-only):** `bkshading-deploy-relay.sh` + `bkshading-deploy-runtime.sh`
+>   and their tests (the arm64 relay deploy), `shading-release.sh` / `shading-release-boxes.txt` (the
+>   release pins), `remote-logging.sh`, `strih-box-facts.sh` + `scripts/strih-boxes/` (the strih fleet
+>   facts), `setup-device.sh`, `verify-device.sh`, `test_ro_root_808.py` + its goldens,
+>   `provisioning-scripts.md`. Those names below are camera-box's. An issue number without `shading#`
+>   is a camera-box issue.
+> - **shading#6 (v0.2.0):** the relay reaches the camera over REST on its USB-C CDC-NCM link, not
+>   PTP/gphoto2 (the `05-bkshading-camera.network` file of `docs/CONTRACT.md`); the gphoto2/PTP
+>   mentions below are history.
+> - Tests run in CI's `python-tests` job (`pytest tests/python`, ruff 0.16.2 on `scripts tests`).
+
 
 # bkshading handheld SBC — provisioning, the read-only root, the arm64 relay deploy (issue 808)
 
@@ -89,10 +113,16 @@ the relay/cloudflared provisioning canon but with two deliberate deltas + one go
   every cambox at its next provisioning. The image builders write through it too (issue 1400):
   `create-usb-linux.sh`'s first-boot (rw) fstab takes the canon `/var/cache` line, and
   `build-image.sh`'s overlay image the whole tmpfs set (details: `provisioning-scripts.md`).
+- **The camera's USB-C link file (issue 1452).** `--install` writes `05-bkshading-camera.network`
+  (`scripts/lib/bkshading-camera-link.sh`, the shading v0.2.x contract's file) into the networkd dir
+  and enables systemd-networkd; `--check` row (2c) grades it byte for byte. The REST relay finds the
+  camera through that link's DHCP lease. The arm64 relay's pin is the SBC hostname's
+  (`scripts/shading-release-boxes.txt`): deploy with `bkshading-deploy-relay.sh --host <sbc> --box
+  <hostname> --arch arm64`.
 - **The SBC is never part of `deploy-fleet.sh`** (issue 1452: the fleet upgrade carries the relay
   of every CAMBOX it touches; the handheld is not in any `CAMERA_SET`). Its relay is deployed by hand.
 - **Deploy uses `bkshading-deploy-relay.sh --arch arm64`.** `--arch arm64` fetches the
-  `bkshading-relay-linux-arm64` artifact. The remount follows the TARGET's own root
+  `bkshading-relay-linux-arm64` asset of the pinned shading release. The remount follows the TARGET's own root
   (`bkshading_deploy_root_opts_cmd` = `findmnt -no OPTIONS /` with a `/proc/mounts` fallback, decided
   by the pure `bkshading_deploy_root_remount_action`):
   - `ro` → the `remount,rw → swap → remount,ro` cycle (every cambox, a read-only SBC);
@@ -336,35 +366,92 @@ the relay/cloudflared provisioning canon but with two deliberate deltas + one go
   independently, so both paths are checked against the 802.11i definition. The provision harness
   points `BKSHADING_SBC_NETPLAN_OTHER_DIRS` at temp dirs, never the test machine's own netplan.
 - The physical bring-up (flash the arm64 image, headless WiFi, then deploy + `--install` + reboot)
-  is the owner's/supervisor's rig step. Transports stay USB-PTP (gphoto2/libusb) / USB-Eth REST —
-  NEVER Bluetooth, except the gimbal handheld (owner exception 14.12.2026, shading#45: the
-  gimbal holds the camera's USB-C, the relay runs `--transport ble`, see `bkshading.md` "Bluetooth
-  LE transport"); a gphoto2 camera is a USB device, not a network link, so the netplan `enx*`
-  CDC-NCM trap (#1155) does not touch the handheld.
+  is the owner's/supervisor's rig step. Transports: USB-PTP (gphoto2/libusb) / USB-Eth REST, and
+  Bluetooth LE ONLY on the gimbal handheld (owner exception 14.12.2026, shading v0.2.20+, issue 1556:
+  the gimbal holds the camera's USB-C); a gphoto2 camera is a USB device, not a network link, so the
+  netplan `enx*` CDC-NCM trap (#1155) does not touch the handheld.
 
-## USB rescue console — reach the Orange over a cable when its WiFi is gone (owner 15.12.2026, shading#45)
-The rescue path when the WiFi credentials change (or the WiFi dies): a USB cable from a PC to the
-Orange's OTG port gives a root shell, no network needed.
-- **Live on cam3-shading** (Orange Pi Zero 2W; its UDC `musb-hdrc.4.auto` is the power/OTG USB-C
-  port), set by hand 15.12.2026 (#45 comment 7731344162):
-  - `/etc/modules-load.d/bkshading-usb-console.conf` = `g_cdc` (the legacy composite gadget:
-    CDC-ACM serial `ttyGS0` + CDC-ECM `usb0`);
-  - `serial-getty@ttyGS0` enabled, with the drop-in
-    `/etc/systemd/system/serial-getty@ttyGS0.service.d/autologin.conf`:
-    `[Service]` `ExecStart=` then
-    `ExecStart=-/sbin/agetty --autologin root --keep-baud 115200,57600,38400,9600 %I $TERM`.
-- **On the PC it is expected as `/dev/ttyACM0`** (the CDC-ACM gadget): `screen /dev/ttyACM0
-  115200` (or `picocom`), Enter, root shell. UNVERIFIED: no PC has been cabled to the OTG port yet
-  (#45 open line "Live proof: OTG port cabled to strih-snv"). Then fix the WiFi (`wpa_supplicant@wlan0`, section above) inside a rw window
-  (`mount -o remount,rw /` … `mount -o remount,ro /`; the root is read-only).
-- **Only a board with a UDC** (`/sys/class/udc` non-empty) can do it; a board without one has no
-  gadget port (skip it, never fail).
-- **Every Orange via provisioning = camera-box's part (open).** `bkshading-provision-sbc.sh`
-  (`--install` writes the two files + enables the getty in its rw window, `--check` grades them)
-  lives in camera-box; the route is open on shading#45 (Design-question 7734434030). Until it lands,
-  only cam3-shading has the console; another Orange needs the two files by hand in a rw window.
-- The UDC reads `not attached` with no PC on the port (`/sys/class/udc/*/state`); `configured`
-  once a PC enumerated the gadget.
+## A new rig WiFi password: `--wifi-add`, then `--wifi-drop-old` (issue 1595, owner 13.12.2026)
+
+The rig WiFi gets a new password and keeps its SSID (ticket comment 7680257934). The board must hold
+the new key before the AP switches, and lose the old one after.
+- **`--wifi-add`** reads `SSID=` and `PASSWORD=` lines on STDIN (the tally-wifi.conf shape; never an
+  argv, never a terminal: a tty on stdin is refused). The PSK comes from `derive_psk`, shared with the
+  takeover (wpa_passphrase on stdin; a ready 64-hex key as is). It adds a SECOND block for the same SSID
+  BELOW the old one (supervisor ROZHODNUTÉ, ticket comment 7681103882): the new PSK, `priority=` one LOWER
+  than the old block's (`-1` under the takeover's default 0; the supplicant reads a negative priority as
+  a plain int) and the tag `id_str="bkshading-rotate-new"`. Every old line stays byte for byte. The
+  same network again (same SSID AND PSK) changes nothing, exit 0. Refused, nothing changed:
+  - a conf that already holds two networks (finish the rotate first);
+  - a single block that still carries the tag;
+  - an SSID that is not 1-32 bytes (wpa_passphrase does not check it, and wpa_supplicant would refuse
+    the whole file);
+  - a built text that does not parse again.
+- **`--wifi-drop-old`** finds the new block by its tag (exactly one tagged block, else refused). It drops
+  the old block only when `wpa_cli status` reads `wpa_state=COMPLETED`, `id_str=bkshading-rotate-new` and
+  `id=` the tagged block's network id. The supplicant numbers blocks in file order after the add's
+  reconfigure, and the SSID reads the same on both. A printable SSID must match too.
+  - The kept block loses its `priority=` and `id_str=` lines: the conf is the takeover's one-block shape
+    again, ready for the next rotate.
+  - The running supplicant gets `remove_network <old id>`; there is no reconfigure, so the live link
+    stays up. Until its next reconfigure or boot it keeps the new block's `priority=-1` and tag in memory,
+    so `wpa_cli status` still shows `id_str=bkshading-rotate-new`: harmless with one network, not a
+    failed drop.
+  - One block = nothing to drop, exit 0.
+- **Old and new are told apart by the PSK** (the add's "already there", `bkshading_sbc_wpa_conf_identity`),
+  the tag and the network id, never by the SSID.
+- **The pure decisions are `scripts/lib/bkshading-sbc-wifi-rotate.sh`.** `bkshading_sbc_wpa_conf_blocks`
+  refuses (one reason line, never a value) anything it does not understand:
+  - a block key outside ssid / psk / key_mgmt / ieee80211w / bgscan / priority / id_str, or a key
+    repeated in one block (`scan_ssid` too: the new block would not carry a hidden-SSID flag);
+  - a quoted psk, a priority that is not a whole number or has a leading zero (a leading `-` is fine;
+    wpa_supplicant reads `010` as octal 8, review round 2), an id_str that is not quoted text, an ssid
+    neither quoted nor hex;
+  - a stray or nested brace, an unclosed block, no block at all.
+
+  The drop also refuses no tag, two tags and more than two blocks. Every refusal exits 1 with nothing
+  changed.
+- **The write is `rotate_write`, the `--install` window:** `remount,rw` only on a ro root, a temp file
+  + rename at 0600. The root is then READ back as `ro`, and only after that does `wpa_cli` run (the
+  ro-window doctrine). A root left writable = exit 1, the supplicant untouched; the board reads the new
+  conf at its next boot. It runs inside an `||` list, where errexit is off, so each step checks its own
+  result.
+- **A wpa_cli reply other than `OK` puts the previous conf back** in a second window: exit 1, nothing
+  changed. wpa_supplicant keeps its old set when it refuses a conf, so the file and the running
+  supplicant agree again. Never reboot into a conf the supplicant refused: the WiFi is the board's only
+  link.
+- **Why below (wpa_supplicant 2.10 source, not yet seen live):** `bgscan simple` hands each scan to the
+  normal network selection, which takes the highest priority group first. A COMPLETED link on another
+  block than the picked one is left ("different network block").
+  - **Before the AP switch** the old key works: the old block is picked and the new key is tried only
+    while the old block is set aside. wpa_supplicant counts any disconnect during the 4-way handshake as
+    WRONG_KEY, so a transient failure (a weak-signal roam) gives the new key one attempt after a 10 s
+    set-aside: about the outage one block would have had anyway, never a periodic drop.
+  - **After the switch** the old key fails (WRONG_KEY). The old block is set aside
+    (`CTRL-EVENT-SSID-TEMP-DISABLED`, 10 s growing to 120 s, 300 s after 50 failures) and the board joins
+    with the new key. Every bgscan scan after that set-aside runs out (30 s below -65 dBm, 300 s above)
+    picks the old block again: a few seconds without WiFi each time, until `--wifi-drop-old` runs.
+  - The new block ABOVE the old one (the first cut) put those drops BEFORE the switch, for days and
+    through events. The Design-question was ticket comment 7680653083; the supervisor's ROZHODNUTÉ is
+    7681103882.
+- **The block shape is ONE function,** `bkshading_sbc_wpa_network_block`; the takeover's
+  `bkshading_sbc_wpa_conf_text` writes through it with the same bytes. That changed
+  `bkshading-sbc-runtime.sh`, which the heal installs. A board's `--check` reads the heal as differing
+  until `--install` is re-run from this checkout. That re-run keeps the conf, also in the middle of a rotate.
+- **Live runbook (supervisor, per board, the rig idle):**
+  1. Copy the current `scripts/` dir and re-run `--install`.
+  2. Pipe the values from dev1's secret store into `--wifi-add` on the ssh session's stdin
+     (`airuleset.py secret exec`, one exec per file). Never type them, never put them on an argv.
+  3. After the AP switch, as soon as the board is on the new key (`wpa_cli -i wlan0 status` shows
+     `wpa_state=COMPLETED` and `id_str=bkshading-rotate-new`; it is reachable between the old key's
+     retries): run `--wifi-drop-old`, then `--check`. A board that was off at the switch joins with the
+     new key at its power-on and gets the same step then.
+- **Tests:** `tests/python/test_bkshading_sbc_wifi_rotate_1595.py`. The fakes gained:
+  - `FAKE_ROOT_OPTS_FILE`: findmnt reads it and the fake mount flips it; `FAKE_MOUNT_RO_STAYS_RW=1` is a
+    zero-exit ro remount that leaves the root rw;
+  - wpa_cli `status` with `id` / `ssid` / `id_str` from the state, and `reconfigure` / `remove_network`
+    recording the root mode they ran under;
+  - `_run_provision(stdin_text=..., stdin=...)`.
 
 ## The handheld registers itself; no SBC address is ever configured (owner ruling 28.10.2026)
 
@@ -372,22 +459,80 @@ PP event 28.10.: handheld-1 came back on WiFi with DHCP 10.77.8.78 while strih-p
 the fact `4=sbc-relay@10.77.8.70:8771`, so cam4 shading was dead until a hand edit. Owner: "to sa malo
 pripajat na shading bridge a nie bridge na shading pc".
 - **Relay:** `--register-url` / `BKSHADING_REGISTER_URL` (+ `--relay-id`, default the hostname)
-  POSTs `{id, port}` every 10 s (`bkshading/relay/src/register.rs`, plain HTTP over a tokio
+  POSTs `{id, port}` every 10 s (`shading:bkshading/relay/src/register.rs`, plain HTTP over a tokio
   `TcpStream`, no client crate, so the arm64 build stays dependency-light). A failure is logged once
   per change and retried; it never stops the relay API. Cambox relays run without the flag.
 - **Service:** `POST /api/relays/register` keeps the PEER address of the request + the announced
-  port (`bkshading/service/src/registry.rs`); a camera with `address = "register:<id>"` is reached
+  port (`shading:bkshading/service/src/registry.rs`); a camera with `address = "register:<id>"` is reached
   through it while it is fresh (35 s), else it reads unreachable, never a guessed address. A bad id
   or port 0 answers 400. `main.rs` serves with `into_make_service_with_connect_info::<SocketAddr>()`.
-- **Provisioning:** the SBC writes `/etc/bkshading/relay.env` with ONLY
+- **Provisioning:** the SBC writes `/etc/bkshading/relay.env` with
   `BKSHADING_REGISTER_URL=http://strih.lan:8770/api/relays/register` (`bkshading_sbc_relay_env_text`;
-  `strih.lan` names the venue strih at every venue); `--check` grades it byte for byte.
+  `strih.lan` names the venue strih at every venue); `--check` grades those lines byte for byte.
   `STRIH_BKSHADING_RELAYS` takes `N=sbc-relay@register:<id>` (sbc-relay only); both venues name
   the one travelling handheld `register:handheld-1`.
+- **relay.env has TWO writers since shading v0.2.24 (issue 1556, shading issue 45).** The panel's
+  USB-C/Bluetooth switch makes the relay write `BKSHADING_TRANSPORT=rest|ble` + `BKSHADING_BLE_ADDRESS=<MAC>`
+  into that file itself (first line of a key replaced in place, duplicates dropped, a missing key
+  appended, temp + rename), then exit 75 for `Restart=on-failure` (pinned by
+  `test_unit_restarts_the_relay_after_its_transport_switch_exit_75_issue_1556`). A switch back to
+  USB-C rewrites only the transport line: `rest` + the old address is valid.
+  `scripts/lib/bkshading-sbc-bluetooth.sh` splits the file by key (the text before the first `=`,
+  trimmed, as the relay reads it): camera-box's lines are graded byte for byte; the relay's are
+  validated strictly (`rest|ble`, the address upper-case `AA:BB:CC:DD:EE:FF` as the relay writes it, no
+  key twice, `ble` only with an address: the relay refuses to start without one). `--check` names them
+  in its OK row (`none (USB-C, the default)` without them) and FAILs a malformed/duplicate/unknown line,
+  named. `--install` rewrites camera-box's lines and KEEPS a valid set of the relay's (a blind rewrite put
+  the Orange back on USB-C and dropped its paired camera); an invalid set is dropped whole with a
+  WARNING per line, any other unknown line with a NOTE. Tests: `test_bkshading_sbc_relay_env_1556.py`
+  (a line-for-line model of the relay's `env_with_transport` drives the real script).
+- **Bluetooth on the board (issue 1556; settled with shading 14.12.2026).** The relay needs
+  `bluetoothd` on the system D-Bus (its libdbus is vendored). `--install` installs `bluez` when
+  `dpkg-query -W -f='${db:Status-Status}' bluez` is not `installed` (checked again after apt) and
+  ENABLES `bluetooth.service` (never started, never restarted: a bond held only in memory would be
+  gone). The BOND: the relay pairs inside its OWN rw window and BlueZ writes the long term key to
+  `/var/lib/bluetooth/<adapter>/<camera>/info` on the root, which the read-only root then keeps (shading
+  rule "Bond on a read-only root": BlueZ writes the key only at pairing time; later runtime writes fail
+  harmlessly). So `/var/lib/bluetooth` is NEVER a tmpfs or an overlay and nothing snapshots or
+  restores it. **Debian's unit has `ProtectSystem=strict`:** bluetoothd then holds its OWN read-only bind
+  mount of `/var/lib/bluetooth` in a private mount namespace, the relay's `remount,rw /` window never
+  reaches it, and the pairing ends `BondNotStored` (live-proven on cam3-shading 15.12.2026, shading#45
+  comment 7737833415). So `--install` writes `/etc/systemd/system/bluetooth.service.d/bkshading-bond-storage.conf`
+  = `[Service]` `ProtectSystem=full` (only when it differs; loaded by the install's daemon-reload, active
+  at the next boot; nothing restarts bluetoothd). A write probe from the HOST passes either way; only one
+  inside bluetoothd's namespace (`nsenter -t <pid> -m touch /var/lib/bluetooth/.probe` in a rw window)
+  proves it. `--check` row (8) grades the package, the unit enabled, that drop-in byte for byte and `findmnt -n -o FSTYPE --target
+  /var/lib/bluetooth` (the mount HOLDING it: a tmpfs on `/var/lib` would show here, a mountpoint-only
+  read would miss it): tmpfs / ramfs / overlay / nothing read = FAIL. Seams: `BKSHADING_SBC_DPKG_QUERY`;
+  the fakes' dpkg-query answers from a marker their apt-get creates, findmnt `--target` answers
+  `FAKE_BT_FSTYPE`. Tests: `test_bkshading_sbc_bluetooth_1556.py`. Live checks left to the rig step: an
+  adapter (`hci0`) present, and a pairing from the panel surviving a reboot (`[LongTermKey]` in `info`).
+- **The USB rescue console (shading#45; written by camera-box as its issue 1556, moved here).** A lost WiFi password needs only a
+  cable from the board's OTG port to a PC: `/dev/ttyACM0` there (`picocom -b 115200 /dev/ttyACM0`, Enter)
+  asks for the board's normal login. `scripts/lib/bkshading-sbc-usb-console.sh`: `--install` writes
+  `/etc/modules-load.d/bkshading-usb-console.conf` = `g_cdc` and enables `serial-getty@ttyGS0.service`
+  (enable-only, inside the rw root window); `--check` row (9) grades the file, the getty and the UDC.
+  - **No autologin, on purpose** (camera-box's provisioning choice for the fleet, kept): a
+    passwordless root on a USB port is the owner's decision. cam3-shading has a HAND-MADE one
+    (15.12.2026, shading#45 comment 7731344162:
+    `/etc/systemd/system/serial-getty@ttyGS0.service.d/autologin.conf` =
+    `ExecStart=-/sbin/agetty --autologin root --keep-baud 115200,57600,38400,9600 %I $TERM`); it stays. One already on the box (the instance's or the `serial-getty@` template's unit or drop-in) is
+    left alone: `--install` says so, `--check` names it as a WARNING, never a FAIL.
+  - **Only a board with a USB device controller** (`/sys/class/udc` non-empty), else a SKIP line. The module
+    file present with no controller FAILs.
+  - **No conflict with the camera's port (read in sources, not on hardware):** mainline
+    `sun50i-h618-orangepi-zero2w.dts` fixes `&usbotg` (the power USB-C) to `dr_mode = "peripheral"` and
+    hosts the camera on `&ehci1`/`&ohci1`. The gadget's CDC-ECM `usb0` is never the camera link
+    (`Driver=cdc_ncm` + vendor `1edb`). On a board whose camera sits on the OTG port itself (Pi Zero 2 W)
+    this was not checked.
+  - ONE legacy gadget owns a UDC: another `g_*` module loaded first (`g_ether`, `g_serial`) keeps `g_cdc` out.
+  - Fixing the WiFi over the console: the root is read-only, so use `--wifi-add` (its own rw window),
+    never a bare edit. Seams: `BKSHADING_SBC_MODULES_LOAD_DIR`, `BKSHADING_SBC_UDC_SYSFS`. Tests:
+    `test_bkshading_sbc_usb_console_1556.py`. Left to the rig step: a cabled PC showing the login.
 - **Reaching the PP handheld from dev1:** dev1's own 10.77.8.0/23 route is the SNV LAN, so go through
-  strih-pp: `ssh -o ProxyCommand='sshpass -p <pw> ssh -W %h:%p newlevel@strih-pp.lan' root@<ip>`.
-- **The SBC journal is RAM-only**, so a pre-reboot outage leaves no trace (the 28.10. case); shipping
-  it to the venue strih is an open item on issue 808.
+  strih-pp: `ssh -o ProxyCommand='sshpass -p <pw> ssh -W %h:%p newlevel@strih-pp.remote.lan' root@<ip>`.
+- **The SBC journal is RAM-only** (`Storage=volatile`), so since issue 808's off-box section below it
+  is SHIPPED to the venue strih; before that a pre-reboot outage left no trace (the 28.10. case).
 - **The panel shows the registration** (`CameraView.registration`, `RegistrationView`: relay id, the
   announced address, `ageS` since the last announcement, `announcingS` = the unbroken streak, `fresh`).
   The streak restarts after a gap longer than the 35 s TTL, so "beží 3 min" after an outage means
@@ -398,6 +543,98 @@ pripajat na shading bridge a nie bridge na shading pc".
 - Tests: `relay/tests/register_808.rs`, `service/tests/relay_register_808.rs` (the real announcer
   against the real router + aggregator over sockets), `tests/service.rs` registry cases, the panel
   Playwright test "a handheld that registers itself..." (`e2e-register-config.toml`, port 8783).
+
+## Swap: a zram device sized to the RAM (shading#45, airuleset rule `linux-box-swap.md`)
+
+Every Linux box has active swap. Before the move the SBC install made none (Armbian's own
+`armbian-zram-config` was the only possible source, never checked).
+- **zram, not a swapfile:** the root is read-only and the only disk is the microSD; a swapfile would need
+  a writable partition and would wear the card.
+- `scripts/lib/bkshading-sbc-swap.sh`: `--install` writes `/usr/local/sbin/bkshading-zram-swap.sh`
+  (generated; the size rule embedded by `declare -f`) and `bkshading-zram-swap.service` (oneshot,
+  `RemainAfterExit`, `WantedBy=multi-user.target`, never `Before=swap.target`: that is an ordering cycle
+  with a default-dependency service) and ENABLES it (enable-only: the swap comes up at the next boot).
+- At each boot the script reads `MemTotal`, sizes the device to the RAM clamped 2048-8192 MiB
+  (`bkshading_sbc_swap_size_mib`), takes a FREE device (`zramctl --find`, so an image's own zram swap
+  keeps its device), `mkswap`, `swapon --priority 100`, and keeps the device in `/run/bkshading-zram-swap.dev`
+  for `stop`. An unreadable MemTotal exits 1 (the unit fails loudly).
+- **`--check` row (10)** grades the script + unit byte for byte, the unit enabled, and FAILs when
+  `swapon --show --noheadings` is empty (any active swap counts). Seams: `BKSHADING_SBC_SWAPON`, and in
+  the script `BKSHADING_ZRAM_MEMINFO` / `BKSHADING_ZRAM_STATE`. Tests: `test_bkshading_sbc_swap_45.py`
+  (the generated script runs against fake modprobe/zramctl/mkswap/swapon). Left to the rig step: after
+  the reboot `swapon --show` lists the zram device and `--check` row (10) is OK.
+
+## The board journal goes to its venue strih; the boot clock file moves forward (issue 808, 10.11.2026)
+
+The board's journal lives in RAM and its `/etc/fake-hwclock.data` stayed at 3.10 (the last rw boot:
+`fake-hwclock-save` is masked on the ro root, so every boot started at 3.10 until timesyncd synced,
+~44 s after the WiFi). Design: issue 808 comment 6755943555.
+- **The sink is `strih.lan`, never a literal IP and never dev1** (shading#45, at the move). It is the host
+  of the relay's own register URL (`bkshading_sbc_log_sink` = the host of `bkshading_sbc_register_url`),
+  so the board logs to the strih of the venue it is AT, where its relay registers; a travelling board
+  needs no re-provision (camera-box's cambox rule, its issue 1569). In camera-box the candidates came
+  from its strih fact files (`remote_log_board_sink_ips`: every strih whose `STRIH_BKSHADING_RELAYS`
+  names `sbc-relay@register:<board>`, an unlisted board refused); shading carries no copy of those fleet
+  facts, so that lookup and its refusal are gone.
+- **The wrapper.** `/usr/local/sbin/bkshading-journal-upload.sh` (`bkshading_sbc_upload_wrapper_text
+  SINK...`) probes each sink's journal-remote port (19532, 3 s TCP connect; a name is resolved by bash's
+  `/dev/tcp`) and execs `systemd-journal-upload --save-state=/run/... --url=http://<sink>:19532` on the
+  first that answers; none = exit 1, and the drop-in's `Restart=always` (5 s) tries again. The drop-in
+  `systemd-journal-upload.service.d/10-bkshading-board-upload.conf` (`bkshading_sbc_upload_dropin_text`)
+  is camera-box's cambox drop-in with ExecStart = the wrapper. The exec keeps the PID, so the unit's
+  watchdog sees the uploader. `SBC_LOG_UPLOAD_BIN` replaces the uploader path in the wrapper only (a
+  test seam). Not verified in the real unit's sandbox by a test (the Debian trixie unit: DynamicUser,
+  MemoryDenyWriteExecute, WatchdogSec=3min): the live runbook below is the proof.
+- **Journal-upload only, no netconsole.** Kernel lines ride the journal (journald reads /dev/kmsg);
+  the WiFi driver is out-of-tree (`sprdwl_ng`, netpoll unknown); the board's failure class is a power
+  or WiFi loss, not a root medium dropping off the bus. A WiFi drop is backfilled: the uploader resumes
+  from its /run cursor and sends the RAM backlog once a sink answers. A power cut loses only what was
+  not yet uploaded.
+- **No receiver change.** The strih's systemd-journal-remote runs `SplitMode=host`, so the board
+  lands in its own `/var/log/journal/remote/remote-<board>*.journal`. The netconsole receiver
+  (`camN-kernel.log`) is untouched; the board sends no UDP.
+- **`--install`**: next to gphoto2 it
+  apt-installs `systemd-journal-remote` when the uploader binary is missing; later it writes the
+  wrapper (0755) + drop-in
+  (temp + rename, only on a difference), enables `systemd-journal-upload.service` after the
+  daemon-reload, never starts it.
+- **The clock file** (`bkshading_sbc_clock_file_refresh`, in the rw window before the ro fstab): the
+  current UTC time goes into `/etc/fake-hwclock.data` only when the file exists, `timedatectl show -p
+  NTPSynchronized --value` is `yes`, the time is `YYYY-MM-DD HH:MM:SS` and later than the file (byte
+  compare under `LC_ALL=C`). Never an unsynchronized or older time; never a hard fail. Recorded limit:
+  the seconds before timesyncd syncs remain (no RTC, ro root); those journal entries carry the
+  provisioning date but keep their boot id and monotonic time. The file is refreshed ONLY by
+  `--install`, so between installs every boot starts at that install's date (less stale than 3.10,
+  same limit); `--check` prints the file's date as an informational OK line, never a FAIL.
+- **`--check` row (7)** (`bkshading_sbc_remote_log_check`, every SBC): the uploader binary is there,
+  the wrapper and the drop-in are byte-identical to this checkout's generators, the unit is enabled. Active is NOT graded (it
+  depends on the strih answering), the cambox `(ak)` bar.
+- The lib is `scripts/lib/bkshading-sbc-remote-log.sh`; `bkshading-provision-sbc.sh` gains one call
+  per step. Tests: `tests/python/test_bkshading_sbc_remote_log_808.py` (the sink and its grammar, the
+  wrapper run against a real loopback listener, `--install`/`--check` through `_run_provision`, the
+  clock rules). The fakes default to an uploader binary present (`ju_present=False` = the apt branch),
+  a fake `timedatectl` (`FAKE_NTP_SYNC`) and `apt-get`.
+
+### Live runbook (supervisor, a board after this change)
+
+The boards: `cam1-shading` (ex handheld-2, PP fact; not yet installed), `cam3-shading` (SNV, was
+`cam2-shading` until issue 1556 moved it to cam3; 10.77.9.189 on 2.11.), `cam4-shading` (ex handheld-1, the travelling one; PP 10.77.8.78 on 28.10.,
+reached from dev1 only through strih-pp, see above). For each, with the rig idle:
+1. The venue strih receiver is up: on the strih `ss -ltnp | grep ':19532 '` names systemd
+   (setup-strih step 16k; verify-strih item 46).
+2. Copy the CURRENT `scripts/` dir of THIS repo to the board, run
+   `scripts/bkshading-provision-sbc.sh --install` as root (it remounts the ro root rw and back). Read
+   the `the board journal ships to the venue strih: strih.lan:19532` and the `boot clock file`
+   lines (on a synced board: `moved from '2026-10-03 ...' to '<now>'`).
+3. Start it once without a reboot: `systemctl start systemd-journal-upload`, then
+   `journalctl -u systemd-journal-upload -n 5` shows `bkshading-journal-upload: uploading to <strih ip>:19532`.
+   (A reboot does the same; the unit is enabled.)
+4. On the venue strih: `ls -l /var/log/journal/remote/ | grep <board>` shows a `remote-<board>*.journal`
+   within a minute; `journalctl --file '/var/log/journal/remote/remote-<board>*.journal' -n 20` reads the
+   board's lines (the relay's register lines, the WiFi heal).
+5. `scripts/bkshading-provision-sbc.sh --check` on the board: row (7) OK, exit 0.
+6. After the next reboot `cat /etc/fake-hwclock.data` = the install time, and `journalctl -b` on the
+   strih file starts at that date instead of 3.10.
 
 ### Supervisor bench checklist (run when the prototype board arrives — the HARDWARE half, UNVERIFIED in code lanes)
 The code lane ships the provisioning + `--check`; these live-hardware steps are the supervisor's:

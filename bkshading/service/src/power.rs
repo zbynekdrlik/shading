@@ -7,9 +7,11 @@
 //! panel's writes and Bluetooth actions are refused before they reach a relay. The API and the
 //! panel stay up and say off.
 //!
-//! Persistence (the decision on shading#54): [`DEFAULT_STATE_FILE`] next to `--config`, the same
-//! rule as the panel layout (`--state-file` overrides). A service started without either has no
-//! place for the state and is not switchable (an off would not survive a restart).
+//! Persistence (the decision on shading#54): [`DEFAULT_STATE_FILE`] next to `--layout-file`, else
+//! next to `--config` (`--state-file` overrides). A strih unit runs as a non-root user with a
+//! root-owned config and its layout in the StateDirectory, so the layout's directory is the one it
+//! can write (live strih-pp 15.12.2026). A service started without any of the three has no place
+//! for the state and is not switchable (an off would not survive a restart).
 
 use std::path::{Path, PathBuf};
 
@@ -27,14 +29,20 @@ pub const DEFAULT_STATE_FILE: &str = "bkshading-state.json";
 /// The service's app name in its status.
 pub const APP: &str = "bkshading";
 
-/// Where the state file goes: `explicit` when given, else [`DEFAULT_STATE_FILE`] in the config
-/// file's directory, else `None` (not switchable).
-pub fn state_path(explicit: Option<&Path>, config: Option<&Path>) -> Option<PathBuf> {
+/// Where the state file goes: `explicit` when given, else [`DEFAULT_STATE_FILE`] in the layout
+/// file's directory, else in the config file's, else `None` (not switchable).
+pub fn state_path(
+    explicit: Option<&Path>,
+    layout_file: Option<&Path>,
+    config: Option<&Path>,
+) -> Option<PathBuf> {
     if let Some(p) = explicit {
         return Some(p.to_path_buf());
     }
-    let config = config?;
-    let dir = config.parent().unwrap_or_else(|| Path::new(""));
+    // The service's own writable files live together: a strih unit runs as a non-root user with
+    // a root-owned config and `--layout-file` in its StateDirectory (live strih-pp 15.12.2026).
+    let beside = layout_file.or(config)?;
+    let dir = beside.parent().unwrap_or_else(|| Path::new(""));
     Some(dir.join(DEFAULT_STATE_FILE))
 }
 

@@ -55,8 +55,8 @@ struct Args {
     layout_file: Option<PathBuf>,
 
     /// Where the service keeps its on/off (`PUT /api/state`, rig-service contract v2,
-    /// shading#54). Default: `bkshading-state.json` next to `--config`; without either the service
-    /// is not switchable.
+    /// shading#54). Default: `bkshading-state.json` next to `--layout-file`, else next to
+    /// `--config`; with none of the three the service is not switchable.
     #[arg(long, value_name = "FILE")]
     state_file: Option<PathBuf>,
 
@@ -111,7 +111,11 @@ async fn main() -> Result<()> {
     let registry = bkshading::registry::RelayRegistry::new();
     // shading#54: the on/off, next to the config unless --state-file says otherwise.
     let power = Arc::new(bkshading::power::ServicePower::open(
-        bkshading::power::state_path(args.state_file.as_deref(), args.config.as_deref()),
+        bkshading::power::state_path(
+            args.state_file.as_deref(),
+            args.layout_file.as_deref(),
+            args.config.as_deref(),
+        ),
     ));
     let agg =
         Arc::new(Aggregator::with_registry(VERSION, registry.clone())?.with_power(power.clone()));
