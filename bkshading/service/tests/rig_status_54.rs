@@ -591,3 +591,30 @@ async fn an_off_and_on_inside_one_tally_tick_brings_the_tally_back_54() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
+
+/// Live strih-pp 15.12.2026 (v0.2.28): the unit runs as a non-root user with
+/// `--config /etc/bkshading/bkshading.toml --layout-file /var/lib/bkshading/...`. The state went
+/// next to the root-owned config, so every switch-off answered 500 "Permission denied". The
+/// service's own writable files live next to its layout file, so the state goes there too.
+#[test]
+fn the_state_file_lives_next_to_the_layout_file_when_one_is_given_54() {
+    use bkshading::power::state_path;
+    let cfg = Path::new("/etc/bkshading/bkshading.toml");
+    let layout = Path::new("/var/lib/bkshading/bkshading-layout.json");
+    assert_eq!(
+        state_path(None, Some(layout), Some(cfg)),
+        Some(PathBuf::from("/var/lib/bkshading/bkshading-state.json"))
+    );
+    // Without a layout file: next to the config, as before.
+    assert_eq!(
+        state_path(None, None, Some(cfg)),
+        Some(PathBuf::from("/etc/bkshading/bkshading-state.json"))
+    );
+    // --state-file always wins.
+    let explicit = Path::new("/srv/s.json");
+    assert_eq!(
+        state_path(Some(explicit), Some(layout), Some(cfg)),
+        Some(explicit.to_path_buf())
+    );
+    assert_eq!(state_path(None, None, None), None);
+}
