@@ -432,6 +432,56 @@ USB-C, so that ONE handheld's Orange Pi relay talks to the camera over Bluetooth
     pick a free port with `ss -ltn` before adding an E2E instance. The service types an absent
     field as `null`, so the stub sees `{"address": null}` for a pair without an address.
   - UNVERIFIED in code: the live pairing on the Orange (main session, cam3-shading).
+- **The connection redesign (v0.2.25, owner-approved mockup `docs/mockups/ble-connection-v1.html`,
+  ROZHODNUTÉ 15.12.2026 on #45).** The block's `.reg` button is gone; the block has its own
+  fixed-height connection row `button.link` (`data-role="ble-open"`, `behave::bluetooth::link_line`:
+  way, `.dot` pripojená/odpojená, camera name or "kábel z Orange Pi do kamery") outside `.panes`.
+  The dialog "Spojenie kamery camN": a USB-C kábel | Bluetooth radiogroup; Bluetooth scans at once
+  (`POST /api/ble/scan`, "Hľadám…" + a dashed row) and lists the cameras in range (signal bars from
+  RSSI, badge používa sa / spárovaná / nespárovaná, in-use first). A paired row opens "Pripojiť" (=
+  the transport switch with that address); an unpaired row STARTS the pairing on tap
+  (`POST /api/ble/pair {address, connect: true}`) and shows the 6 code boxes (an invisible input
+  laid over them). The relay pairs AND switches in ONE rw window (`admin/pairjob.rs`,
+  `Paired::{Only,Switched,SwitchFailed}`; the same camera already in use = no restart). A wrong
+  code turns the row red and the panel starts the pairing again ONCE per typed code (the camera
+  shows a fresh code). Zrušiť / closing the dialog sends `POST /api/ble/cancel`, also right after
+  the tap before the relay's state arrived: in `starting`/`waiting-for-pin` the pairing ends
+  `failed/canceled` and the rw window closes at once (bluer's dropped `Device::pair` future sends
+  BlueZ `CancelPairing`); in `checking` the bond may still be stored, but the job does NOT switch
+  (`paired` + error `canceled`, no restart).
+  - **`rejected` is a wrong code only after this dialog sent one** (`wrong_code(p, pin_sent)`): the
+    relay also reports `rejected` when the camera's menu closed before any code, and an old record
+    is nobody's code. Without that guard the panel re-paired in an unattended loop, a rw window
+    every few seconds (review finding, 15.12.2026).
+  - **"Spárovať a pripojiť" waits for the relay's state** (`pair_send`, `Ui.pair_requested`): the
+    state reaches the panel only with the next ~2 s push, and a second pairing in between answers
+    `busy`. The request is answered by a record that runs or whose `ageMs` is younger than the
+    request (`pairing_is_ours`): a pairing that failed between two pushes is never seen running.
+  - `paired` with an error never promises the restart (`not-switched` = relay.env not written,
+    `canceled`, `root-left-rw`). A failed scan is `scan-failed` (500), not `not-supported`. Every
+    action frees `busy` through `BusyGuard` (a panic included); only a restarting switch keeps it.
+  - **Zrušiť while the pair request is in flight waits for its answer** (`behave::bluetooth::PairRequests`,
+    one debt per request, sent by `net::ble_action` to the camera the request went to, so a closed
+    dialog or another camera never loses it):
+    two parallel requests through the service can reach the relay cancel-first, and the pairing
+    then runs (rw window open) until its 120 s PIN timeout. A PIN after a cancel is refused 409.
+    `pin_sent` counts only a PIN the relay took. A request with no answer cancels only if no newer
+    one was taken (the relay's cancel ends whatever runs). Known: tapping the SAME unpaired row
+    again while its first request is on its way cancels the first and the second answers `busy`;
+    a third tap pairs.
+  - **Stub gotcha:** `stub_relay.py`'s pairing timers carry the `/__reset` generation
+    (`_ble_gen`). A timer of the previous test firing after the reset wrote a pairing with
+    `address: null`, the service could not parse the state and the next test saw the relay
+    "unreachable" (only when run after another test, never alone).
+  - **Camera names** (owner addition 15.12.2026): the BLE MAC stays the key; the name lives on the
+    relay in `/etc/bkshading/ble-names.json` (`admin/names.rs`, written in the rw/ro window,
+    survives reboots), `PUT /api/ble/name`. `proto::bluetooth::display_name` = custom, else the
+    advertised name, else the MAC; the advertised name stays as the row's second line. The relay
+    learns the configured camera's advertised name at start (thread "ble-name") and at each scan.
+  - Tests: `relay/tests/ble_connection_45.rs` (shared fakes in `relay/tests/ble_fakes/`),
+    `service/tests/bluetooth_45.rs` (scan/name/cancel through both real routers), panel
+    `behave/bluetooth_tests.rs`, E2E `bluetooth.spec.js` (8 tests; `POST /__ble` knobs `pairDelayMs`, `rejectNoPin`, `pinLate`; the stub scan takes 0.6 s, a
+    pair with `connect` restarts the stub into Bluetooth after the right PIN `123456`).
 - **Write op (v0.2.22):** the camera drops a GATT write WITHOUT response (bluer's default
   `WriteOp::Command`); `write_control` sends `WriteOp::Request` (`control_write_request`).
 - **Tests** `relay/tests/ble_transport_45.rs`: a fake camera behind `BleLink` (the only replaced

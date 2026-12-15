@@ -19,6 +19,11 @@ use crate::admin::{
 };
 use bkshading_proto::ccp;
 
+/// How often a web pairing checks whether the panel canceled it.
+const CANCEL_POLL: Duration = Duration::from_millis(200);
+/// The bound of reading the configured camera's name from BlueZ's cache.
+const NAME_READ: Duration = Duration::from_secs(3);
+
 /// Where the pairing passkey comes from.
 #[derive(Debug, Clone)]
 pub enum PinSource {
@@ -275,6 +280,7 @@ impl BleRadio for BluezRadio {
         timeout: Duration,
     ) -> std::result::Result<(), PairFailure> {
         let address = parse_address(address).map_err(|e| PairFailure::Other(format!("{e:#}")))?;
+        let gate = pin.clone();
         let ask: AskPin = Arc::new(move || {
             let pin = pin.clone();
             Box::pin(async move {
@@ -284,9 +290,42 @@ impl BleRadio for BluezRadio {
                     .flatten()
             })
         });
-        self.handle
-            .block_on(pair_device(address, ask, timeout, true))
-            .map(|_| ())
+        // "Zrušiť" in the panel: stop looking for the camera / waiting on BlueZ at once (dropping
+        // the pairing future unregisters its agent, and bluer's `Device::pair` sends BlueZ
+        // `CancelPairing` when its future is dropped: bluer-0.17.4 src/device.rs `pair`), so the
+        // rw window closes now with no pairing left running in bluetoothd.
+        let canceled = async move {
+            loop {
+                if gate.canceled() {
+                    return;
+                }
+                tokio::time::sleep(CANCEL_POLL).await;
+            }
+        };
+        self.handle.block_on(async move {
+            tokio::select! {
+                r = pair_device(address, ask, timeout, true) => r.map(|_| ()),
+                () = canceled => {
+                    tracing::info!(%address, "pairing canceled from the panel: stopped");
+                    Err(PairFailure::Canceled)
+                }
+            }
+        })
+    }
+
+    fn advertised_name(&self, address: &str) -> Option<String> {
+        let address = parse_address(address).ok()?;
+        self.handle.block_on(async move {
+            let probe = async {
+                let (_session, adapter) = adapter().await.ok()?;
+                let d = adapter.device(address).ok()?;
+                match d.name().await.ok().flatten() {
+                    Some(n) => Some(n),
+                    None => d.alias().await.ok(),
+                }
+            };
+            tokio::time::timeout(NAME_READ, probe).await.ok().flatten()
+        })
     }
 
     fn scan(&self, secs: u64) -> std::result::Result<Vec<BleCamera>, String> {
@@ -325,6 +364,7 @@ async fn scan_devices(secs: u64) -> Result<Vec<ScannedDevice>> {
             camera_service: uuids.contains(&svc),
             rssi: d.rssi().await.ok().flatten(),
             connected: d.is_connected().await.unwrap_or(false),
+            paired: d.is_paired().await.unwrap_or(false),
         });
     }
     // The discovery stops when `events` drops, after the list is read.

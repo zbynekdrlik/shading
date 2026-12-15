@@ -34,8 +34,19 @@ WITHOUT a camera or the real relay binary, so the E2E can drive the panel end-to
                          A switch that restarts the relay makes `GET /api/state` answer 503 for
                          `BLE_RESTART_S` AND at least once (the real relay exits and systemd
                          starts it again; "at least once" so a poller always sees it away).
+                         Since v0.2.25 (the approved connection redesign) also `POST /api/ble/scan`
+                         (the cameras in range, ~0.6 s, with `inUse` + `customName`),
+                         `POST /api/ble/pair {address, connect}` (a good PIN pairs; with `connect`
+                         the relay then "restarts" on Bluetooth with that camera, like the real
+                         relay's one-window pair-and-connect), `POST /api/ble/cancel` (the running
+                         pairing ends `failed/canceled`) and `PUT /api/ble/name {address, name}`
+                         (the camera names; more than 32 characters = 400 `bad-name`).
   * GET  /__ble        -> the recorded Bluetooth action bodies `[[path, body], ...]`.
-  * POST /__ble        -> `{"scan": [{address, name}, ...]}`: the cameras a scan finds;
+  * POST /__ble        -> `{"scan": [{address, name, rssi, paired}, ...]}`: the cameras a scan finds;
+                         `{"pairDelayMs": N}`: the next pair request waits N ms before the relay
+                         takes it (a cancel sent in parallel would arrive first);
+                         `{"rejectNoPin": true}`: the next pairing ends `failed/rejected` before
+                         any PIN (the camera's Bluetooth menu closed);
                          `{"pinLate": true}`: the next PIN arrives after the relay stopped waiting
                          (409 `not-waiting-for-pin`, the phase stays as the panel last saw it).
   * `--apply-writes`   -> a PUT changes the served params (iso, kelvin, tint, shutter) and answers
@@ -99,11 +110,15 @@ _gets = 0
 _apply_writes = False
 _bluetooth = False
 _ble_recorded = []
-# Two Pockets in range by default: the switch offers the choice.
+# Two Pockets in range by default: a paired 4K (strong) and an unpaired 6K (weaker).
 BLE_SCAN = [
-    {"address": "B4:E3:F9:4B:12:08", "name": "Pocket Cinema Camera 4K"},
-    {"address": "7C:9E:BD:00:11:22", "name": "Pocket Cinema Camera 6K"},
+    {"address": "B4:E3:F9:4B:12:08", "name": "Pocket Cinema Camera 4K", "rssi": -55, "paired": True},
+    {"address": "7C:9E:BD:00:11:22", "name": "Pocket Cinema Camera 6K", "rssi": -72, "paired": False},
 ]
+# The operator's camera names (`PUT /api/ble/name`), address -> name.
+_ble_names = {}
+# How long a scan takes (the panel shows "Hľadám…" meanwhile).
+BLE_SCAN_S = 0.6
 _ble_scan = copy.deepcopy(BLE_SCAN)
 BLE_STATE = {"transport": "rest", "address": None, "supported": True, "pairing": None}
 GOOD_PIN = "123456"
@@ -113,24 +128,63 @@ _ble_down_until = 0.0
 # A restart window not yet seen by any `GET /api/state`.
 _ble_down_unseen = False
 _ble_pin_late = False
+# Bumped by `/__reset`: a pairing timer from before it does nothing.
+_ble_gen = 0
+# The next pair request waits this long before it is taken (`POST /__ble {"pairDelayMs": N}`).
+_ble_pair_delay_ms = 0
+# The next pairing is refused before any PIN (`POST /__ble {"rejectNoPin": true}`).
+_ble_reject_no_pin = False
+# The running pairing was started with `connect` (pair-and-connect).
+_ble_connect = False
 
 
-def _ble_set_phase(phase, error=None):
-    """Under _lock: the pairing's new phase."""
+def _ble_set_phase(phase, error=None, address=None):
+    """Under _lock: the pairing's new phase (of `address`, else of the running pairing's camera)."""
+    old = _state["bluetooth"]["pairing"]
+    if address is None:
+        address = old["address"] if old else _state["bluetooth"]["address"]
     _state["bluetooth"]["pairing"] = {
         "phase": phase,
-        "address": _state["bluetooth"]["address"],
+        "address": address,
         "error": error,
         "ageMs": 0,
     }
 
 
-def _ble_later(delay_s, phase, error=None):
-    """The camera's side of a pairing, a moment later (a daemon timer)."""
+def _ble_restart_window():
+    """Under _lock: the relay exits and systemd starts it again (no state for BLE_RESTART_S)."""
+    global _ble_down_until, _ble_down_unseen
+    _ble_down_until = time.monotonic() + BLE_RESTART_S
+    _ble_down_unseen = True
+
+
+def _ble_bluetooth_view():
+    """Under _lock: the served `bluetooth` block with the configured camera's names."""
+    bt = copy.deepcopy(_state["bluetooth"])
+    address = bt.get("address")
+    bt["customName"] = _ble_names.get(address) if address else None
+    bt["advertisedName"] = next((c["name"] for c in _ble_scan if c["address"] == address), None)
+    return bt
+
+
+def _ble_later(delay_s, phase, error=None, after=None):
+    """The camera's side of a pairing, a moment later (a daemon timer); `after` runs under the
+    same lock once the phase is set. A timer from before a `/__reset` (another test's pairing)
+    does nothing."""
+    gen = _ble_gen
 
     def run():
         with _lock:
+            if gen != _ble_gen:
+                return  # reset meanwhile
+            running = _state["bluetooth"]["pairing"]
+            if running is None:
+                return
+            if running["phase"] == "failed" and running["error"] == "canceled":
+                return  # canceled meanwhile
             _ble_set_phase(phase, error)
+            if after:
+                after()
 
     t = threading.Timer(delay_s, run)
     t.daemon = True
@@ -168,6 +222,8 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 _gets += 1
                 snap = copy.deepcopy(_state)
+                if _bluetooth:
+                    snap["bluetooth"] = _ble_bluetooth_view()
                 delay_ms = _state_delay_ms
             if delay_ms:
                 time.sleep(delay_ms / 1000.0)
@@ -190,6 +246,11 @@ class Handler(BaseHTTPRequestHandler):
         return json.loads(raw.decode("utf-8"))  # loud on malformed JSON
 
     def _ble_pair(self, body):
+        global _ble_connect, _ble_reject_no_pin, _ble_pair_delay_ms
+        with _lock:
+            delay = _ble_pair_delay_ms
+            _ble_pair_delay_ms = 0
+        time.sleep(delay / 1000)  # outside the lock: polls and a parallel cancel go on
         with _lock:
             _ble_recorded.append(["/api/ble/pair", body])
             bt = _state["bluetooth"]
@@ -197,14 +258,59 @@ class Handler(BaseHTTPRequestHandler):
             if running:
                 self._json(409, {"ok": False, "refusal": "busy"})
                 return
-            if body.get("address"):
-                bt["address"] = body["address"].upper()
-            if not bt["address"]:
+            address = (body.get("address") or bt["address"] or "").upper()
+            if not address:
                 self._json(409, {"ok": False, "refusal": "no-address"})
                 return
-            _ble_set_phase("starting")
-        _ble_later(0.3, "waiting-for-pin")
+            _ble_connect = bool(body.get("connect"))
+            _ble_set_phase("starting", address=address)
+            reject = _ble_reject_no_pin
+            _ble_reject_no_pin = False
+        if reject:
+            _ble_later(0.3, "failed", "rejected")
+        else:
+            _ble_later(0.3, "waiting-for-pin")
         self._json(202, {"ok": True})
+
+    def _ble_cancel(self, body):
+        with _lock:
+            _ble_recorded.append(["/api/ble/cancel", body])
+            p = _state["bluetooth"]["pairing"]
+            if p and p["phase"] in ("starting", "waiting-for-pin"):
+                _ble_set_phase("failed", "canceled")
+        self._json(200, {"ok": True})
+
+    def _ble_scan_route(self, body):
+        with _lock:
+            _ble_recorded.append(["/api/ble/scan", body])
+        time.sleep(BLE_SCAN_S)  # outside the lock: the state polls keep answering
+        with _lock:
+            bt = _state["bluetooth"]
+            cams = []
+            for c in _ble_scan:
+                c = dict(c)
+                c.setdefault("rssi", None)
+                c.setdefault("paired", False)
+                c["connected"] = False
+                c["inUse"] = bt["transport"] == "ble" and bt["address"] == c["address"]
+                c["customName"] = _ble_names.get(c["address"])
+                cams.append(c)
+            cams.sort(key=lambda c: not c["inUse"])
+            self._json(200, {"ok": True, "cameras": cams})
+
+    def _ble_name(self, body):
+        with _lock:
+            _ble_recorded.append(["/api/ble/name", body])
+            name = str(body.get("name", "")).strip()
+            if len(name) > 32:
+                self._json(400, {"ok": False, "refusal": "bad-name"})
+                return
+            address = str(body.get("address", "")).upper()
+            if name:
+                _ble_names[address] = name
+            else:
+                _ble_names.pop(address, None)
+            self._json(200, {"ok": True})
 
     def _ble_pin(self, body):
         global _ble_pin_late
@@ -220,7 +326,24 @@ class Handler(BaseHTTPRequestHandler):
                 return
             good = str(body.get("pin", "")).replace(" ", "") == GOOD_PIN
             _ble_set_phase("checking")
-        _ble_later(0.3, "paired" if good else "failed", None if good else "rejected")
+            address = pairing["address"]
+            connect = _ble_connect
+
+        def paired():
+            """Under _lock: the camera is paired; pair-and-connect switches and restarts."""
+            for c in _ble_scan:
+                if c["address"] == address:
+                    c["paired"] = True
+            bt = _state["bluetooth"]
+            if connect and not (bt["transport"] == "ble" and bt["address"] == address):
+                bt["transport"] = "ble"
+                bt["address"] = address
+                _ble_restart_window()
+
+        if good:
+            _ble_later(0.3, "paired", None, paired)
+        else:
+            _ble_later(0.3, "failed", "rejected")
         self._json(202, {"ok": True})
 
     def _ble_restarting(self):
@@ -258,11 +381,16 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         global _state, _state_delay_ms, _write_delay_ms, _write_refuse, _write_reason, _step_av
-        global _ble_down_until, _ble_down_unseen, _ble_pin_late
+        global _ble_down_until, _ble_down_unseen, _ble_pin_late, _ble_reject_no_pin, _ble_pair_delay_ms
+        global _ble_gen
         if _bluetooth and self.path == "/api/ble/pair":
             self._ble_pair(self._body())
         elif _bluetooth and self.path == "/api/ble/pin":
             self._ble_pin(self._body())
+        elif _bluetooth and self.path == "/api/ble/cancel":
+            self._ble_cancel(self._body())
+        elif _bluetooth and self.path == "/api/ble/scan":
+            self._ble_scan_route(self._body())
         elif self.path == "/__ble":
             body = self._body()
             with _lock:
@@ -270,6 +398,10 @@ class Handler(BaseHTTPRequestHandler):
                     _ble_scan[:] = body["scan"]
                 if "pinLate" in body:
                     _ble_pin_late = bool(body["pinLate"])
+                if "pairDelayMs" in body:
+                    _ble_pair_delay_ms = int(body["pairDelayMs"])
+                if "rejectNoPin" in body:
+                    _ble_reject_no_pin = bool(body["rejectNoPin"])
                 self._json(200, {"scan": _ble_scan, "pinLate": _ble_pin_late})
         elif self.path == "/__state":
             length = int(self.headers.get("Content-Length", "0"))
@@ -282,9 +414,13 @@ class Handler(BaseHTTPRequestHandler):
                 _state = _initial_state()
                 _ble_recorded.clear()
                 _ble_scan[:] = copy.deepcopy(BLE_SCAN)
+                _ble_names.clear()
                 _ble_down_until = 0.0
                 _ble_down_unseen = False
                 _ble_pin_late = False
+                _ble_reject_no_pin = False
+                _ble_pair_delay_ms = 0
+                _ble_gen += 1
                 _state_delay_ms = 0
                 _write_delay_ms = 0
                 _write_refuse = False
@@ -320,6 +456,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_PUT(self):
         if _bluetooth and self.path == "/api/transport":
             self._ble_transport(self._body())
+            return
+        if _bluetooth and self.path == "/api/ble/name":
+            self._ble_name(self._body())
             return
         if self.path == "/api/params":
             length = int(self.headers.get("Content-Length", "0"))

@@ -101,6 +101,19 @@ floor camera-box's own CI builds had. A box with an older glibc cannot run them.
   - **A cambox serves none of this:** a relay on a box with `/usr/local/bin/camera-box` has no
     Bluetooth routes (404) and reports `"bluetooth": null`; it never remounts that root nor writes
     its relay.env. Only the handheld Orange does.
+- **The connection dialog (since v0.2.25, shading#45, additive).** New relay routes:
+  `POST /api/ble/scan` (the Blackmagic cameras in range, ~6 s), `POST /api/ble/cancel` (ends a
+  running pairing, always 200) and `PUT /api/ble/name` (`{"address":"AA:..","name":"cam5"}`, an
+  empty name removes it, at most 32 characters). `POST /api/ble/pair` takes an optional
+  `"connect": true` (the relay switches to that camera in the same rw window once paired and
+  restarts like a switch). `cameras[]` entries gain `rssi`, `paired`, `connected`, `inUse`,
+  `customName`; `RelayState.bluetooth` gains `customName` + `advertisedName`; a pairing can end
+  `failed` with error `canceled`, or `paired` with `canceled` / `not-switched` (bonded, the relay
+  did not switch). A failed scan answers 500 with the new refusal `scan-failed`. The service forwards them at `.../ble/scan`, `.../ble/cancel`
+  and `PUT .../ble/name`. What it means for the box:
+  - **The relay writes `/etc/bkshading/ble-names.json`** (the operator's camera names, a JSON
+    object MAC -> name) in the same rw/ro remount window, temp file + rename. A provisioning check
+    must leave that file alone; a missing file = no names.
 - **Camera transport (since v0.2.0, shading#6 — breaking).** The relay no longer uses `gphoto2`
   or PTP. It drives the camera through the official Blackmagic REST API, over the camera's own
   USB-C network link (CDC-NCM, Camera OS 9.x), with no authentication:

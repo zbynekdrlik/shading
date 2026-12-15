@@ -506,7 +506,7 @@ impl Aggregator {
 impl Aggregator {
     /// Forwards one of the Orange's Bluetooth actions (shading#45) to the camera's relay, with the
     /// write client bounded by [`BLE_ACTION_TIMEOUT`]: `POST /api/ble/pair`, `POST /api/ble/pin`,
-    /// `PUT /api/transport`. The relay's status and typed answer come back as sent; no relay = 502
+    /// `POST /api/ble/cancel`, `POST /api/ble/scan`, `PUT /api/ble/name`, `PUT /api/transport`. The relay's status and typed answer come back as sent; no relay = 502
     /// `relay-unreachable`. Only a handheld (`sbc-relay`) block may do it: Bluetooth is the gimbal
     /// handheld's exception (the owner's 14.12.2026 ruling), so any other block answers 409
     /// `not-handheld`, nothing sent.

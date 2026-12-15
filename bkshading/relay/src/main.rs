@@ -187,7 +187,18 @@ async fn main() -> Result<()> {
     let admin = if bkshading_relay::admin::admin_allowed(std::path::Path::new(
         bkshading_relay::admin::CAMBOX_MARKER,
     )) {
-        Some(Arc::new(admin))
+        let admin = Arc::new(admin);
+        // The configured camera's advertised name for the panel's connection line (BlueZ's
+        // cache; blocking, so on its own thread, never delaying the start).
+        let a = admin.clone();
+        if let Err(e) = std::thread::Builder::new()
+            .name("ble-name".into())
+            .spawn(move || a.learn_advertised_name())
+        {
+            // Cosmetic (the panel then names the camera by its address): never a reason to stop.
+            tracing::warn!(error = %e, "cannot start the thread reading the camera's Bluetooth name");
+        }
+        Some(admin)
     } else {
         tracing::info!(
             marker = bkshading_relay::admin::CAMBOX_MARKER,

@@ -1,0 +1,433 @@
+//! The rules + texts of the handheld's connection row and dialog (shading#45, mockup
+//! `docs/mockups/ble-connection-v1.html`).
+
+use super::*;
+
+const CAM: &str = "B4:E3:F9:4B:12:08";
+
+fn view(transport: &str, online: bool, bluetooth: serde_json::Value) -> CameraView {
+    serde_json::from_value(serde_json::json!({
+        "id": "cam3", "label": "Cam 3", "transport": transport, "hasPreview": false,
+        "reachable": true, "grabFps": null, "fpsSync": "unknown",
+        "state": {
+            "online": online, "camera": null, "params": {}, "caps": null,
+            "fpsSupported": false, "version": "0.2.25", "bluetooth": bluetooth
+        }
+    }))
+    .unwrap()
+}
+
+fn bt(json: serde_json::Value) -> RelayBluetooth {
+    serde_json::from_value(json).unwrap()
+}
+
+fn pairing(phase: &str, error: Option<&str>, age_ms: u64) -> BlePairing {
+    serde_json::from_value(serde_json::json!({
+        "phase": phase, "address": CAM, "error": error, "ageMs": age_ms
+    }))
+    .unwrap()
+}
+
+fn cam(custom: Option<&str>, name: &str, paired: bool, in_use: bool) -> BleCamera {
+    BleCamera {
+        address: CAM.into(),
+        name: name.into(),
+        paired,
+        in_use,
+        custom_name: custom.map(str::to_string),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn only_an_orange_with_a_bluetooth_relay_offers_the_controls_45() {
+    let b = serde_json::json!({"transport": "rest", "supported": true});
+    assert!(controls(&view("sbc-relay", true, b.clone())).is_some());
+    assert!(controls(&view("cambox-relay", true, b)).is_none());
+    assert!(controls(&view("sbc-relay", true, serde_json::Value::Null)).is_none());
+    let no = serde_json::json!({"transport": "rest", "supported": false});
+    assert!(controls(&view("sbc-relay", true, no)).is_none());
+}
+
+#[test]
+fn the_dialog_waits_through_the_relays_restart_45() {
+    let b = serde_json::json!({"transport": "ble", "address": "A", "supported": true});
+    let live = view("sbc-relay", true, b);
+    let last = controls(&live).cloned();
+    assert!(dialog_state(Some(&live), None).unwrap().1);
+    let mut away = live.clone();
+    away.state = None;
+    let (got, is_live) = dialog_state(Some(&away), last.as_ref()).unwrap();
+    assert!(!is_live);
+    assert_eq!(got.address.as_deref(), Some("A"));
+    assert_eq!(dialog_state(Some(&away), None), None);
+    let no_controls = view("sbc-relay", true, serde_json::Value::Null);
+    assert_eq!(dialog_state(Some(&no_controls), last.as_ref()), None);
+    assert_eq!(dialog_state(None, last.as_ref()), None);
+}
+
+/// Mockup frames A, D, D2: the way, the dot, the camera's name on the block.
+#[test]
+fn the_blocks_connection_row_names_the_way_and_the_camera_45() {
+    let usb = link_line(&view(
+        "sbc-relay",
+        true,
+        serde_json::json!({"transport": "rest", "supported": true}),
+    ))
+    .unwrap();
+    assert_eq!(
+        (usb.icon(), usb.way(), usb.dot(), usb.sub.as_str()),
+        ("⎓", "USB-C kábel", "pripojená", USB_SUB)
+    );
+    let named = serde_json::json!({
+        "transport": "ble", "address": CAM, "supported": true,
+        "customName": "cam5", "advertisedName": "Pocket Cinema Camera 6K Pro"
+    });
+    let ble = link_line(&view("sbc-relay", true, named.clone())).unwrap();
+    assert_eq!(
+        (ble.icon(), ble.way(), ble.dot(), ble.sub.as_str()),
+        ("ᛒ", "Bluetooth", "pripojená", "cam5")
+    );
+    // D2: the link dropped (the relay answers, the camera does not).
+    let down = link_line(&view("sbc-relay", false, named)).unwrap();
+    assert_eq!((down.connected, down.dot()), (false, "odpojená"));
+    let advertised = serde_json::json!({
+        "transport": "ble", "address": CAM, "supported": true,
+        "advertisedName": "Pocket Cinema Camera 4K"
+    });
+    assert_eq!(
+        link_line(&view("sbc-relay", true, advertised)).unwrap().sub,
+        "Pocket Cinema Camera 4K"
+    );
+    let bare = serde_json::json!({"transport": "ble", "address": CAM, "supported": true});
+    assert_eq!(link_line(&view("sbc-relay", true, bare)).unwrap().sub, CAM);
+    let none = serde_json::json!({"transport": "ble", "supported": true});
+    assert_eq!(
+        link_line(&view("sbc-relay", true, none)).unwrap().sub,
+        "kamera nevybraná"
+    );
+    assert_eq!(
+        link_line(&view(
+            "cambox-relay",
+            true,
+            serde_json::json!({"transport": "rest", "supported": true})
+        )),
+        None
+    );
+}
+
+#[test]
+fn the_signal_has_four_bars_and_none_when_unknown_45() {
+    assert_eq!(signal_bars(Some(-50)), 4);
+    assert_eq!(signal_bars(Some(-60)), 4);
+    assert_eq!(signal_bars(Some(-61)), 3);
+    assert_eq!(signal_bars(Some(-75)), 2);
+    assert_eq!(signal_bars(Some(-86)), 1);
+    assert_eq!(signal_bars(None), 0);
+    assert_eq!(signal_title(Some(-61)), "signál -61 dBm");
+}
+
+/// The owner's rename (15.12.2026): the custom name replaces the advertised one, which stays as
+/// the small second line; no name at all = the address.
+#[test]
+fn a_camera_row_shows_the_custom_name_then_the_advertised_one_45() {
+    let c = cam(Some("cam5"), "Pocket Cinema Camera 4K", true, true);
+    assert_eq!(camera_title(&c), "cam5");
+    assert_eq!(camera_sub(&c, true), "Pocket Cinema Camera 4K · pripojená");
+    assert_eq!(camera_sub(&c, false), "Pocket Cinema Camera 4K · odpojená");
+    assert_eq!(badge(&c), ("používa sa", "used"));
+    assert_eq!(row_action(&c), RowAction::None);
+    let c = cam(None, "Pocket Cinema Camera 4K", true, false);
+    assert_eq!(camera_title(&c), "Pocket Cinema Camera 4K");
+    assert_eq!(camera_sub(&c, true), "spárovaná s týmto Orange");
+    assert_eq!(badge(&c), ("spárovaná", "paired"));
+    assert_eq!(row_action(&c), RowAction::Connect);
+    let c = cam(None, "", false, false);
+    assert_eq!(camera_title(&c), CAM);
+    assert_eq!(camera_sub(&c, true), "ešte nepoužitá");
+    assert_eq!(badge(&c), ("nespárovaná", "unpaired"));
+    assert_eq!(row_action(&c), RowAction::Pair);
+    let c = cam(Some("cam6"), "", false, false);
+    assert_eq!(
+        camera_sub(&c, true),
+        "ešte nepoužitá",
+        "no empty advertised name"
+    );
+    assert_eq!(
+        connect_text(Some("cam3")),
+        "Prepnúť ručný Orange Pi na túto kameru. Spojenie s cam3 sa ukončí."
+    );
+}
+
+/// Mockup C / C2: the code step.
+#[test]
+fn the_code_step_sends_six_digits_only_while_the_camera_waits_45() {
+    assert_eq!(code_digits("48 20a17x9"), "482017");
+    assert_eq!(code_digits("12"), "12");
+    let waiting = pairing("waiting-for-pin", None, 30_000);
+    assert!(code_sendable(Some(&waiting), "482017"));
+    assert!(!code_sendable(Some(&waiting), "48201"));
+    assert!(!code_sendable(
+        Some(&pairing("starting", None, 0)),
+        "482017"
+    ));
+    assert!(!code_sendable(None, "482017"));
+    assert_eq!(
+        pairing_wait_text(Some(&waiting), false).unwrap(),
+        format!("Kamera čaká na kód ešte {} s.", PIN_TIMEOUT_S - 30)
+    );
+    let rejected = pairing("failed", Some("rejected"), 0);
+    assert!(wrong_code(Some(&rejected), true));
+    assert_eq!(
+        pairing_wait_text(Some(&rejected), true),
+        None,
+        "the red banner says it"
+    );
+    // No code sent (the camera's menu closed, or an old record): no red code, no automatic
+    // re-pair, the reason in words.
+    assert!(!wrong_code(Some(&rejected), false));
+    assert!(pairing_wait_text(Some(&rejected), false)
+        .unwrap()
+        .contains("menu Bluetooth"));
+    assert!(pairing_restartable(Some(&rejected)));
+    assert!(!pairing_restartable(Some(&waiting)));
+    assert!(!pairing_restartable(Some(&pairing("paired", None, 0))));
+    assert!(pairing_restartable(None));
+    let timeout = pairing("failed", Some("pin-timeout"), 0);
+    assert!(!wrong_code(Some(&timeout), true));
+    assert_eq!(
+        pairing_wait_text(Some(&timeout), true).unwrap(),
+        "Chyba: kód nebol zadaný včas. Skús znova."
+    );
+    assert_eq!(pairing_tone(&timeout), Tone::Bad);
+    assert_eq!(pairing_tone(&waiting), Tone::Wait);
+    assert_eq!(pairing_tone(&pairing("paired", None, 0)), Tone::Ok);
+    assert!(pairing_wait_text(Some(&pairing("paired", None, 0)), true)
+        .unwrap()
+        .contains("reštart"));
+    // Paired without the switch: never the restart promise.
+    for (e, want) in [
+        ("canceled", "ostal na doterajšom spojení (zrušené)"),
+        ("not-switched", "nevie zapísať prepnutie"),
+        ("root-left-rw", "zostal v režime zápisu"),
+    ] {
+        let p = pairing("paired", Some(e), 0);
+        let t = pairing_wait_text(Some(&p), true).unwrap();
+        assert!(t.contains(want) && !t.contains("reštart"), "{e}: {t}");
+        assert_eq!(pairing_tone(&p), Tone::Bad);
+    }
+    let b = bt(serde_json::json!({
+        "transport": "rest", "supported": true,
+        "pairing": {"phase": "waiting-for-pin", "address": CAM.to_ascii_lowercase(), "ageMs": 0}
+    }));
+    assert!(pairing_of(&b, CAM).is_some());
+    assert!(pairing_of(&b, "7C:9E:BD:00:11:22").is_none());
+}
+
+#[test]
+fn answers_become_notes_45() {
+    let ok = |restarting| BleActionAnswer {
+        ok: true,
+        restarting,
+        ..Default::default()
+    };
+    assert_eq!(
+        answer_note(Action::Switch(RelayTransport::Ble), Some(&ok(true))).unwrap(),
+        "Orange sa reštartuje a prejde na Bluetooth (asi 10 sekúnd)."
+    );
+    assert_eq!(
+        answer_note(Action::Switch(RelayTransport::Rest), Some(&ok(false))).unwrap(),
+        "Orange už je takto nastavený."
+    );
+    assert_eq!(
+        answer_note(Action::Scan, Some(&ok(false))).unwrap(),
+        NONE_IN_RANGE
+    );
+    let found = BleActionAnswer {
+        ok: true,
+        cameras: vec![cam(None, "x", false, false)],
+        ..Default::default()
+    };
+    assert_eq!(answer_note(Action::Scan, Some(&found)), None);
+    assert_eq!(answer_note(Action::Pair, Some(&ok(false))), None);
+    assert_eq!(answer_note(Action::Name, Some(&ok(false))), None);
+    assert!(answer_note(Action::Cancel, None)
+        .unwrap()
+        .contains("nespojil"));
+    let busy = BleActionAnswer::refused(BleRefusal::Busy);
+    assert!(answer_note(Action::Scan, Some(&busy))
+        .unwrap()
+        .contains("Počkaj"));
+    let bad = BleActionAnswer::refused(BleRefusal::BadName);
+    assert_eq!(
+        answer_note(Action::Name, Some(&bad)).unwrap(),
+        "Meno môže mať najviac 32 znakov."
+    );
+    let left = BleActionAnswer {
+        ok: true,
+        refusal: Some(BleRefusal::RootLeftRw),
+        restarting: true,
+        ..Default::default()
+    };
+    assert!(
+        answer_note(Action::Switch(RelayTransport::Ble), Some(&left))
+            .unwrap()
+            .contains("Povedz technikovi")
+    );
+    let name_left = BleActionAnswer {
+        ok: true,
+        refusal: Some(BleRefusal::RootLeftRw),
+        ..Default::default()
+    };
+    assert!(answer_note(Action::Name, Some(&name_left))
+        .unwrap()
+        .contains("Povedz technikovi"));
+}
+
+/// The owner's rule (shading#14): never "Web media manager" in a panel text.
+#[test]
+fn no_text_names_the_web_media_manager_45() {
+    use BleRefusal::*;
+    use PairingError as E;
+    let errors = [
+        E::NoBluetooth,
+        E::CameraNotFound,
+        E::PinTimeout,
+        E::Rejected,
+        E::RootNotWritable,
+        E::RootLeftRw,
+        E::BondNotStored,
+        E::Canceled,
+        E::NotSwitched,
+        E::Other,
+    ];
+    let refusals = [
+        Busy,
+        NoAddress,
+        BadAddress,
+        BadPin,
+        NotWaitingForPin,
+        NoCameraFound,
+        SeveralCameras,
+        NotSupported,
+        RootNotWritable,
+        RootLeftRw,
+        NotHandheld,
+        RelayUnreachable,
+        BadName,
+        NamesNotWritten,
+        ScanFailed,
+        Other,
+    ];
+    let fixed = [
+        AWAY_TEXT,
+        LINK_TITLE,
+        USB_SUB,
+        DIALOG_SUB,
+        RANGE_HINT,
+        SCAN_AGAIN,
+        SCANNING,
+        SCANNING_ROW,
+        NONE_IN_RANGE,
+        TO_USB,
+        CONNECT,
+        PAIR_AND_CONNECT,
+        PAIR_STEPS[0],
+        PAIR_STEPS[1],
+        WRONG_CODE,
+        CODE_CHANGES,
+        RENAME_TITLE,
+        SAVE,
+        CANCEL,
+    ];
+    for t in errors
+        .map(error_text)
+        .into_iter()
+        .chain(refusals.map(refusal_text))
+        .chain(fixed)
+    {
+        assert!(!t.contains("Web media manager"), "{t}");
+        assert!(!t.is_empty());
+    }
+}
+
+#[test]
+fn the_pair_button_waits_for_a_requested_pairing_to_show_45() {
+    let waiting = BlePairing {
+        phase: PairingPhase::WaitingForPin,
+        address: CAM.into(),
+        error: None,
+        age_ms: 0,
+    };
+    let failed = BlePairing {
+        phase: PairingPhase::Failed,
+        error: Some(PairingError::Rejected),
+        ..waiting.clone()
+    };
+    // Asked, the relay's state not here yet: the button waits, never a second pairing ("busy").
+    assert_eq!(pair_send(None, "123456", true), PairSend::Wait);
+    assert_eq!(pair_send(Some(&failed), "123456", true), PairSend::Wait);
+    // The relay waits for the code: 6 digits send it, fewer wait.
+    assert_eq!(pair_send(Some(&waiting), "123456", true), PairSend::Pin);
+    assert_eq!(pair_send(Some(&waiting), "1234", false), PairSend::Wait);
+    // An ended pairing nobody re-asked for starts again.
+    assert_eq!(pair_send(Some(&failed), "", false), PairSend::Restart);
+    assert_eq!(pair_send(None, "", false), PairSend::Restart);
+}
+
+#[test]
+fn a_pairing_record_is_ours_only_when_it_began_after_the_request_45() {
+    let failed = |age| BlePairing {
+        phase: PairingPhase::Failed,
+        address: CAM.into(),
+        error: Some(PairingError::Rejected),
+        age_ms: age,
+    };
+    // Asked 2.5 s ago: a failure 0.4 s old is this request's (the relay failed it between pushes).
+    assert!(pairing_is_ours(&failed(400), 2_500.0));
+    // A failure 40 s old is an earlier attempt's.
+    assert!(!pairing_is_ours(&failed(40_000), 2_500.0));
+    // A running pairing is always ours.
+    let waiting = BlePairing {
+        phase: PairingPhase::WaitingForPin,
+        error: None,
+        ..failed(40_000)
+    };
+    assert!(pairing_is_ours(&waiting, 0.0));
+}
+
+#[test]
+fn a_cancel_owed_to_a_pair_request_on_its_way_goes_with_its_own_answer_45() {
+    let mut r = PairRequests::default();
+    // Nothing on its way: the cancel goes now.
+    assert!(!r.cancel_all());
+    let first = r.start();
+    // Zrušiť while the first is on its way, then a second row is tapped.
+    assert!(r.cancel_all());
+    let second = r.start();
+    assert!(r.latest(second) && !r.latest(first));
+    // The second's answer sends no cancel (none owed), and never consumes the first's debt.
+    assert!(!r.answered(second, Some(true)));
+    // The first's answer sends its cancel; a refused one (nothing started) does not.
+    assert!(
+        !r.answered(first, None),
+        "the newer request was taken: its pairing runs"
+    );
+    let third = r.start();
+    assert!(r.cancel_all());
+    assert!(!r.answered(third, Some(false)));
+    assert!(!r.cancel_all(), "every request settled");
+}
+
+#[test]
+fn an_unanswered_request_still_cancels_unless_a_newer_one_was_taken_45() {
+    let mut r = PairRequests::default();
+    let a = r.start();
+    assert!(r.cancel_all());
+    // No answer and nothing newer: the request may have started the pairing.
+    assert!(r.answered(a, None));
+    let b = r.start();
+    assert!(r.cancel_all());
+    // A taken request owes its cancel.
+    assert!(r.answered(b, Some(true)));
+}

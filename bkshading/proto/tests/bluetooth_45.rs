@@ -1,7 +1,8 @@
 //! shading#45: the Orange's Bluetooth controls on the wire — additive, and never breaking a parse.
 
 use bkshading_proto::bluetooth::{
-    ble_address_ok, parse_pin, BleActionAnswer, BlePairing, BleRefusal, PairingError, PairingPhase,
+    ble_address_ok, clean_name, display_name, parse_pin, BleActionAnswer, BleCamera,
+    BleNameRequest, BlePairRequest, BlePairing, BleRefusal, PairingError, PairingPhase,
     RelayBluetooth, RelayTransport, TransportRequest,
 };
 use bkshading_proto::wire::RelayState;
@@ -27,6 +28,8 @@ fn the_bluetooth_block_is_camel_and_kebab_case_45() {
             error: Some(PairingError::RootLeftRw),
             age_ms: 1200,
         }),
+        custom_name: Some("cam5".into()),
+        advertised_name: Some("Pocket Cinema Camera 4K".into()),
     });
     let v = serde_json::to_value(&st).unwrap();
     assert_eq!(
@@ -40,7 +43,9 @@ fn the_bluetooth_block_is_camel_and_kebab_case_45() {
                 "address": "B4:E3:F9:4B:12:08",
                 "error": "root-left-rw",
                 "ageMs": 1200
-            }
+            },
+            "customName": "cam5",
+            "advertisedName": "Pocket Cinema Camera 4K"
         })
     );
     let back: RelayState = serde_json::from_value(v).unwrap();
@@ -114,4 +119,66 @@ fn addresses_and_pins_are_checked_45() {
     assert_eq!(parse_pin("1234567"), None);
     assert_eq!(parse_pin("12a456"), None);
     assert_eq!(parse_pin(""), None);
+}
+
+/// shading#45 v0.2.25 (the connection redesign): the scan's camera, the rename and the
+/// pair-and-connect request are additive; a 0.2.24 peer's shapes still read.
+#[test]
+fn the_scan_rename_and_connect_shapes_are_additive_45() {
+    let old: BleCamera =
+        serde_json::from_str(r#"{"address":"B4:E3:F9:4B:12:08","name":"Pocket 4K"}"#).unwrap();
+    assert_eq!(
+        (old.rssi, old.paired, old.in_use, old.custom_name),
+        (None, false, false, None)
+    );
+    let new = BleCamera {
+        address: "B4:E3:F9:4B:12:08".into(),
+        name: "Pocket 4K".into(),
+        rssi: Some(-61),
+        paired: true,
+        connected: true,
+        in_use: true,
+        custom_name: Some("cam5".into()),
+    };
+    assert_eq!(
+        serde_json::to_value(&new).unwrap(),
+        serde_json::json!({
+            "address": "B4:E3:F9:4B:12:08", "name": "Pocket 4K", "rssi": -61, "paired": true,
+            "connected": true, "inUse": true, "customName": "cam5"
+        })
+    );
+    let old_pair: BlePairRequest = serde_json::from_str(r#"{"address":null}"#).unwrap();
+    assert!(!old_pair.connect);
+    let pair: BlePairRequest =
+        serde_json::from_str(r#"{"address":"B4:E3:F9:4B:12:08","connect":true}"#).unwrap();
+    assert!(pair.connect);
+    let n: BleNameRequest =
+        serde_json::from_str(r#"{"address":"B4:E3:F9:4B:12:08","name":"cam5"}"#).unwrap();
+    assert_eq!(n.name, "cam5");
+    let r: RelayBluetooth =
+        serde_json::from_str(r#"{"transport":"ble","supported":true}"#).unwrap();
+    assert_eq!((r.custom_name, r.advertised_name), (None, None));
+    let e: PairingError = serde_json::from_str(r#""canceled""#).unwrap();
+    assert_eq!(e, PairingError::Canceled);
+    let f: BleRefusal = serde_json::from_str(r#""bad-name""#).unwrap();
+    assert_eq!(f, BleRefusal::BadName);
+}
+
+#[test]
+fn a_camera_is_shown_by_its_custom_name_then_advertised_name_then_address_45() {
+    let a = "B4:E3:F9:4B:12:08";
+    assert_eq!(display_name(Some("cam5"), Some("Pocket 4K"), a), "cam5");
+    assert_eq!(display_name(Some("  "), Some("Pocket 4K"), a), "Pocket 4K");
+    assert_eq!(display_name(None, Some(""), a), a);
+    assert_eq!(display_name(None, None, a), a);
+    assert_eq!(clean_name("  cam 5 ").as_deref(), Some("cam 5"));
+    assert_eq!(clean_name("").as_deref(), Some(""), "empty = remove");
+    assert_eq!(
+        clean_name(&"é".repeat(32)).map(|n| n.chars().count()),
+        Some(32),
+        "chars, not bytes"
+    );
+    assert_eq!(clean_name(&"x".repeat(33)), None);
+    assert_eq!(clean_name("a\nb"), None, "a newline is a control character");
+    assert_eq!(clean_name("a\u{0}b"), None);
 }
