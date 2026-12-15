@@ -469,6 +469,12 @@ USB-C, so that ONE handheld's Orange Pi relay talks to the camera over Bluetooth
     one was taken (the relay's cancel ends whatever runs). Known: tapping the SAME unpaired row
     again while its first request is on its way cancels the first and the second answers `busy`;
     a third tap pairs.
+  - **A `paired` record older than the tap is not this tap's outcome** (`paired_now`, main CI run
+    49530575682): the relay keeps its last record and the service's cached state can carry the
+    previous one for a poll (2 s). The row closes only on a `paired` younger than the request
+    (`pairing_is_ours`); before, an old one cleared `pairing_for` and Zrušiť sent no cancel. The
+    stub ages its records like the relay (`_ble_phase_at`); `/__state` with a `bluetooth.pairing`
+    keeps the injected `ageMs` (E2E "a pairing record from before the tap…").
   - **Stub gotcha:** `stub_relay.py`'s pairing timers carry the `/__reset` generation
     (`_ble_gen`). A timer of the previous test firing after the reset wrote a pairing with
     `address: null`, the service could not parse the state and the next test saw the relay
@@ -480,7 +486,7 @@ USB-C, so that ONE handheld's Orange Pi relay talks to the camera over Bluetooth
     learns the configured camera's advertised name at start (thread "ble-name") and at each scan.
   - Tests: `relay/tests/ble_connection_45.rs` (shared fakes in `relay/tests/ble_fakes/`),
     `service/tests/bluetooth_45.rs` (scan/name/cancel through both real routers), panel
-    `behave/bluetooth_tests.rs`, E2E `bluetooth.spec.js` (8 tests; `POST /__ble` knobs `pairDelayMs`, `rejectNoPin`, `pinLate`; the stub scan takes 0.6 s, a
+    `behave/bluetooth_tests.rs`, E2E `bluetooth.spec.js` (9 tests; `POST /__ble` knobs `pairDelayMs`, `rejectNoPin`, `pinLate`; the stub scan takes 0.6 s, a
     pair with `connect` restarts the stub into Bluetooth after the right PIN `123456`).
 - **Write op (v0.2.22):** the camera drops a GATT write WITHOUT response (bluer's default
   `WriteOp::Command`); `write_control` sends `WriteOp::Request` (`control_write_request`).
