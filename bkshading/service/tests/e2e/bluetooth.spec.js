@@ -18,12 +18,25 @@ const POCKET_6K = "7C:9E:BD:00:11:22";
 // poll brings its state back.
 const AFTER_RESTART = { timeout: 12000 };
 
+// The panel's own Bluetooth log lines (every action and its answer), printed when a test fails:
+// a CI-only failure is otherwise blind to what the dialog sent.
+let panelLog = [];
+
 test.beforeEach(async ({ page, request }) => {
+  panelLog = [];
+  const t0 = Date.now();
+  page.on("console", (m) => {
+    if (m.text().includes("[bluetooth]")) panelLog.push(`+${Date.now() - t0} ms ${m.text()}`);
+  });
   await neutraliseServiceWorker(page);
   await request.post(`${BLE_STUB}/__reset`);
 });
 
-test.afterEach(async ({ request }) => {
+test.afterEach(async ({ request }, testInfo) => {
+  if (testInfo.status !== testInfo.expectedStatus) {
+    console.log(`panel Bluetooth log of "${testInfo.title}":\n${panelLog.join("\n")}`);
+    console.log(`stub saw: ${JSON.stringify(await seen(request))}`);
+  }
   await request.post(`${BLE_STUB}/__reset`);
 });
 

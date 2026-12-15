@@ -206,9 +206,14 @@ impl Ui {
                 })
                 .unwrap_or(false);
         if self.pair_reqs.try_update_value(|r| r.cancel_all()) == Some(true) {
-            // Sent with the pair request's answer.
+            leptos::logging::log!("[bluetooth] {address}: cancel waits for the pair answer");
         } else if running {
+            leptos::logging::log!("[bluetooth] {address}: cancel now");
             self.send_cancel();
+        } else {
+            leptos::logging::log!(
+                "[bluetooth] {address}: no cancel (requested {requested}, nothing running)"
+            );
         }
     }
 
