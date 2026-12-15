@@ -480,7 +480,7 @@ USB-C, so that ONE handheld's Orange Pi relay talks to the camera over Bluetooth
     learns the configured camera's advertised name at start (thread "ble-name") and at each scan.
   - Tests: `relay/tests/ble_connection_45.rs` (shared fakes in `relay/tests/ble_fakes/`),
     `service/tests/bluetooth_45.rs` (scan/name/cancel through both real routers), panel
-    `behave/bluetooth_tests.rs`, E2E `bluetooth.spec.js` (4 tests; the stub scan takes 0.6 s, a
+    `behave/bluetooth_tests.rs`, E2E `bluetooth.spec.js` (8 tests; `POST /__ble` knobs `pairDelayMs`, `rejectNoPin`, `pinLate`; the stub scan takes 0.6 s, a
     pair with `connect` restarts the stub into Bluetooth after the right PIN `123456`).
 - **Write op (v0.2.22):** the camera drops a GATT write WITHOUT response (bluer's default
   `WriteOp::Command`); `write_control` sends `WriteOp::Request` (`control_write_request`).
