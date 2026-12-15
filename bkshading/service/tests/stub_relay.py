@@ -136,10 +136,17 @@ _ble_pair_delay_ms = 0
 _ble_reject_no_pin = False
 # The running pairing was started with `connect` (pair-and-connect).
 _ble_connect = False
+# When the stub set the pairing's phase (monotonic s): the served `ageMs` grows from it like the
+# real relay's (`admin.rs`, `since.elapsed()`). None = a record put in by `/__state` keeps its own
+# `ageMs`. A record that never aged read as brand new in the next test, so the panel took the
+# previous test's `paired` for its own tap's outcome (shading#45, CI run 49530575682).
+_ble_phase_at = None
 
 
 def _ble_set_phase(phase, error=None, address=None):
     """Under _lock: the pairing's new phase (of `address`, else of the running pairing's camera)."""
+    global _ble_phase_at
+    _ble_phase_at = time.monotonic()
     old = _state["bluetooth"]["pairing"]
     if address is None:
         address = old["address"] if old else _state["bluetooth"]["address"]
@@ -161,6 +168,8 @@ def _ble_restart_window():
 def _ble_bluetooth_view():
     """Under _lock: the served `bluetooth` block with the configured camera's names."""
     bt = copy.deepcopy(_state["bluetooth"])
+    if bt.get("pairing") and _ble_phase_at is not None:
+        bt["pairing"]["ageMs"] = int((time.monotonic() - _ble_phase_at) * 1000)
     address = bt.get("address")
     bt["customName"] = _ble_names.get(address) if address else None
     bt["advertisedName"] = next((c["name"] for c in _ble_scan if c["address"] == address), None)
@@ -382,7 +391,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         global _state, _state_delay_ms, _write_delay_ms, _write_refuse, _write_reason, _step_av
         global _ble_down_until, _ble_down_unseen, _ble_pin_late, _ble_reject_no_pin, _ble_pair_delay_ms
-        global _ble_gen
+        global _ble_gen, _ble_phase_at
         if _bluetooth and self.path == "/api/ble/pair":
             self._ble_pair(self._body())
         elif _bluetooth and self.path == "/api/ble/pin":
@@ -408,6 +417,8 @@ class Handler(BaseHTTPRequestHandler):
             patch = json.loads(self.rfile.read(length).decode("utf-8"))  # loud on malformed JSON
             with _lock:
                 _state.update(patch)
+                if "bluetooth" in patch:
+                    _ble_phase_at = None
                 self._json(200, _state)
         elif self.path == "/__reset":
             with _lock:
@@ -420,6 +431,7 @@ class Handler(BaseHTTPRequestHandler):
                 _ble_pin_late = False
                 _ble_reject_no_pin = False
                 _ble_pair_delay_ms = 0
+                _ble_phase_at = None
                 _ble_gen += 1
                 _state_delay_ms = 0
                 _write_delay_ms = 0

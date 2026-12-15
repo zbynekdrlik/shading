@@ -342,6 +342,30 @@ the relay/cloudflared provisioning canon but with two deliberate deltas + one go
   LE transport"); a gphoto2 camera is a USB device, not a network link, so the netplan `enx*`
   CDC-NCM trap (#1155) does not touch the handheld.
 
+## USB rescue console — reach the Orange over a cable when its WiFi is gone (owner 15.12.2026, shading#45)
+The rescue path when the WiFi credentials change (or the WiFi dies): a USB cable from a PC to the
+Orange's OTG port gives a root shell, no network needed.
+- **Live on cam3-shading** (Orange Pi Zero 2W; its UDC `musb-hdrc.4.auto` is the power/OTG USB-C
+  port), set by hand 15.12.2026 (#45 comment 7731344162):
+  - `/etc/modules-load.d/bkshading-usb-console.conf` = `g_cdc` (the legacy composite gadget:
+    CDC-ACM serial `ttyGS0` + CDC-ECM `usb0`);
+  - `serial-getty@ttyGS0` enabled, with the drop-in
+    `/etc/systemd/system/serial-getty@ttyGS0.service.d/autologin.conf`:
+    `[Service]` `ExecStart=` then
+    `ExecStart=-/sbin/agetty --autologin root --keep-baud 115200,57600,38400,9600 %I $TERM`.
+- **On the PC it is expected as `/dev/ttyACM0`** (the CDC-ACM gadget): `screen /dev/ttyACM0
+  115200` (or `picocom`), Enter, root shell. UNVERIFIED: no PC has been cabled to the OTG port yet
+  (#45 open line "Live proof: OTG port cabled to strih-snv"). Then fix the WiFi (`wpa_supplicant@wlan0`, section above) inside a rw window
+  (`mount -o remount,rw /` … `mount -o remount,ro /`; the root is read-only).
+- **Only a board with a UDC** (`/sys/class/udc` non-empty) can do it; a board without one has no
+  gadget port (skip it, never fail).
+- **Every Orange via provisioning = camera-box's part (open).** `bkshading-provision-sbc.sh`
+  (`--install` writes the two files + enables the getty in its rw window, `--check` grades them)
+  lives in camera-box; the route is open on shading#45 (Design-question 7734434030). Until it lands,
+  only cam3-shading has the console; another Orange needs the two files by hand in a rw window.
+- The UDC reads `not attached` with no PC on the port (`/sys/class/udc/*/state`); `configured`
+  once a PC enumerated the gadget.
+
 ## The handheld registers itself; no SBC address is ever configured (owner ruling 28.10.2026)
 
 PP event 28.10.: handheld-1 came back on WiFi with DHCP 10.77.8.78 while strih-pp's service dialled

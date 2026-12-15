@@ -289,6 +289,25 @@ pub fn pairing_is_ours(p: &BlePairing, elapsed_ms: f64) -> bool {
     p.running() || (p.age_ms as f64) <= elapsed_ms
 }
 
+/// The relay's record a row shows and acts on. While this dialog pairs the row's camera
+/// (`asked`, `elapsed_ms` since the request), a record older than the request is an earlier
+/// pairing's and reads as none: the row then says nothing yet instead of an old "Spárované", and
+/// "Spárovať a pripojiť" can start the pairing again after a refused request instead of waiting on
+/// a record that is not this one's.
+pub fn own_pairing(p: Option<&BlePairing>, asked: bool, elapsed_ms: f64) -> Option<&BlePairing> {
+    p.filter(|p| !asked || pairing_is_ours(p, elapsed_ms))
+}
+
+/// Whether the relay's record says the pairing this dialog asked for `elapsed_ms` ago ended
+/// paired (the row then closes). A `paired` record older than the request is an earlier
+/// pairing's: the relay keeps its last record, and the service's cached state can still carry the
+/// previous one when the operator taps. Taking it for this tap's outcome dropped the dialog's hold
+/// on the new pairing, so Zrušiť then sent no cancel and the relay's rw window stayed open (main CI
+/// run 49530575682, shading#45).
+pub fn paired_now(p: Option<&BlePairing>, elapsed_ms: f64) -> bool {
+    p.is_some_and(|p| p.phase == PairingPhase::Paired && pairing_is_ours(p, elapsed_ms))
+}
+
 /// The dialog's pair requests whose answers have not come back. Zrušiť while one is on its way
 /// owes it a cancel, sent when ITS answer arrives: two parallel requests through the service can
 /// reach the relay cancel-first, and the pairing then runs (rw window open) until its PIN timeout.

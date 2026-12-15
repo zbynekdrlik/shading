@@ -15,11 +15,11 @@ use leptos::task::spawn_local;
 use crate::behave::block::is_online;
 use crate::behave::bluetooth::{
     answer_note, badge, camera_sub, camera_title, code_digits, configured_name, connect_text,
-    dialog_state, dialog_title, pair_send, pairing_is_ours, pairing_of, pairing_tone,
-    pairing_wait_text, row_action, signal_bars, signal_title, usb_note, wrong_code, Action,
-    PairRequests, PairSend, RowAction, Tone, AWAY_TEXT, CANCEL, CODE_CHANGES, CONNECT, DIALOG_SUB,
-    PAIR_AND_CONNECT, PAIR_STEPS, RANGE_HINT, RENAME_TITLE, SAVE, SCANNING, SCANNING_ROW,
-    SCAN_AGAIN, TO_USB, WRONG_CODE,
+    dialog_state, dialog_title, own_pairing, pair_send, paired_now, pairing_is_ours, pairing_of,
+    pairing_tone, pairing_wait_text, row_action, signal_bars, signal_title, usb_note, wrong_code,
+    Action, PairRequests, PairSend, RowAction, Tone, AWAY_TEXT, CANCEL, CODE_CHANGES, CONNECT,
+    DIALOG_SUB, PAIR_AND_CONNECT, PAIR_STEPS, RANGE_HINT, RENAME_TITLE, SAVE, SCANNING,
+    SCANNING_ROW, SCAN_AGAIN, TO_USB, WRONG_CODE,
 };
 use crate::store::{net, Store};
 
@@ -206,9 +206,14 @@ impl Ui {
                 })
                 .unwrap_or(false);
         if self.pair_reqs.try_update_value(|r| r.cancel_all()) == Some(true) {
-            // Sent with the pair request's answer.
+            leptos::logging::log!("[bluetooth] {address}: cancel waits for the pair answer");
         } else if running {
+            leptos::logging::log!("[bluetooth] {address}: cancel now");
             self.send_cancel();
+        } else {
+            leptos::logging::log!(
+                "[bluetooth] {address}: no cancel (requested {requested}, nothing running)"
+            );
         }
     }
 
@@ -317,7 +322,7 @@ pub fn BluetoothDialog() -> impl IntoView {
             if wrong_code(p.as_ref(), ui.pin_sent.get_untracked()) {
                 ui.code_bad.set(true);
                 ui.pair(address);
-            } else if phase == Some(PairingPhase::Paired) {
+            } else if paired_now(p.as_ref(), elapsed) {
                 ui.pairing_for.set(None);
             }
         }
@@ -470,7 +475,12 @@ fn CameraRow(ui: Ui, cam: BleCamera) -> impl IntoView {
             .with(|s| s.as_deref() == Some(address.get_value().as_str()))
     };
     let pairing = move || {
-        ui.b(|b| pairing_of(b, &address.get_value()).cloned())
+        let here = address.get_value();
+        let asked = ui
+            .pairing_for
+            .with(|p| p.as_deref().is_some_and(|p| p.eq_ignore_ascii_case(&here)));
+        let elapsed = net::perf_now() - ui.pair_asked_at.get_untracked();
+        ui.b(|b| own_pairing(pairing_of(b, &here), asked, elapsed).cloned())
             .flatten()
     };
     let current = move || {
