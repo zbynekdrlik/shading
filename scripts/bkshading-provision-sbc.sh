@@ -2,12 +2,8 @@
 # scripts/bkshading-provision-sbc.sh — provision + verify the bkshading RELAY on a mini SBC/handheld.
 # Extended header below `set -euo pipefail` (kept early for pre-write-script-check.sh).
 set -euo pipefail
-#
-# MOVED from camera-box to shading (shading#45, owner 15.12.2026: the Orange is shading's). The paths
-# setup-device.sh, bkshading-provision-relay.sh, bkshading-deploy-relay.sh and
-# .claude/rules/provisioning-scripts.md named below are camera-box's (its cambox path); issue numbers
-# without `shading#` are camera-box issues.
-
+# MOVED from camera-box (shading#45, 15.12.2026). setup-device.sh, bkshading-{provision,deploy}-relay.sh and
+# provisioning-scripts.md below are camera-box's; an issue number without `shading#` is camera-box's.
 # ---------------------------------------------------------------------------------------------
 # WHY: the LAST bkshading milestone (issue 808) — the handheld branch of the owner architecture
 # (comment 5356048130 path 2, "cieľový stav"; Design v3 comment 5664682477, 14.9.2026): a camera
@@ -63,14 +59,12 @@ set -euo pipefail
 # whole; wpa_cli/ip/ping missing. A wired box (no wl* radio) skips all of it.
 #
 # Idempotent (re-run just re-verifies), fail-loud (a gap exits non-zero with the exact remediation),
-# ENABLE-ONLY (daemon-reload + enable, NEVER start/restart — defer to reboot, per
-# .claude/rules/provisioning-scripts.md; the relay's live verify against the camera is the
-# supervisor's post-reboot rig step).
+# ENABLE-ONLY (daemon-reload + enable, NEVER start/restart: provisioning-scripts.md; the relay's
+# live verify against the camera is the post-reboot rig step).
 #
-# The relay BINARY must be the aarch64 build (the `bkshading-relay-linux-arm64` asset of the pinned shading release,
-# deployed via `scripts/bkshading-deploy-relay.sh --arch arm64`). --check verifies the deployed
-# binary is actually AArch64 (an ELF e_machine read) so a mis-deployed amd64 binary is caught here,
-# not at reboot with an opaque `Exec format error`.
+# The relay BINARY must be the aarch64 build (the release's `bkshading-relay-linux-arm64`, deployed via
+# `scripts/bkshading-deploy-relay.sh --arch arm64`). --check reads its ELF e_machine, so a mis-deployed
+# amd64 binary is caught here, not at reboot with an opaque `Exec format error`.
 #
 # Usage:  scripts/bkshading-provision-sbc.sh [--check|--install]
 #   --check    (default) verify gphoto2 + unit + enabled + binary present + binary is aarch64 +
@@ -81,14 +75,15 @@ set -euo pipefail
 #              the logrotate drop-in (state in /run) in place + the journal shipped off-box
 #              (issue 808: systemd-journal-upload enabled, its wrapper + drop-in current) + bluez,
 #              bluetooth.service enabled, /var/lib/bluetooth not on a tmpfs/overlay, the USB rescue
-#              console (issue 1556); 0 if all OK, 1 + remediation.
+#              console (issue 1556) + an active swap (shading#45); 0 if all OK, 1 + remediation.
 #   --install  install gphoto2 + bluez (if missing; bluetooth.service enabled, issue 1556), install +
 #              enable the (reused) relay unit (relay.env keeps the relay's own transport lines), take the
 #              WiFi over from netplan + install the heal (a wl* board), write the read-only fstab +
 #              volatile journald + mask the root writers + the logrotate drop-in, ship the RAM journal
 #              to the venue strih (issue 808: strih.lan, the host the relay registers with) and move
 #              a stale /etc/fake-hwclock.data forward from a synchronized clock;
-#              the USB rescue console (g_cdc + a normal login on ttyGS0, a board with a UDC only);
+#              the USB rescue console (g_cdc + a normal login on ttyGS0, a board with a UDC only), the
+#              zram swap unit (RAM clamped 2-8 GiB, shading#45);
 #              enable-only, effective at the next reboot. Refuses (exit 2) on a cambox: setup-device.sh owns a cambox's root.
 #   --wifi-add / --wifi-drop-old  (issue 1595) a new rig WiFi password: add reads `SSID=` + `PASSWORD=`
 #              on STDIN (never argv or a terminal) and adds a 2nd block BELOW the old one (priority one
@@ -116,6 +111,7 @@ set -euo pipefail
 #   Off-box journal + clock (issue 808): BKSHADING_SBC_JU_BIN, BKSHADING_SBC_JU_SCRIPT,
 #   BKSHADING_SBC_APT_GET, BKSHADING_SBC_FAKE_HWCLOCK, BKSHADING_SBC_TIMEDATECTL, BKSHADING_SBC_NOW,
 #   BKSHADING_SBC_DPKG_QUERY (issue 1556). USB console: BKSHADING_SBC_MODULES_LOAD_DIR, BKSHADING_SBC_UDC_SYSFS.
+#   Swap: BKSHADING_SBC_SWAPON (swapon), BKSHADING_SBC_SWAP_DIR (/usr/local/sbin, its script).
 # ---------------------------------------------------------------------------------------------
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -138,6 +134,8 @@ REPO="$(cd "$HERE/.." && pwd)"
 . "$HERE/lib/bkshading-sbc-bluetooth.sh" # issue 1556: relay.env's two writers (shading v0.2.24)
 # shellcheck source=scripts/lib/bkshading-sbc-usb-console.sh
 . "$HERE/lib/bkshading-sbc-usb-console.sh" # issue 1556: a login over a USB cable when the WiFi is lost
+# shellcheck source=scripts/lib/bkshading-sbc-swap.sh
+. "$HERE/lib/bkshading-sbc-swap.sh" # shading#45: every Linux box has active swap (zram)
 
 UNIT_NAME="$(bkshading_relay_unit_name)"
 UNIT_SRC="$REPO/systemd/$UNIT_NAME"
@@ -176,6 +174,7 @@ APT_GET="${BKSHADING_SBC_APT_GET:-apt-get}"
 DPKG_QUERY="${BKSHADING_SBC_DPKG_QUERY:-dpkg-query}"
 FAKE_HWCLOCK="${BKSHADING_SBC_FAKE_HWCLOCK:-/etc/fake-hwclock.data}"
 TIMEDATECTL="${BKSHADING_SBC_TIMEDATECTL:-timedatectl}"
+SWAPON="${BKSHADING_SBC_SWAPON:-swapon}" SWAP_DIR="${BKSHADING_SBC_SWAP_DIR:-/usr/local/sbin}"
 
 MODE="${1:---check}"
 case "$MODE" in
@@ -570,6 +569,7 @@ do_install() {
   apply_wifi
   bkshading_sbc_remote_log_install "$JU_SCRIPT" "$JU_DROPIN" "$JU_BIN" || exit 1
   bkshading_sbc_usb_console_install "$SYSTEMCTL" "$UNIT_DIR" || exit 1 # issue 1556
+  bkshading_sbc_swap_install "$SWAP_DIR" "$UNIT_DIR" "$SYSTEMCTL" || exit 1 # shading#45
 
   # ENABLE-ONLY: never start/restart the relay here (provisioning-scripts.md) — reboot / the
   # post-reboot verify brings it live.
@@ -977,6 +977,7 @@ do_check() {
   bkshading_sbc_bluetooth_check "$SYSTEMCTL" "$DPKG_QUERY" "$FINDMNT" "$UNIT_DIR" || rc=1
   # (9) issue 1556: the USB rescue console (skipped on a board with no USB device controller)
   bkshading_sbc_usb_console_check "$SYSTEMCTL" "$UNIT_DIR" || rc=1
+  bkshading_sbc_swap_check "$SWAP_DIR" "$UNIT_DIR" "$SYSTEMCTL" "$SWAPON" || rc=1 # (10) shading#45: swap
 
   if [ "$rc" -ne 0 ]; then
     cat >&2 <<MSG
