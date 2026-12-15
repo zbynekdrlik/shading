@@ -8,3 +8,6 @@ dist/
 __pycache__/
 .venv/
 .playwright-mcp/
+
+# Agent worktrees (Claude Code isolation) are local checkouts, never content.
+.claude/worktrees/
