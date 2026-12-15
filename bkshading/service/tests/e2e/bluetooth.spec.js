@@ -234,10 +234,11 @@ test("a pairing record from before the tap never swallows Zrušiť's cancel (sha
       },
     },
   });
-  // The service polled the old record before the page opens, so its first push carries it.
+  // The service polled the old record (two polls: the first may still be on its way) before the
+  // page opens, so its first push carries it.
   const gets = async () => (await (await request.get(`${BLE_STUB}/__gets`)).json()).gets;
   const before = await gets();
-  await expect.poll(gets).toBeGreaterThan(before);
+  await expect.poll(gets).toBeGreaterThan(before + 1);
   await page.goto(BLE_PANEL);
   const dialog = await openBluetooth(page);
   const k6 = row(dialog, POCKET_6K);
