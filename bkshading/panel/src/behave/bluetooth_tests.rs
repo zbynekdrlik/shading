@@ -577,3 +577,47 @@ fn only_a_taken_code_or_a_restarting_switch_to_bluetooth_starts_connecting_45() 
     assert!(!starts_connecting(Action::Pin, Some(&refused)));
     assert!(!starts_connecting(Action::Pin, None));
 }
+
+/// Review of PR #57: only a fresh pairing record of the CONFIGURED camera counts (the relay keeps
+/// its last record), and a USB-C relay never reads "pripája sa".
+#[test]
+fn only_a_fresh_pairing_of_the_configured_camera_reads_connecting_45() {
+    let rec = |address: &str, phase, age_ms| BlePairing {
+        phase,
+        address: address.into(),
+        error: None,
+        age_ms,
+    };
+    let mut b = RelayBluetooth {
+        transport: RelayTransport::Ble,
+        address: Some(CAM.into()),
+        supported: true,
+        ..Default::default()
+    };
+    // A paired record from long ago (the bond was lost since): odpojená, not pripája sa forever.
+    b.pairing = Some(rec(CAM, PairingPhase::Paired, 600_000));
+    assert_eq!(link_state(false, Some(&b), None, 0.0), Link::Down);
+    // Another camera's pairing says nothing about the configured one.
+    b.pairing = Some(rec("7C:9E:BD:00:11:22", PairingPhase::Starting, 0));
+    assert_eq!(link_state(false, Some(&b), None, 0.0), Link::Down);
+    b.pairing = Some(rec("7C:9E:BD:00:11:22", PairingPhase::Failed, 0));
+    assert_eq!(
+        link_state(false, Some(&b), Some(1_000.0), 2_000.0),
+        Link::Connecting
+    );
+    // The configured camera's fresh failure wins over the grace.
+    b.pairing = Some(rec(CAM, PairingPhase::Failed, 0));
+    assert_eq!(
+        link_state(false, Some(&b), Some(1_000.0), 2_000.0),
+        Link::Down
+    );
+    // On the USB-C cable there is no Bluetooth link to wait for.
+    b.pairing = None;
+    b.transport = RelayTransport::Rest;
+    assert_eq!(
+        link_state(false, Some(&b), Some(1_000.0), 2_000.0),
+        Link::Down
+    );
+    assert_eq!(link_state(true, Some(&b), None, 0.0), Link::Up);
+    assert_eq!(link_state(false, None, Some(1_000.0), 2_000.0), Link::Down);
+}
