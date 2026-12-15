@@ -460,7 +460,9 @@ USB-C, so that ONE handheld's Orange Pi relay talks to the camera over Bluetooth
   - `paired` with an error never promises the restart (`not-switched` = relay.env not written,
     `canceled`, `root-left-rw`). A failed scan is `scan-failed` (500), not `not-supported`. Every
     action frees `busy` through `BusyGuard` (a panic included); only a restarting switch keeps it.
-  - **Zrušiť while the pair request is in flight waits for its answer** (`cancel_after_pair`):
+  - **Zrušiť while the pair request is in flight waits for its answer** (`behave::bluetooth::PairRequests`,
+    one debt per request, sent by `net::ble_action` to the camera the request went to, so a closed
+    dialog or another camera never loses it):
     two parallel requests through the service can reach the relay cancel-first, and the pairing
     then runs (rw window open) until its 120 s PIN timeout. A PIN after a cancel is refused 409.
     `pin_sent` counts only a PIN the relay took.

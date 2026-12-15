@@ -289,6 +289,49 @@ pub fn pairing_is_ours(p: &BlePairing, elapsed_ms: f64) -> bool {
     p.running() || (p.age_ms as f64) <= elapsed_ms
 }
 
+/// The dialog's pair requests whose answers have not come back. Zrušiť while one is on its way
+/// owes it a cancel, sent when ITS answer arrives: two parallel requests through the service can
+/// reach the relay cancel-first, and the pairing then runs (rw window open) until its PIN timeout.
+/// Each request settles its own debt (a second request never clears the first one's).
+#[derive(Debug, Default, Clone)]
+pub struct PairRequests {
+    next: u64,
+    /// (request, cancel owed).
+    open: Vec<(u64, bool)>,
+}
+
+impl PairRequests {
+    /// A pair request goes out: its number.
+    pub fn start(&mut self) -> u64 {
+        self.next += 1;
+        self.open.push((self.next, false));
+        self.next
+    }
+
+    /// Zrušiť: every request on its way owes a cancel. `true` = there was one (the cancel then
+    /// goes with its answer, never now).
+    pub fn cancel_all(&mut self) -> bool {
+        for r in &mut self.open {
+            r.1 = true;
+        }
+        !self.open.is_empty()
+    }
+
+    /// Request `n` was answered (`refused` = the relay said no, so nothing started): whether its
+    /// cancel goes out now. An answer that never came (`refused` false) may have started the
+    /// pairing, and a cancel is idempotent.
+    pub fn answered(&mut self, n: u64, refused: bool) -> bool {
+        let owed = self.open.iter().any(|r| r.0 == n && r.1);
+        self.open.retain(|r| r.0 != n);
+        owed && !refused
+    }
+
+    /// Whether `n` is the newest request.
+    pub fn latest(&self, n: u64) -> bool {
+        self.next == n
+    }
+}
+
 /// What "Spárovať a pripojiť" does now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PairSend {

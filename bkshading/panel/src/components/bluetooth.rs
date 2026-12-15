@@ -17,7 +17,7 @@ use crate::behave::bluetooth::{
     answer_note, badge, camera_sub, camera_title, code_digits, configured_name, connect_text,
     dialog_state, dialog_title, pair_send, pairing_is_ours, pairing_of, pairing_tone,
     pairing_wait_text, row_action, signal_bars, signal_title, usb_note, wrong_code, Action,
-    PairSend, RowAction, Tone, AWAY_TEXT, CANCEL, CODE_CHANGES, CONNECT, DIALOG_SUB,
+    PairRequests, PairSend, RowAction, Tone, AWAY_TEXT, CANCEL, CODE_CHANGES, CONNECT, DIALOG_SUB,
     PAIR_AND_CONNECT, PAIR_STEPS, RANGE_HINT, RENAME_TITLE, SAVE, SCANNING, SCANNING_ROW,
     SCAN_AGAIN, TO_USB, WRONG_CODE,
 };
@@ -44,11 +44,8 @@ struct Ui {
     pair_requested: RwSignal<bool>,
     /// When (`performance.now()`) the pairing was asked for.
     pair_asked_at: RwSignal<f64>,
-    /// The pair request's answer has not come back yet.
-    pair_in_flight: RwSignal<bool>,
-    /// Zrušiť came while the pair request was in flight: the cancel goes after its answer (two
-    /// parallel requests could reach the relay cancel-first, leaving the pairing running).
-    cancel_after_pair: RwSignal<bool>,
+    /// The pair requests on their way and the cancels they owe ([`PairRequests`]).
+    pair_reqs: StoredValue<PairRequests>,
     /// The operator's code went to the running pairing (a `rejected` is then a wrong code).
     pin_sent: RwSignal<bool>,
     code: RwSignal<String>,
@@ -143,24 +140,37 @@ impl Ui {
         self.pair_requested.set(true);
         self.pair_asked_at.set(net::perf_now());
         self.pin_sent.set(false);
-        self.pair_in_flight.set(true);
-        self.cancel_after_pair.set(false);
+        let Some(id) = self.id() else {
+            return;
+        };
+        let n = self.pair_reqs.try_update_value(|r| r.start()).unwrap_or(0);
         self.act(
             Action::Pair,
             "POST",
             "ble/pair",
             serde_json::json!({ "address": address, "connect": true }),
             move |a| {
-                let ok = a.is_some_and(|a| a.ok);
-                if !ok {
+                let refused = a.as_ref().is_some_and(|a| !a.ok);
+                let latest = self.pair_reqs.try_with_value(|r| r.latest(n)) == Some(true);
+                if latest && !a.is_some_and(|a| a.ok) {
                     let _ = self.pair_requested.try_set(false);
                 }
-                let _ = self.pair_in_flight.try_set(false);
-                if self.cancel_after_pair.try_get_untracked() == Some(true) {
-                    let _ = self.cancel_after_pair.try_set(false);
-                    if ok {
-                        self.send_cancel();
-                    }
+                let owed = self
+                    .pair_reqs
+                    .try_update_value(|r| r.answered(n, refused))
+                    .unwrap_or(false);
+                if owed {
+                    // To the camera the request went to (the dialog may be closed or show
+                    // another camera by now), never through `act`.
+                    leptos::logging::log!("[bluetooth] {id}: pairing canceled after its answer");
+                    spawn_local(async move {
+                        if net::ble_action(&id, "POST", "ble/cancel", serde_json::json!({}))
+                            .await
+                            .is_none()
+                        {
+                            leptos::logging::log!("[bluetooth] {id}: the cancel got no answer");
+                        }
+                    });
                 }
             },
         );
@@ -195,8 +205,8 @@ impl Ui {
                         .and_then(|s| pairing_of(&s.2, &address).map(|p| p.running()))
                 })
                 .unwrap_or(false);
-        if self.pair_in_flight.get_untracked() {
-            self.cancel_after_pair.set(true);
+        if self.pair_reqs.try_update_value(|r| r.cancel_all()) == Some(true) {
+            // Sent with the pair request's answer.
         } else if running {
             self.send_cancel();
         }
@@ -239,8 +249,7 @@ pub fn BluetoothDialog() -> impl IntoView {
         pairing_for: RwSignal::new(None),
         pair_requested: RwSignal::new(false),
         pair_asked_at: RwSignal::new(0.0),
-        pair_in_flight: RwSignal::new(false),
-        cancel_after_pair: RwSignal::new(false),
+        pair_reqs: StoredValue::new(PairRequests::default()),
         pin_sent: RwSignal::new(false),
         code: RwSignal::new(String::new()),
         code_bad: RwSignal::new(false),

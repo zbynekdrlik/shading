@@ -395,3 +395,23 @@ fn a_pairing_record_is_ours_only_when_it_began_after_the_request_45() {
     };
     assert!(pairing_is_ours(&waiting, 0.0));
 }
+
+#[test]
+fn a_cancel_owed_to_a_pair_request_on_its_way_goes_with_its_own_answer_45() {
+    let mut r = PairRequests::default();
+    // Nothing on its way: the cancel goes now.
+    assert!(!r.cancel_all());
+    let first = r.start();
+    // Zrušiť while the first is on its way, then a second row is tapped.
+    assert!(r.cancel_all());
+    let second = r.start();
+    assert!(r.latest(second) && !r.latest(first));
+    // The second's answer sends no cancel (none owed), and never consumes the first's debt.
+    assert!(!r.answered(second, false));
+    // The first's answer sends its cancel; a refused one (nothing started) does not.
+    assert!(r.answered(first, false));
+    let third = r.start();
+    assert!(r.cancel_all());
+    assert!(!r.answered(third, true));
+    assert!(!r.cancel_all(), "every request settled");
+}

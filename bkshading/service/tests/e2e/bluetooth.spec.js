@@ -304,3 +304,19 @@ test("Zrušiť while the pair request is still on its way cancels after it, neve
     .toMatchObject({ phase: "failed", error: "canceled" });
   gate.assertClean();
 });
+
+test("closing the dialog while the pair request is still on its way cancels after it (shading#45)", async ({ page, request }) => {
+  const gate = consoleGate(page);
+  await page.goto(BLE_PANEL);
+  const dialog = await openBluetooth(page);
+  await request.post(`${BLE_STUB}/__ble`, { data: { pairDelayMs: 1500 } });
+  await row(dialog, POCKET_6K).locator('[data-role="ble-camera-pick"]').click();
+  await dialog.locator('[data-role="ble-close"]').click();
+  await expect
+    .poll(async () => (await seen(request)).filter((c) => c[0] !== "/api/ble/scan").map((c) => c[0]), { timeout: 8000 })
+    .toEqual(["/api/ble/pair", "/api/ble/cancel"]);
+  await expect
+    .poll(async () => (await (await request.get(`${BLE_STUB}/api/state`)).json()).bluetooth.pairing)
+    .toMatchObject({ phase: "failed", error: "canceled" });
+  gate.assertClean();
+});
