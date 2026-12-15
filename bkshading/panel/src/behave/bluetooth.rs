@@ -280,6 +280,15 @@ pub fn pairing_restartable(p: Option<&BlePairing>) -> bool {
     !p.is_some_and(BlePairing::running) && !p.is_some_and(|p| p.phase == PairingPhase::Paired)
 }
 
+/// Whether the relay's pairing record is the one this dialog asked for `elapsed_ms` ago (its
+/// phase began after the request: the relay's `ageMs` is read before the push arrives, so an
+/// older record reads older than the request). A running record always is: the relay refuses a
+/// second pairing while one runs. A record that ended within the push latency (~2 s) before the
+/// request can read as ours; the worst then is one "busy" answer.
+pub fn pairing_is_ours(p: &BlePairing, elapsed_ms: f64) -> bool {
+    p.running() || (p.age_ms as f64) <= elapsed_ms
+}
+
 /// What "Spárovať a pripojiť" does now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PairSend {
@@ -304,14 +313,21 @@ pub fn pair_send(p: Option<&BlePairing>, digits: &str, requested: bool) -> PairS
     }
 }
 
-/// Whether a pairing failed on a wrong code (the row turns red and the pairing restarts, so the
-/// camera shows a fresh code).
-pub fn wrong_code(p: Option<&BlePairing>) -> bool {
-    p.is_some_and(|p| p.phase == PairingPhase::Failed && p.error == Some(PairingError::Rejected))
+/// Whether a pairing failed on a wrong code (the row turns red and the pairing restarts once, so
+/// the camera shows a fresh code). Only after this dialog sent a code (`pin_sent`): the relay also
+/// reports `rejected` when the camera's Bluetooth menu closed before any code, and a stale record
+/// from before this dialog's request is no code of the operator's. One retry per typed code, never
+/// an unattended loop of rw windows.
+pub fn wrong_code(p: Option<&BlePairing>, pin_sent: bool) -> bool {
+    pin_sent
+        && p.is_some_and(|p| {
+            p.phase == PairingPhase::Failed && p.error == Some(PairingError::Rejected)
+        })
 }
 
-/// The pairing's line under the code step, or none.
-pub fn pairing_wait_text(p: Option<&BlePairing>) -> Option<String> {
+/// The pairing's line under the code step, or none (`pin_sent`: see [`wrong_code`], whose red
+/// banner then says it).
+pub fn pairing_wait_text(p: Option<&BlePairing>, pin_sent: bool) -> Option<String> {
     let p = p?;
     Some(match p.phase {
         PairingPhase::Starting => {
@@ -322,11 +338,15 @@ pub fn pairing_wait_text(p: Option<&BlePairing>) -> Option<String> {
             format!("Kamera čaká na kód ešte {left} s.")
         }
         PairingPhase::Checking => "Overujem kód…".into(),
-        PairingPhase::Paired => {
-            "Spárované. Orange sa pripája ku kamere (reštart asi 10 sekúnd).".into()
-        }
+        PairingPhase::Paired => match p.error {
+            None => "Spárované. Orange sa pripája ku kamere (reštart asi 10 sekúnd).".into(),
+            Some(PairingError::Canceled) => {
+                "Kamera je spárovaná, Orange ostal na doterajšom spojení (zrušené).".into()
+            }
+            Some(e) => format!("Spárované, ale {}", error_text(e)),
+        },
         PairingPhase::Failed => match p.error {
-            Some(PairingError::Rejected) => return None,
+            Some(PairingError::Rejected) if pin_sent => return None,
             e => format!("Chyba: {}", error_text(e.unwrap_or(PairingError::Other))),
         },
         PairingPhase::Unknown => "Neznámy stav párovania".into(),
@@ -379,6 +399,9 @@ pub fn error_text(e: PairingError) -> &'static str {
             "spárovanie sa neuložilo, po vypnutí Orange by sa stratilo. Skús znova."
         }
         PairingError::Canceled => "párovanie zrušené.",
+        PairingError::NotSwitched => {
+            "Orange nevie zapísať prepnutie na kartu, ostal na doterajšom spojení. Povedz technikovi."
+        }
         PairingError::Other => "nečakaná chyba. Skús znova; ak to nepomôže, povedz technikovi.",
     }
 }
@@ -404,6 +427,7 @@ pub fn refusal_text(r: BleRefusal) -> &'static str {
         BleRefusal::RelayUnreachable => "Orange neodpovedá.",
         BleRefusal::BadName => "Meno môže mať najviac 32 znakov.",
         BleRefusal::NamesNotWritten => "Orange nevie uložiť meno kamery. Povedz technikovi.",
+        BleRefusal::ScanFailed => "Hľadanie kamier zlyhalo. Skús znova.",
         BleRefusal::Other => "Nepodarilo sa. Skús znova.",
     }
 }

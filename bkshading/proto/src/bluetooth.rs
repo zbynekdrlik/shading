@@ -127,8 +127,12 @@ pub enum PairingError {
     RootLeftRw,
     /// Paired, but the long term key is not on disk: it would be lost at the next power-off.
     BondNotStored,
-    /// The operator canceled it (`POST /api/ble/cancel`, since 0.2.25).
+    /// The operator canceled it (`POST /api/ble/cancel`, since 0.2.25). With `paired` the bond is
+    /// stored but the relay did not switch to the camera (canceled while the code was checked).
     Canceled,
+    /// Paired, but relay.env could not be written: the relay did not switch to the camera
+    /// (since 0.2.25).
+    NotSwitched,
     /// Anything else (the relay log has the detail).
     #[serde(other)]
     Other,
@@ -265,6 +269,8 @@ pub enum BleRefusal {
     BadName,
     /// The camera names could not be written (since 0.2.25).
     NamesNotWritten,
+    /// The Bluetooth scan failed (the relay log has the detail; since 0.2.25).
+    ScanFailed,
     /// Anything else (the relay / service log has the detail).
     #[serde(other)]
     Other,

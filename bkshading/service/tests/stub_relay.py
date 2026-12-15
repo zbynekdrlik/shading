@@ -43,6 +43,8 @@ WITHOUT a camera or the real relay binary, so the E2E can drive the panel end-to
                          (the camera names; more than 32 characters = 400 `bad-name`).
   * GET  /__ble        -> the recorded Bluetooth action bodies `[[path, body], ...]`.
   * POST /__ble        -> `{"scan": [{address, name, rssi, paired}, ...]}`: the cameras a scan finds;
+                         `{"rejectNoPin": true}`: the next pairing ends `failed/rejected` before
+                         any PIN (the camera's Bluetooth menu closed);
                          `{"pinLate": true}`: the next PIN arrives after the relay stopped waiting
                          (409 `not-waiting-for-pin`, the phase stays as the panel last saw it).
   * `--apply-writes`   -> a PUT changes the served params (iso, kelvin, tint, shutter) and answers
@@ -124,6 +126,8 @@ _ble_down_until = 0.0
 # A restart window not yet seen by any `GET /api/state`.
 _ble_down_unseen = False
 _ble_pin_late = False
+# The next pairing is refused before any PIN (`POST /__ble {"rejectNoPin": true}`).
+_ble_reject_no_pin = False
 # The running pairing was started with `connect` (pair-and-connect).
 _ble_connect = False
 
@@ -230,7 +234,7 @@ class Handler(BaseHTTPRequestHandler):
         return json.loads(raw.decode("utf-8"))  # loud on malformed JSON
 
     def _ble_pair(self, body):
-        global _ble_connect
+        global _ble_connect, _ble_reject_no_pin
         with _lock:
             _ble_recorded.append(["/api/ble/pair", body])
             bt = _state["bluetooth"]
@@ -244,7 +248,12 @@ class Handler(BaseHTTPRequestHandler):
                 return
             _ble_connect = bool(body.get("connect"))
             _ble_set_phase("starting", address=address)
-        _ble_later(0.3, "waiting-for-pin")
+            reject = _ble_reject_no_pin
+            _ble_reject_no_pin = False
+        if reject:
+            _ble_later(0.3, "failed", "rejected")
+        else:
+            _ble_later(0.3, "waiting-for-pin")
         self._json(202, {"ok": True})
 
     def _ble_cancel(self, body):
@@ -356,7 +365,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         global _state, _state_delay_ms, _write_delay_ms, _write_refuse, _write_reason, _step_av
-        global _ble_down_until, _ble_down_unseen, _ble_pin_late
+        global _ble_down_until, _ble_down_unseen, _ble_pin_late, _ble_reject_no_pin
         if _bluetooth and self.path == "/api/ble/pair":
             self._ble_pair(self._body())
         elif _bluetooth and self.path == "/api/ble/pin":
@@ -372,6 +381,8 @@ class Handler(BaseHTTPRequestHandler):
                     _ble_scan[:] = body["scan"]
                 if "pinLate" in body:
                     _ble_pin_late = bool(body["pinLate"])
+                if "rejectNoPin" in body:
+                    _ble_reject_no_pin = bool(body["rejectNoPin"])
                 self._json(200, {"scan": _ble_scan, "pinLate": _ble_pin_late})
         elif self.path == "/__state":
             length = int(self.headers.get("Content-Length", "0"))
@@ -388,6 +399,7 @@ class Handler(BaseHTTPRequestHandler):
                 _ble_down_until = 0.0
                 _ble_down_unseen = False
                 _ble_pin_late = False
+                _ble_reject_no_pin = False
                 _state_delay_ms = 0
                 _write_delay_ms = 0
                 _write_refuse = False

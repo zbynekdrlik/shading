@@ -27,6 +27,8 @@ pub struct FakeRoot {
     pub rw_fails: bool,
     /// How many remount,ro calls fail (busy) before one works; `u32::MAX` = never.
     pub ro_fails: AtomicU32,
+    /// remount,rw panics (a bug inside an action's window).
+    pub rw_panics: bool,
     pub calls: Mutex<Vec<String>>,
 }
 
@@ -51,6 +53,9 @@ impl RootFs for FakeRoot {
     }
     fn remount(&self, mode: RootMode) -> Result<(), String> {
         self.calls.lock().unwrap().push(format!("{mode:?}"));
+        if mode == RootMode::Rw && self.rw_panics {
+            panic!("remount glue bug (test)");
+        }
         match mode {
             RootMode::Rw if self.rw_fails => Err("read-only device".into()),
             RootMode::Ro if self.ro_fails.load(Ordering::SeqCst) > 0 => {
@@ -84,6 +89,10 @@ pub struct FakeRadio {
     pub scan_panics: bool,
     /// How long BlueZ takes to give up after the PIN wait ran out.
     pub after_timeout: Duration,
+    /// How long the camera checks a good PIN (the pairing sits in `checking`).
+    pub check_delay: Duration,
+    /// The scan fails (BlueZ error).
+    pub scan_fails: bool,
 }
 
 impl FakeRadio {
@@ -99,6 +108,8 @@ impl FakeRadio {
             panics: false,
             scan_panics: false,
             after_timeout: Duration::ZERO,
+            check_delay: Duration::ZERO,
+            scan_fails: false,
         })
     }
 }
@@ -124,12 +135,18 @@ impl BleRadio for FakeRadio {
             }
             Some(p) if p != PIN => Err(PairFailure::Rejected("AuthenticationFailed".into())),
             Some(_) if !self.bond_on_disk => Err(PairFailure::BondNotStored("no key".into())),
-            Some(_) => Ok(()),
+            Some(_) => {
+                std::thread::sleep(self.check_delay);
+                Ok(())
+            }
         }
     }
     fn scan(&self, _secs: u64) -> Result<Vec<BleCamera>, String> {
         if self.scan_panics {
             panic!("scan glue bug (test)");
+        }
+        if self.scan_fails {
+            return Err("org.bluez.Error.NotReady".into());
         }
         Ok(self.scan.clone())
     }

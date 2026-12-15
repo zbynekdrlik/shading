@@ -15,10 +15,11 @@ use leptos::task::spawn_local;
 use crate::behave::block::is_online;
 use crate::behave::bluetooth::{
     answer_note, badge, camera_sub, camera_title, code_digits, configured_name, connect_text,
-    dialog_state, dialog_title, pair_send, pairing_of, pairing_tone, pairing_wait_text, row_action,
-    signal_bars, signal_title, usb_note, wrong_code, Action, PairSend, RowAction, Tone, AWAY_TEXT,
-    CANCEL, CODE_CHANGES, CONNECT, DIALOG_SUB, PAIR_AND_CONNECT, PAIR_STEPS, RANGE_HINT,
-    RENAME_TITLE, SAVE, SCANNING, SCANNING_ROW, SCAN_AGAIN, TO_USB, WRONG_CODE,
+    dialog_state, dialog_title, pair_send, pairing_is_ours, pairing_of, pairing_tone,
+    pairing_wait_text, row_action, signal_bars, signal_title, usb_note, wrong_code, Action,
+    PairSend, RowAction, Tone, AWAY_TEXT, CANCEL, CODE_CHANGES, CONNECT, DIALOG_SUB,
+    PAIR_AND_CONNECT, PAIR_STEPS, RANGE_HINT, RENAME_TITLE, SAVE, SCANNING, SCANNING_ROW,
+    SCAN_AGAIN, TO_USB, WRONG_CODE,
 };
 use crate::store::{net, Store};
 
@@ -39,8 +40,12 @@ struct Ui {
     selected: RwSignal<Option<String>>,
     /// The camera this dialog started a pairing for.
     pairing_for: RwSignal<Option<String>>,
-    /// A pairing was asked for and the relay has not reported it running yet.
+    /// A pairing was asked for and the relay has not reported it yet.
     pair_requested: RwSignal<bool>,
+    /// When (`performance.now()`) the pairing was asked for.
+    pair_asked_at: RwSignal<f64>,
+    /// The operator's code went to the running pairing (a `rejected` is then a wrong code).
+    pin_sent: RwSignal<bool>,
     code: RwSignal<String>,
     /// The code shown is the one the camera refused (red until the operator edits it).
     code_bad: RwSignal<bool>,
@@ -131,6 +136,8 @@ impl Ui {
     fn pair(self, address: String) {
         self.pairing_for.set(Some(address.clone()));
         self.pair_requested.set(true);
+        self.pair_asked_at.set(net::perf_now());
+        self.pin_sent.set(false);
         self.act(
             Action::Pair,
             "POST",
@@ -150,14 +157,19 @@ impl Ui {
             return;
         };
         self.pairing_for.set(None);
+        let requested = self.pair_requested.get_untracked();
         self.pair_requested.set(false);
-        let running = self
-            .shown
-            .with_untracked(|s| {
-                s.as_ref()
-                    .and_then(|s| pairing_of(&s.2, &address).map(|p| p.running()))
-            })
-            .unwrap_or(false);
+        self.pin_sent.set(false);
+        // Also right after the request, before the relay's state reached the panel (~2 s):
+        // the relay set `starting` before it answered, and a cancel is idempotent.
+        let running = requested
+            || self
+                .shown
+                .with_untracked(|s| {
+                    s.as_ref()
+                        .and_then(|s| pairing_of(&s.2, &address).map(|p| p.running()))
+                })
+                .unwrap_or(false);
         if running {
             self.act(
                 Action::Cancel,
@@ -205,6 +217,8 @@ pub fn BluetoothDialog() -> impl IntoView {
         selected: RwSignal::new(None),
         pairing_for: RwSignal::new(None),
         pair_requested: RwSignal::new(false),
+        pair_asked_at: RwSignal::new(0.0),
+        pin_sent: RwSignal::new(false),
         code: RwSignal::new(String::new()),
         code_bad: RwSignal::new(false),
         renaming: RwSignal::new(None),
@@ -261,11 +275,14 @@ pub fn BluetoothDialog() -> impl IntoView {
         let address = ui.pairing_for.get()?;
         let p = ui.b(|b| pairing_of(b, &address).cloned()).flatten();
         let phase = p.as_ref().map(|p| p.phase);
-        if p.as_ref().is_some_and(|p| p.running()) {
+        let elapsed = net::perf_now() - ui.pair_asked_at.get_untracked();
+        if ui.pair_requested.get_untracked()
+            && p.as_ref().is_some_and(|p| pairing_is_ours(p, elapsed))
+        {
             ui.pair_requested.set(false);
         }
         if phase != prev.flatten() {
-            if wrong_code(p.as_ref()) {
+            if wrong_code(p.as_ref(), ui.pin_sent.get_untracked()) {
                 ui.code_bad.set(true);
                 ui.pair(address);
             } else if phase == Some(PairingPhase::Paired) {
@@ -453,6 +470,7 @@ fn CameraRow(ui: Ui, cam: BleCamera) -> impl IntoView {
         ) {
             PairSend::Pin => {
                 ui.code_bad.set(false);
+                ui.pin_sent.set(true);
                 ui.act(
                     Action::Pin,
                     "POST",
@@ -498,7 +516,7 @@ fn CameraRow(ui: Ui, cam: BleCamera) -> impl IntoView {
         }
     };
     let bad = move || ui.code_bad.get() && wrong_code_shown(ui, address.get_value());
-    let wait = move || pairing_wait_text(pairing().as_ref());
+    let wait = move || pairing_wait_text(pairing().as_ref(), ui.pin_sent.get());
     let wait_tone = move || pairing().map(|p| pairing_tone(&p).word()).unwrap_or("");
 
     view! {

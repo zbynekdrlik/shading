@@ -252,6 +252,45 @@ pub fn decorate_scan(
     out
 }
 
+/// Frees the relay's `busy` flag when an action ends, a panic included (the action then takes
+/// actions again; `with_rw_root` already closed its window before the panic left it).
+struct BusyGuard<'a> {
+    shared: &'a Shared,
+    what: &'static str,
+    keep: bool,
+}
+
+impl<'a> BusyGuard<'a> {
+    /// Call with `busy` already set (under the lock that checked it).
+    fn new(shared: &'a Shared, what: &'static str) -> Self {
+        Self {
+            shared,
+            what,
+            keep: false,
+        }
+    }
+
+    /// The relay stays busy (it exits for a restart a moment later).
+    fn keep(mut self) {
+        self.keep = true;
+    }
+}
+
+impl Drop for BusyGuard<'_> {
+    fn drop(&mut self) {
+        if self.keep {
+            return;
+        }
+        if std::thread::panicking() {
+            tracing::error!(
+                action = self.what,
+                "a Bluetooth action panicked: the relay takes actions again"
+            );
+        }
+        self.shared.lock().busy = false;
+    }
+}
+
 /// Where a pairing gets the PIN the panel typed.
 pub struct PinGate {
     shared: Arc<Shared>,
@@ -275,11 +314,8 @@ impl PinGate {
         tracing::info!("the camera shows its Bluetooth PIN: waiting for it from the panel");
         loop {
             if g.cancel {
+                // The phase stays: the job ends it `failed/canceled`.
                 tracing::info!("the pairing was canceled while waiting for the PIN");
-                if let Some(p) = g.pairing.as_mut().filter(|p| p.gen == self.gen) {
-                    p.phase = PairingPhase::Checking;
-                    p.since = Instant::now();
-                }
                 return None;
             }
             if let Some(pin) = g.pin.take() {
@@ -554,14 +590,15 @@ impl BleAdmin {
     }
 
     /// `POST /api/ble/cancel`: ends the running pairing (the PIN wait returns at once, the radio
-    /// glue stops looking for the camera), so its rw window closes now, not after the 120 s wait.
-    /// Nothing running = a plain ok.
+    /// glue stops looking for the camera and cancels BlueZ's pairing), so its rw window closes
+    /// now, not after the 120 s wait. During `checking` the code is already with the camera: a
+    /// bond may still be stored, but the relay does not switch to it. Nothing running = a plain ok.
     pub fn cancel(&self) -> (u16, BleActionAnswer) {
         let mut g = self.shared.lock();
         let running = g.pairing.as_ref().is_some_and(|p| {
             matches!(
                 p.phase,
-                PairingPhase::Starting | PairingPhase::WaitingForPin
+                PairingPhase::Starting | PairingPhase::WaitingForPin | PairingPhase::Checking
             )
         });
         if running {
@@ -590,20 +627,15 @@ impl BleAdmin {
             }
             g.busy = true;
         }
+        let busy = BusyGuard::new(&self.shared, "scan");
         let started = Instant::now();
-        let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            radio.scan(self.timing.scan_secs)
-        }));
-        self.shared.lock().busy = false;
+        let found = radio.scan(self.timing.scan_secs);
+        drop(busy);
         let found = match found {
-            Ok(Ok(f)) => f,
-            Ok(Err(e)) => {
+            Ok(f) => f,
+            Err(e) => {
                 tracing::error!(error = %e, "Bluetooth scan from the panel failed");
-                return (422, BleActionAnswer::refused(BleRefusal::NotSupported));
-            }
-            Err(p) => {
-                tracing::error!("the Bluetooth scan panicked: the relay takes actions again");
-                std::panic::resume_unwind(p);
+                return (500, BleActionAnswer::refused(BleRefusal::ScanFailed));
             }
         };
         if let Some(name) = self
@@ -659,6 +691,7 @@ impl BleAdmin {
             }
             g.busy = true;
         }
+        let busy = BusyGuard::new(&self.shared, "camera name");
         let old = self.names().clone();
         let new = names::with_name(&old, &address, &name);
         let path = self.names_file.clone();
@@ -666,7 +699,7 @@ impl BleAdmin {
             with_rw_root(&*self.root, "camera name", self.timing.ro_retry, || {
                 write_atomic(&path, &names::render(&new))
             });
-        self.shared.lock().busy = false;
+        drop(busy);
         let before = old.get(&address).cloned();
         match (written, window) {
             (Some(Ok(())), w) => {
@@ -717,22 +750,13 @@ impl BleAdmin {
         }
         // A panic in the scan or the env write must not leave the relay busy for good (`with_rw_root`
         // already closed its window before the panic left it).
-        let answer =
-            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.switch_inner(req)))
-            {
-                Ok(a) => a,
-                Err(p) => {
-                    tracing::error!("the transport switch panicked: the relay takes actions again");
-                    self.shared.lock().busy = false;
-                    std::panic::resume_unwind(p);
-                }
-            };
+        let busy = BusyGuard::new(&self.shared, "transport switch");
+        let answer = self.switch_inner(req);
         if answer.1.restarting {
             // Stays busy: the process exits a moment later, and a pairing started in that gap
             // would be killed inside its rw window.
+            busy.keep();
             (self.restart)();
-        } else {
-            self.shared.lock().busy = false;
         }
         answer
     }

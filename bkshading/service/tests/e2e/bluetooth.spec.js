@@ -247,3 +247,42 @@ test("a camera gets the operator's own name, shown in the list and on the block,
   ]);
   gate.assertClean();
 });
+
+test("a pairing the camera refuses before any code is not a wrong code and never loops (shading#45)", async ({ page, request }) => {
+  const gate = consoleGate(page);
+  await request.post(`${BLE_STUB}/__ble`, { data: { rejectNoPin: true } });
+  await page.goto(BLE_PANEL);
+  const dialog = await openBluetooth(page);
+  const k6 = row(dialog, POCKET_6K);
+  await k6.locator('[data-role="ble-camera-pick"]').click();
+  const strip = k6.locator('[data-role="ble-pair-strip"]');
+  // The reason in words, no red code, no automatic second pairing.
+  await expect(strip.locator('[data-role="ble-pair-wait"]')).toContainText("menu Bluetooth", AFTER_RESTART);
+  await expect(strip.locator('[data-role="ble-code-error"]')).toBeHidden();
+  await page.waitForTimeout(3000);
+  const pairs = (await seen(request)).filter((c) => c[0] === "/api/ble/pair");
+  expect(pairs).toHaveLength(1);
+  // "Spárovať a pripojiť" starts it again on the operator's click.
+  await strip.locator('[data-role="ble-pair-send"]').click();
+  await expect(strip.locator('[data-role="ble-pair-wait"]')).toContainText("Kamera čaká na kód ešte", AFTER_RESTART);
+  expect((await seen(request)).filter((c) => c[0] === "/api/ble/pair")).toHaveLength(2);
+  await dialog.locator('[data-role="ble-close"]').click();
+  gate.assertClean();
+});
+
+test("closing the dialog right after tapping an unpaired camera still cancels the pairing (shading#45)", async ({ page, request }) => {
+  const gate = consoleGate(page);
+  await page.goto(BLE_PANEL);
+  const dialog = await openBluetooth(page);
+  await row(dialog, POCKET_6K).locator('[data-role="ble-camera-pick"]').click();
+  // Before the relay's state reached the panel.
+  await expect.poll(async () => (await seen(request)).map((c) => c[0])).toContain("/api/ble/pair");
+  await dialog.locator('[data-role="ble-close"]').click();
+  await expect(dialog).toBeHidden();
+  await expect
+    .poll(async () => (await seen(request)).filter((c) => c[0] === "/api/ble/cancel").length)
+    .toBe(1);
+  const state = await (await request.get(`${BLE_STUB}/api/state`)).json();
+  expect(state.bluetooth.pairing).toMatchObject({ phase: "failed", error: "canceled" });
+  gate.assertClean();
+});

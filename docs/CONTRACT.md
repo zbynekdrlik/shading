@@ -108,7 +108,8 @@ floor camera-box's own CI builds had. A box with an older glibc cannot run them.
   `"connect": true` (the relay switches to that camera in the same rw window once paired and
   restarts like a switch). `cameras[]` entries gain `rssi`, `paired`, `connected`, `inUse`,
   `customName`; `RelayState.bluetooth` gains `customName` + `advertisedName`; a pairing can end
-  `failed` with error `canceled`. The service forwards them at `.../ble/scan`, `.../ble/cancel`
+  `failed` with error `canceled`, or `paired` with `canceled` / `not-switched` (bonded, the relay
+  did not switch). A failed scan answers 500 with the new refusal `scan-failed`. The service forwards them at `.../ble/scan`, `.../ble/cancel`
   and `PUT .../ble/name`. What it means for the box:
   - **The relay writes `/etc/bkshading/ble-names.json`** (the operator's camera names, a JSON
     object MAC -> name) in the same rw/ro remount window, temp file + rename. A provisioning check

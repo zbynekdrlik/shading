@@ -28,6 +28,8 @@ enum Paired {
     Switched,
     /// Paired, but relay.env could not be written.
     SwitchFailed(std::io::Error),
+    /// Paired, but the operator canceled while the code was checked: no switch, no restart.
+    CanceledBeforeSwitch,
 }
 
 /// One pairing, run on its own thread.
@@ -110,7 +112,7 @@ impl PairJob {
                     Err(_) if gate.canceled() => Err(PairFailure::Canceled),
                     other => other,
                 };
-                paired.map(|()| self.switch_after_pairing())
+                paired.map(|()| self.switch_after_pairing(&gate))
             },
         );
         if let Some(l) = &self.link {
@@ -119,15 +121,16 @@ impl PairJob {
         }
         guard.done = true;
         let mut restart = None;
-        let mut switch_failed = false;
+        let mut not_switched = None;
         let paired = paired.map(|r| {
             r.map(|done| match done {
                 Paired::Only => {}
                 Paired::Switched => restart = self.connect.as_ref().map(|c| c.restart.clone()),
                 Paired::SwitchFailed(e) => {
-                    switch_failed = true;
+                    not_switched = Some(PairingError::NotSwitched);
                     tracing::error!(error = %e, "paired, but relay.env not written: not switched")
                 }
+                Paired::CanceledBeforeSwitch => not_switched = Some(PairingError::Canceled),
             })
         });
         let (phase, error) = match (&paired, &window) {
@@ -141,8 +144,8 @@ impl PairJob {
                 (PairingPhase::Failed, Some(f.wire()))
             }
             (Some(Ok(())), Err(_)) => (PairingPhase::Paired, Some(PairingError::RootLeftRw)),
-            (Some(Ok(())), Ok(())) if switch_failed => {
-                (PairingPhase::Paired, Some(PairingError::Other))
+            (Some(Ok(())), Ok(())) if not_switched.is_some() => {
+                (PairingPhase::Paired, not_switched)
             }
             (Some(Ok(())), Ok(())) => (PairingPhase::Paired, None),
         };
@@ -173,10 +176,14 @@ impl PairJob {
     }
 
     /// Inside the rw window, after a stored bond: switch relay.env to this camera when asked.
-    fn switch_after_pairing(&self) -> Paired {
+    fn switch_after_pairing(&self, gate: &PinGate) -> Paired {
         let Some(c) = &self.connect else {
             return Paired::Only;
         };
+        if gate.canceled() {
+            tracing::warn!(address = %self.address, "paired, but the panel canceled: the relay stays on its connection");
+            return Paired::CanceledBeforeSwitch;
+        }
         if c.running.0 == RelayTransport::Ble
             && c.running.1.as_deref() == Some(self.address.as_str())
         {

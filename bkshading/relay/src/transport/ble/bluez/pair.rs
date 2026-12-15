@@ -291,7 +291,9 @@ impl BleRadio for BluezRadio {
             })
         });
         // "Zrušiť" in the panel: stop looking for the camera / waiting on BlueZ at once (dropping
-        // the pairing future unregisters its agent), so the rw window closes now.
+        // the pairing future unregisters its agent, and bluer's `Device::pair` sends BlueZ
+        // `CancelPairing` when its future is dropped: bluer-0.17.4 src/device.rs `pair`), so the
+        // rw window closes now with no pairing left running in bluetoothd.
         let canceled = async move {
             loop {
                 if gate.canceled() {

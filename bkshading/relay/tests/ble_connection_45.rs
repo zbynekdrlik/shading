@@ -329,3 +329,108 @@ fn the_routes_scan_name_and_cancel_answer_over_http_45() {
     assert!(a.starts_with("HTTP/1.1 200"), "{a}");
     drop(rt);
 }
+
+#[test]
+fn a_cancel_while_the_code_is_checked_keeps_the_bond_but_never_switches_45() {
+    let r = rig_with(RelayTransport::Rest, None, FakeRoot::ro(), |radio| {
+        radio.check_delay = Duration::from_millis(400);
+    });
+    let req = BlePairRequest {
+        address: Some(CAM.into()),
+        connect: true,
+    };
+    assert_eq!(r.admin.start_pairing(&req).0, 202);
+    wait_phase(&r, PairingPhase::WaitingForPin);
+    pin(&r, "123456");
+    wait_phase(&r, PairingPhase::Checking);
+    assert_eq!(r.admin.cancel().0, 200);
+    assert_eq!(
+        wait_done(&r),
+        (PairingPhase::Paired, Some(PairingError::Canceled))
+    );
+    assert!(
+        !r.env.exists(),
+        "a canceled pair-and-connect wrote relay.env"
+    );
+    assert_eq!(r.restarts.load(Ordering::SeqCst), 0);
+    assert_eq!(r.root.now(), Some(RootMode::Ro));
+    // The relay takes actions again.
+    assert_eq!(r.admin.scan().0, 200);
+}
+
+#[test]
+fn paired_but_relay_env_unwritable_says_not_switched_and_never_restarts_45() {
+    let r = rig_with(RelayTransport::Rest, None, FakeRoot::ro(), |_| {});
+    // relay.env's directory is a file: the write fails.
+    let blocker = r.env.parent().unwrap().join("blocker");
+    std::fs::write(&blocker, "x").unwrap();
+    let admin = BleAdmin::new(
+        RelayTransport::Rest,
+        None,
+        Some(r.radio.clone() as Arc<dyn BleRadio>),
+        r.root.clone(),
+    )
+    .with_env_file(blocker.join("relay.env"))
+    .with_names_file(&r.names)
+    .with_restart({
+        let n = r.restarts.clone();
+        Arc::new(move || {
+            n.fetch_add(1, Ordering::SeqCst);
+        })
+    })
+    .with_timing(timing());
+    let r = Rig {
+        admin: Arc::new(admin),
+        ..r
+    };
+    let req = BlePairRequest {
+        address: Some(CAM.into()),
+        connect: true,
+    };
+    assert_eq!(r.admin.start_pairing(&req).0, 202);
+    wait_phase(&r, PairingPhase::WaitingForPin);
+    pin(&r, "123456");
+    assert_eq!(
+        wait_done(&r),
+        (PairingPhase::Paired, Some(PairingError::NotSwitched))
+    );
+    assert_eq!(r.restarts.load(Ordering::SeqCst), 0);
+    assert_eq!(r.root.now(), Some(RootMode::Ro));
+    assert_eq!(
+        r.admin.scan().0,
+        200,
+        "the relay stays busy after a failed switch"
+    );
+}
+
+#[test]
+fn a_failed_scan_is_not_no_bluetooth_and_frees_the_relay_45() {
+    let r = rig_with(RelayTransport::Rest, None, FakeRoot::ro(), |radio| {
+        radio.scan_fails = true;
+    });
+    let (s, a) = r.admin.scan();
+    assert_eq!(
+        (s, a.ok, a.refusal),
+        (500, false, Some(BleRefusal::ScanFailed))
+    );
+    assert_eq!(name(&r, CAM, "cam5"), (200, None), "busy left set");
+}
+
+#[test]
+fn a_panic_inside_the_name_window_frees_the_relay_45() {
+    let root = Arc::new(FakeRoot {
+        mode: std::sync::Mutex::new(Some(RootMode::Ro)),
+        rw_panics: true,
+        ..Default::default()
+    });
+    let r = rig_with(RelayTransport::Ble, Some(CAM), root, |_| {});
+    let admin = r.admin.clone();
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        admin.set_name(&BleNameRequest {
+            address: CAM.into(),
+            name: "cam5".into(),
+        })
+    }));
+    assert!(caught.is_err(), "the fake root did not panic");
+    assert_eq!(r.admin.scan().0, 200, "busy stayed set after the panic");
+}

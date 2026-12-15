@@ -173,32 +173,49 @@ fn the_code_step_sends_six_digits_only_while_the_camera_waits_45() {
     ));
     assert!(!code_sendable(None, "482017"));
     assert_eq!(
-        pairing_wait_text(Some(&waiting)).unwrap(),
+        pairing_wait_text(Some(&waiting), false).unwrap(),
         format!("Kamera čaká na kód ešte {} s.", PIN_TIMEOUT_S - 30)
     );
     let rejected = pairing("failed", Some("rejected"), 0);
-    assert!(wrong_code(Some(&rejected)));
+    assert!(wrong_code(Some(&rejected), true));
     assert_eq!(
-        pairing_wait_text(Some(&rejected)),
+        pairing_wait_text(Some(&rejected), true),
         None,
         "the red banner says it"
     );
+    // No code sent (the camera's menu closed, or an old record): no red code, no automatic
+    // re-pair, the reason in words.
+    assert!(!wrong_code(Some(&rejected), false));
+    assert!(pairing_wait_text(Some(&rejected), false)
+        .unwrap()
+        .contains("menu Bluetooth"));
     assert!(pairing_restartable(Some(&rejected)));
     assert!(!pairing_restartable(Some(&waiting)));
     assert!(!pairing_restartable(Some(&pairing("paired", None, 0))));
     assert!(pairing_restartable(None));
     let timeout = pairing("failed", Some("pin-timeout"), 0);
-    assert!(!wrong_code(Some(&timeout)));
+    assert!(!wrong_code(Some(&timeout), true));
     assert_eq!(
-        pairing_wait_text(Some(&timeout)).unwrap(),
+        pairing_wait_text(Some(&timeout), true).unwrap(),
         "Chyba: kód nebol zadaný včas. Skús znova."
     );
     assert_eq!(pairing_tone(&timeout), Tone::Bad);
     assert_eq!(pairing_tone(&waiting), Tone::Wait);
     assert_eq!(pairing_tone(&pairing("paired", None, 0)), Tone::Ok);
-    assert!(pairing_wait_text(Some(&pairing("paired", None, 0)))
+    assert!(pairing_wait_text(Some(&pairing("paired", None, 0)), true)
         .unwrap()
-        .starts_with("Spárované"));
+        .contains("reštart"));
+    // Paired without the switch: never the restart promise.
+    for (e, want) in [
+        ("canceled", "ostal na doterajšom spojení (zrušené)"),
+        ("not-switched", "nevie zapísať prepnutie"),
+        ("root-left-rw", "zostal v režime zápisu"),
+    ] {
+        let p = pairing("paired", Some(e), 0);
+        let t = pairing_wait_text(Some(&p), true).unwrap();
+        assert!(t.contains(want) && !t.contains("reštart"), "{e}: {t}");
+        assert_eq!(pairing_tone(&p), Tone::Bad);
+    }
     let b = bt(serde_json::json!({
         "transport": "rest", "supported": true,
         "pairing": {"phase": "waiting-for-pin", "address": CAM.to_ascii_lowercase(), "ageMs": 0}
@@ -281,6 +298,7 @@ fn no_text_names_the_web_media_manager_45() {
         E::RootLeftRw,
         E::BondNotStored,
         E::Canceled,
+        E::NotSwitched,
         E::Other,
     ];
     let refusals = [
@@ -298,6 +316,7 @@ fn no_text_names_the_web_media_manager_45() {
         RelayUnreachable,
         BadName,
         NamesNotWritten,
+        ScanFailed,
         Other,
     ];
     let fixed = [
@@ -354,4 +373,25 @@ fn the_pair_button_waits_for_a_requested_pairing_to_show_45() {
     // An ended pairing nobody re-asked for starts again.
     assert_eq!(pair_send(Some(&failed), "", false), PairSend::Restart);
     assert_eq!(pair_send(None, "", false), PairSend::Restart);
+}
+
+#[test]
+fn a_pairing_record_is_ours_only_when_it_began_after_the_request_45() {
+    let failed = |age| BlePairing {
+        phase: PairingPhase::Failed,
+        address: CAM.into(),
+        error: Some(PairingError::Rejected),
+        age_ms: age,
+    };
+    // Asked 2.5 s ago: a failure 0.4 s old is this request's (the relay failed it between pushes).
+    assert!(pairing_is_ours(&failed(400), 2_500.0));
+    // A failure 40 s old is an earlier attempt's.
+    assert!(!pairing_is_ours(&failed(40_000), 2_500.0));
+    // A running pairing is always ours.
+    let waiting = BlePairing {
+        phase: PairingPhase::WaitingForPin,
+        error: None,
+        ..failed(40_000)
+    };
+    assert!(pairing_is_ours(&waiting, 0.0));
 }

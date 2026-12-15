@@ -443,12 +443,23 @@ USB-C, so that ONE handheld's Orange Pi relay talks to the camera over Bluetooth
   (`POST /api/ble/pair {address, connect: true}`) and shows the 6 code boxes (an invisible input
   laid over them). The relay pairs AND switches in ONE rw window (`admin/pairjob.rs`,
   `Paired::{Only,Switched,SwitchFailed}`; the same camera already in use = no restart). A wrong
-  code turns the row red and the panel starts the pairing again at once (the camera shows a fresh
-  code). Zrušiť / closing the dialog sends `POST /api/ble/cancel` (the PinGate wakes, the pairing
-  ends `failed/canceled`, the rw window closes at once instead of after 120 s).
-  - **"Spárovať a pripojiť" waits for the relay's state** (`behave::bluetooth::pair_send`,
-    `Ui.pair_requested`): the state reaches the panel only with the next ~2 s push, and a second
-    pairing in between answers `busy` (found by a manual early click, 15.12.2026).
+  code turns the row red and the panel starts the pairing again ONCE per typed code (the camera
+  shows a fresh code). Zrušiť / closing the dialog sends `POST /api/ble/cancel`, also right after
+  the tap before the relay's state arrived: in `starting`/`waiting-for-pin` the pairing ends
+  `failed/canceled` and the rw window closes at once (bluer's dropped `Device::pair` future sends
+  BlueZ `CancelPairing`); in `checking` the bond may still be stored, but the job does NOT switch
+  (`paired` + error `canceled`, no restart).
+  - **`rejected` is a wrong code only after this dialog sent one** (`wrong_code(p, pin_sent)`): the
+    relay also reports `rejected` when the camera's menu closed before any code, and an old record
+    is nobody's code. Without that guard the panel re-paired in an unattended loop, a rw window
+    every few seconds (review finding, 15.12.2026).
+  - **"Spárovať a pripojiť" waits for the relay's state** (`pair_send`, `Ui.pair_requested`): the
+    state reaches the panel only with the next ~2 s push, and a second pairing in between answers
+    `busy`. The request is answered by a record that runs or whose `ageMs` is younger than the
+    request (`pairing_is_ours`): a pairing that failed between two pushes is never seen running.
+  - `paired` with an error never promises the restart (`not-switched` = relay.env not written,
+    `canceled`, `root-left-rw`). A failed scan is `scan-failed` (500), not `not-supported`. Every
+    action frees `busy` through `BusyGuard` (a panic included); only a restarting switch keeps it.
   - **Camera names** (owner addition 15.12.2026): the BLE MAC stays the key; the name lives on the
     relay in `/etc/bkshading/ble-names.json` (`admin/names.rs`, written in the rw/ro window,
     survives reboots), `PUT /api/ble/name`. `proto::bluetooth::display_name` = custom, else the

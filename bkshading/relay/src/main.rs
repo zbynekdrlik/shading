@@ -191,9 +191,13 @@ async fn main() -> Result<()> {
         // The configured camera's advertised name for the panel's connection line (BlueZ's
         // cache; blocking, so on its own thread, never delaying the start).
         let a = admin.clone();
-        std::thread::Builder::new()
+        if let Err(e) = std::thread::Builder::new()
             .name("ble-name".into())
-            .spawn(move || a.learn_advertised_name())?;
+            .spawn(move || a.learn_advertised_name())
+        {
+            // Cosmetic (the panel then names the camera by its address): never a reason to stop.
+            tracing::warn!(error = %e, "cannot start the thread reading the camera's Bluetooth name");
+        }
         Some(admin)
     } else {
         tracing::info!(
