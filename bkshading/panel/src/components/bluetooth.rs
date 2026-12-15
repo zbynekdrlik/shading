@@ -150,14 +150,14 @@ impl Ui {
             "ble/pair",
             serde_json::json!({ "address": address, "connect": true }),
             move |a| {
-                let refused = a.as_ref().is_some_and(|a| !a.ok);
+                let taken = a.as_ref().map(|a| a.ok);
                 let latest = self.pair_reqs.try_with_value(|r| r.latest(n)) == Some(true);
                 if latest && !a.is_some_and(|a| a.ok) {
                     let _ = self.pair_requested.try_set(false);
                 }
                 let owed = self
                     .pair_reqs
-                    .try_update_value(|r| r.answered(n, refused))
+                    .try_update_value(|r| r.answered(n, taken))
                     .unwrap_or(false);
                 if owed {
                     // To the camera the request went to (the dialog may be closed or show

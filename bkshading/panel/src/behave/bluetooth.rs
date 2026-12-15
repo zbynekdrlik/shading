@@ -298,6 +298,8 @@ pub struct PairRequests {
     next: u64,
     /// (request, cancel owed).
     open: Vec<(u64, bool)>,
+    /// The newest request the relay took.
+    last_taken: u64,
 }
 
 impl PairRequests {
@@ -317,13 +319,20 @@ impl PairRequests {
         !self.open.is_empty()
     }
 
-    /// Request `n` was answered (`refused` = the relay said no, so nothing started): whether its
-    /// cancel goes out now. An answer that never came (`refused` false) may have started the
-    /// pairing, and a cancel is idempotent.
-    pub fn answered(&mut self, n: u64, refused: bool) -> bool {
+    /// Request `n` was answered (`Some(true)` taken, `Some(false)` refused = nothing started,
+    /// `None` = no answer): whether its cancel goes out now. A request without an answer may have
+    /// started the pairing, so it cancels too, unless a NEWER request was taken: the relay runs
+    /// one pairing, so that one is the newer's, and the relay's cancel ends whatever runs.
+    pub fn answered(&mut self, n: u64, taken: Option<bool>) -> bool {
         let owed = self.open.iter().any(|r| r.0 == n && r.1);
         self.open.retain(|r| r.0 != n);
-        owed && !refused
+        if taken == Some(true) {
+            self.last_taken = self.last_taken.max(n);
+        }
+        owed && match taken {
+            Some(t) => t,
+            None => self.last_taken <= n,
+        }
     }
 
     /// Whether `n` is the newest request.

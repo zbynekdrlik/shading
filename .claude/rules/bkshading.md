@@ -465,7 +465,10 @@ USB-C, so that ONE handheld's Orange Pi relay talks to the camera over Bluetooth
     dialog or another camera never loses it):
     two parallel requests through the service can reach the relay cancel-first, and the pairing
     then runs (rw window open) until its 120 s PIN timeout. A PIN after a cancel is refused 409.
-    `pin_sent` counts only a PIN the relay took.
+    `pin_sent` counts only a PIN the relay took. A request with no answer cancels only if no newer
+    one was taken (the relay's cancel ends whatever runs). Known: tapping the SAME unpaired row
+    again while its first request is on its way cancels the first and the second answers `busy`;
+    a third tap pairs.
   - **Stub gotcha:** `stub_relay.py`'s pairing timers carry the `/__reset` generation
     (`_ble_gen`). A timer of the previous test firing after the reset wrote a pairing with
     `address: null`, the service could not parse the state and the next test saw the relay

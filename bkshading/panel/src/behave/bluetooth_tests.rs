@@ -407,11 +407,27 @@ fn a_cancel_owed_to_a_pair_request_on_its_way_goes_with_its_own_answer_45() {
     let second = r.start();
     assert!(r.latest(second) && !r.latest(first));
     // The second's answer sends no cancel (none owed), and never consumes the first's debt.
-    assert!(!r.answered(second, false));
+    assert!(!r.answered(second, Some(true)));
     // The first's answer sends its cancel; a refused one (nothing started) does not.
-    assert!(r.answered(first, false));
+    assert!(
+        !r.answered(first, None),
+        "the newer request was taken: its pairing runs"
+    );
     let third = r.start();
     assert!(r.cancel_all());
-    assert!(!r.answered(third, true));
+    assert!(!r.answered(third, Some(false)));
     assert!(!r.cancel_all(), "every request settled");
+}
+
+#[test]
+fn an_unanswered_request_still_cancels_unless_a_newer_one_was_taken_45() {
+    let mut r = PairRequests::default();
+    let a = r.start();
+    assert!(r.cancel_all());
+    // No answer and nothing newer: the request may have started the pairing.
+    assert!(r.answered(a, None));
+    let b = r.start();
+    assert!(r.cancel_all());
+    // A taken request owes its cancel.
+    assert!(r.answered(b, Some(true)));
 }
