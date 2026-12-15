@@ -209,6 +209,7 @@ button { font: inherit; color: inherit; }
 .dot::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: currentColor; }
 .dot.on { color: var(--ok); }
 .dot.off { color: var(--bad-text); }
+.dot.wait { color: var(--warn-text); }
 .reg .ago.stale { color: var(--warn-text); }
 
 /* The controls; the warning is an overlay over them (absolute in the relative .rows), never in the

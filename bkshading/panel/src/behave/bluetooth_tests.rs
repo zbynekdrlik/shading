@@ -69,11 +69,15 @@ fn the_dialog_waits_through_the_relays_restart_45() {
 /// Mockup frames A, D, D2: the way, the dot, the camera's name on the block.
 #[test]
 fn the_blocks_connection_row_names_the_way_and_the_camera_45() {
-    let usb = link_line(&view(
-        "sbc-relay",
-        true,
-        serde_json::json!({"transport": "rest", "supported": true}),
-    ))
+    let usb = link_line(
+        &view(
+            "sbc-relay",
+            true,
+            serde_json::json!({"transport": "rest", "supported": true}),
+        ),
+        None,
+        0.0,
+    )
     .unwrap();
     assert_eq!(
         (usb.icon(), usb.way(), usb.dot(), usb.sub.as_str()),
@@ -83,35 +87,48 @@ fn the_blocks_connection_row_names_the_way_and_the_camera_45() {
         "transport": "ble", "address": CAM, "supported": true,
         "customName": "cam5", "advertisedName": "Pocket Cinema Camera 6K Pro"
     });
-    let ble = link_line(&view("sbc-relay", true, named.clone())).unwrap();
+    let ble = link_line(&view("sbc-relay", true, named.clone()), None, 0.0).unwrap();
     assert_eq!(
         (ble.icon(), ble.way(), ble.dot(), ble.sub.as_str()),
         ("ᛒ", "Bluetooth", "pripojená", "cam5")
     );
     // D2: the link dropped (the relay answers, the camera does not).
-    let down = link_line(&view("sbc-relay", false, named)).unwrap();
-    assert_eq!((down.connected, down.dot()), (false, "odpojená"));
+    let down = link_line(&view("sbc-relay", false, named), None, 0.0).unwrap();
+    assert_eq!((down.connected(), down.dot()), (false, "odpojená"));
     let advertised = serde_json::json!({
         "transport": "ble", "address": CAM, "supported": true,
         "advertisedName": "Pocket Cinema Camera 4K"
     });
     assert_eq!(
-        link_line(&view("sbc-relay", true, advertised)).unwrap().sub,
+        link_line(&view("sbc-relay", true, advertised), None, 0.0)
+            .unwrap()
+            .sub,
         "Pocket Cinema Camera 4K"
     );
     let bare = serde_json::json!({"transport": "ble", "address": CAM, "supported": true});
-    assert_eq!(link_line(&view("sbc-relay", true, bare)).unwrap().sub, CAM);
+    assert_eq!(
+        link_line(&view("sbc-relay", true, bare), None, 0.0)
+            .unwrap()
+            .sub,
+        CAM
+    );
     let none = serde_json::json!({"transport": "ble", "supported": true});
     assert_eq!(
-        link_line(&view("sbc-relay", true, none)).unwrap().sub,
+        link_line(&view("sbc-relay", true, none), None, 0.0)
+            .unwrap()
+            .sub,
         "kamera nevybraná"
     );
     assert_eq!(
-        link_line(&view(
-            "cambox-relay",
-            true,
-            serde_json::json!({"transport": "rest", "supported": true})
-        )),
+        link_line(
+            &view(
+                "cambox-relay",
+                true,
+                serde_json::json!({"transport": "rest", "supported": true})
+            ),
+            None,
+            0.0
+        ),
         None
     );
 }
@@ -133,23 +150,29 @@ fn the_signal_has_four_bars_and_none_when_unknown_45() {
 fn a_camera_row_shows_the_custom_name_then_the_advertised_one_45() {
     let c = cam(Some("cam5"), "Pocket Cinema Camera 4K", true, true);
     assert_eq!(camera_title(&c), "cam5");
-    assert_eq!(camera_sub(&c, true), "Pocket Cinema Camera 4K · pripojená");
-    assert_eq!(camera_sub(&c, false), "Pocket Cinema Camera 4K · odpojená");
+    assert_eq!(
+        camera_sub(&c, Link::Up),
+        "Pocket Cinema Camera 4K · pripojená"
+    );
+    assert_eq!(
+        camera_sub(&c, Link::Down),
+        "Pocket Cinema Camera 4K · odpojená"
+    );
     assert_eq!(badge(&c), ("používa sa", "used"));
     assert_eq!(row_action(&c, true), RowAction::None);
     let c = cam(None, "Pocket Cinema Camera 4K", true, false);
     assert_eq!(camera_title(&c), "Pocket Cinema Camera 4K");
-    assert_eq!(camera_sub(&c, true), "spárovaná s týmto Orange");
+    assert_eq!(camera_sub(&c, Link::Up), "spárovaná s týmto Orange");
     assert_eq!(badge(&c), ("spárovaná", "paired"));
     assert_eq!(row_action(&c, true), RowAction::Connect);
     let c = cam(None, "", false, false);
     assert_eq!(camera_title(&c), CAM);
-    assert_eq!(camera_sub(&c, true), "ešte nepoužitá");
+    assert_eq!(camera_sub(&c, Link::Up), "ešte nepoužitá");
     assert_eq!(badge(&c), ("nespárovaná", "unpaired"));
     assert_eq!(row_action(&c, true), RowAction::Pair);
     let c = cam(Some("cam6"), "", false, false);
     assert_eq!(
-        camera_sub(&c, true),
+        camera_sub(&c, Link::Up),
         "ešte nepoužitá",
         "no empty advertised name"
     );
@@ -481,4 +504,76 @@ fn a_camera_in_use_without_a_link_can_be_paired_again_45() {
     let paired = cam(None, "Pocket Cinema Camera 4K", true, true);
     assert_eq!(row_action(&paired, false), RowAction::Connect);
     assert_eq!(row_action(&paired, true), RowAction::None);
+}
+
+/// Owner 15.12.2026: after "Pripojiť" the block said "odpojená", then "pripojená"; meanwhile it
+/// must say the Orange connects. A running or paired pairing, or the operator's own pairing or
+/// switch within the grace, reads "pripája sa"; a failed pairing or an old step reads "odpojená".
+#[test]
+fn the_link_reads_connecting_while_the_orange_gets_to_the_camera_45() {
+    let mut b = RelayBluetooth {
+        transport: RelayTransport::Ble,
+        address: Some(CAM.into()),
+        supported: true,
+        ..Default::default()
+    };
+    assert_eq!(link_state(true, Some(&b), None, 0.0), Link::Up);
+    assert_eq!(link_state(false, Some(&b), None, 0.0), Link::Down);
+    assert_eq!(
+        link_state(false, Some(&b), Some(1_000.0), 20_000.0),
+        Link::Connecting
+    );
+    assert_eq!(
+        link_state(false, Some(&b), Some(1_000.0), 1_000.0 + CONNECT_GRACE_MS),
+        Link::Down
+    );
+    for (phase, want) in [
+        (PairingPhase::WaitingForPin, Link::Connecting),
+        (PairingPhase::Paired, Link::Connecting),
+        (PairingPhase::Failed, Link::Down),
+    ] {
+        b.pairing = Some(BlePairing {
+            phase,
+            address: CAM.into(),
+            error: None,
+            age_ms: 0,
+        });
+        assert_eq!(
+            link_state(false, Some(&b), Some(1_000.0), 2_000.0),
+            want,
+            "{phase:?}"
+        );
+    }
+    assert_eq!(link_word(Link::Connecting), "pripája sa");
+    let c = cam(None, "Pocket Cinema Camera 4K", true, true);
+    assert_eq!(camera_sub(&c, Link::Connecting), "pripája sa");
+}
+
+#[test]
+fn only_a_taken_code_or_a_restarting_switch_to_bluetooth_starts_connecting_45() {
+    let ok = |restarting| BleActionAnswer {
+        ok: true,
+        restarting,
+        ..Default::default()
+    };
+    assert!(starts_connecting(Action::Pin, Some(&ok(false))));
+    assert!(starts_connecting(
+        Action::Switch(RelayTransport::Ble),
+        Some(&ok(true))
+    ));
+    assert!(!starts_connecting(
+        Action::Switch(RelayTransport::Ble),
+        Some(&ok(false))
+    ));
+    assert!(!starts_connecting(
+        Action::Switch(RelayTransport::Rest),
+        Some(&ok(true))
+    ));
+    assert!(!starts_connecting(Action::Pair, Some(&ok(false))));
+    let refused = BleActionAnswer {
+        ok: false,
+        ..Default::default()
+    };
+    assert!(!starts_connecting(Action::Pin, Some(&refused)));
+    assert!(!starts_connecting(Action::Pin, None));
 }

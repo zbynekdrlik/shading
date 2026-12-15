@@ -60,8 +60,41 @@ pub const AWAY_TEXT: &str = "Orange sa reštartuje alebo neodpovedá, čakám…
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkLine {
     pub ble: bool,
-    pub connected: bool,
+    pub link: Link,
     pub sub: String,
+}
+
+/// The camera link as the operator reads it (owner 15.12.2026: after "Pripojiť" the block said
+/// "odpojená" before "pripojená"; it must say it connects).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Link {
+    Up,
+    /// A pairing runs or ended paired, or the operator just switched or paired: the relay is on
+    /// its way to the camera (it restarts, then finds the camera, ~10-20 s).
+    Connecting,
+    Down,
+}
+
+/// How long after the operator's pairing or switch a missing link still reads "pripája sa".
+pub const CONNECT_GRACE_MS: f64 = 45_000.0;
+
+/// The link from the relay's `online`, its pairing record and the panel's own last pairing or
+/// switch (`since`, ms on the clock `now` runs on).
+pub fn link_state(online: bool, b: Option<&RelayBluetooth>, since: Option<f64>, now: f64) -> Link {
+    if online {
+        return Link::Up;
+    }
+    let pairing = b.and_then(|b| b.pairing.as_ref());
+    if pairing.is_some_and(|p| p.phase == PairingPhase::Failed) {
+        return Link::Down;
+    }
+    if pairing.is_some_and(|p| p.running() || p.phase == PairingPhase::Paired)
+        || since.is_some_and(|t| now - t < CONNECT_GRACE_MS)
+    {
+        Link::Connecting
+    } else {
+        Link::Down
+    }
 }
 
 impl LinkLine {
@@ -81,13 +114,12 @@ impl LinkLine {
             "USB-C kábel"
         }
     }
+    pub fn connected(&self) -> bool {
+        self.link == Link::Up
+    }
     /// The dot's word.
     pub fn dot(&self) -> &'static str {
-        if self.connected {
-            "pripojená"
-        } else {
-            "odpojená"
-        }
+        link_word(self.link)
     }
 }
 
@@ -98,7 +130,30 @@ pub const LINK_TITLE: &str = "Zmeniť spojenie s kamerou";
 pub const USB_SUB: &str = "kábel z Orange Pi do kamery";
 
 /// The block's connection row for an Orange whose relay reports its Bluetooth controls.
-pub fn link_line(cam: &CameraView) -> Option<LinkLine> {
+/// Whether an answered action puts the Orange on its way to the camera: a code the relay took
+/// (it pairs, then restarts onto the camera) or a switch to Bluetooth that restarts it.
+pub fn starts_connecting(action: Action, answer: Option<&BleActionAnswer>) -> bool {
+    let Some(a) = answer.filter(|a| a.ok) else {
+        return false;
+    };
+    match action {
+        Action::Pin => true,
+        Action::Switch(RelayTransport::Ble) => a.restarting,
+        _ => false,
+    }
+}
+
+/// The link's word, on the block and on the camera in use in the list.
+pub fn link_word(link: Link) -> &'static str {
+    match link {
+        Link::Up => "pripojená",
+        Link::Connecting => "pripája sa",
+        Link::Down => "odpojená",
+    }
+}
+
+/// `since` = the panel's last pairing or switch to Bluetooth on this Orange (see [`link_state`]).
+pub fn link_line(cam: &CameraView, since: Option<f64>, now: f64) -> Option<LinkLine> {
     let b = controls(cam)?;
     let ble = b.transport == RelayTransport::Ble;
     let sub = if ble {
@@ -108,7 +163,13 @@ pub fn link_line(cam: &CameraView) -> Option<LinkLine> {
     };
     Some(LinkLine {
         ble,
-        connected: is_online(cam),
+        link: if ble {
+            link_state(is_online(cam), Some(b), since, now)
+        } else if is_online(cam) {
+            Link::Up
+        } else {
+            Link::Down
+        },
         sub,
     })
 }
@@ -183,14 +244,10 @@ pub fn camera_title(c: &BleCamera) -> &str {
 }
 
 /// The camera's small second line: the advertised name when a custom name hides it, then its
-/// state (`linked` = the block's camera link lives).
-pub fn camera_sub(c: &BleCamera, linked: bool) -> String {
+/// state (`link` = the block's camera link).
+pub fn camera_sub(c: &BleCamera, link: Link) -> String {
     let state = if c.in_use {
-        if linked {
-            "pripojená"
-        } else {
-            "odpojená"
-        }
+        link_word(link)
     } else if c.paired {
         "spárovaná s týmto Orange"
     } else {
