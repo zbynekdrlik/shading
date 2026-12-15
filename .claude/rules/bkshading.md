@@ -460,6 +460,14 @@ USB-C, so that ONE handheld's Orange Pi relay talks to the camera over Bluetooth
   - `paired` with an error never promises the restart (`not-switched` = relay.env not written,
     `canceled`, `root-left-rw`). A failed scan is `scan-failed` (500), not `not-supported`. Every
     action frees `busy` through `BusyGuard` (a panic included); only a restarting switch keeps it.
+  - **Zrušiť while the pair request is in flight waits for its answer** (`cancel_after_pair`):
+    two parallel requests through the service can reach the relay cancel-first, and the pairing
+    then runs (rw window open) until its 120 s PIN timeout. A PIN after a cancel is refused 409.
+    `pin_sent` counts only a PIN the relay took.
+  - **Stub gotcha:** `stub_relay.py`'s pairing timers carry the `/__reset` generation
+    (`_ble_gen`). A timer of the previous test firing after the reset wrote a pairing with
+    `address: null`, the service could not parse the state and the next test saw the relay
+    "unreachable" (only when run after another test, never alone).
   - **Camera names** (owner addition 15.12.2026): the BLE MAC stays the key; the name lives on the
     relay in `/etc/bkshading/ble-names.json` (`admin/names.rs`, written in the rw/ro window,
     survives reboots), `PUT /api/ble/name`. `proto::bluetooth::display_name` = custom, else the

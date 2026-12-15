@@ -43,6 +43,8 @@ WITHOUT a camera or the real relay binary, so the E2E can drive the panel end-to
                          (the camera names; more than 32 characters = 400 `bad-name`).
   * GET  /__ble        -> the recorded Bluetooth action bodies `[[path, body], ...]`.
   * POST /__ble        -> `{"scan": [{address, name, rssi, paired}, ...]}`: the cameras a scan finds;
+                         `{"pairDelayMs": N}`: the next pair request waits N ms before the relay
+                         takes it (a cancel sent in parallel would arrive first);
                          `{"rejectNoPin": true}`: the next pairing ends `failed/rejected` before
                          any PIN (the camera's Bluetooth menu closed);
                          `{"pinLate": true}`: the next PIN arrives after the relay stopped waiting
@@ -126,6 +128,10 @@ _ble_down_until = 0.0
 # A restart window not yet seen by any `GET /api/state`.
 _ble_down_unseen = False
 _ble_pin_late = False
+# Bumped by `/__reset`: a pairing timer from before it does nothing.
+_ble_gen = 0
+# The next pair request waits this long before it is taken (`POST /__ble {"pairDelayMs": N}`).
+_ble_pair_delay_ms = 0
 # The next pairing is refused before any PIN (`POST /__ble {"rejectNoPin": true}`).
 _ble_reject_no_pin = False
 # The running pairing was started with `connect` (pair-and-connect).
@@ -163,12 +169,18 @@ def _ble_bluetooth_view():
 
 def _ble_later(delay_s, phase, error=None, after=None):
     """The camera's side of a pairing, a moment later (a daemon timer); `after` runs under the
-    same lock once the phase is set."""
+    same lock once the phase is set. A timer from before a `/__reset` (another test's pairing)
+    does nothing."""
+    gen = _ble_gen
 
     def run():
         with _lock:
+            if gen != _ble_gen:
+                return  # reset meanwhile
             running = _state["bluetooth"]["pairing"]
-            if running and running["phase"] == "failed" and running["error"] == "canceled":
+            if running is None:
+                return
+            if running["phase"] == "failed" and running["error"] == "canceled":
                 return  # canceled meanwhile
             _ble_set_phase(phase, error)
             if after:
@@ -234,7 +246,11 @@ class Handler(BaseHTTPRequestHandler):
         return json.loads(raw.decode("utf-8"))  # loud on malformed JSON
 
     def _ble_pair(self, body):
-        global _ble_connect, _ble_reject_no_pin
+        global _ble_connect, _ble_reject_no_pin, _ble_pair_delay_ms
+        with _lock:
+            delay = _ble_pair_delay_ms
+            _ble_pair_delay_ms = 0
+        time.sleep(delay / 1000)  # outside the lock: polls and a parallel cancel go on
         with _lock:
             _ble_recorded.append(["/api/ble/pair", body])
             bt = _state["bluetooth"]
@@ -365,7 +381,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         global _state, _state_delay_ms, _write_delay_ms, _write_refuse, _write_reason, _step_av
-        global _ble_down_until, _ble_down_unseen, _ble_pin_late, _ble_reject_no_pin
+        global _ble_down_until, _ble_down_unseen, _ble_pin_late, _ble_reject_no_pin, _ble_pair_delay_ms
+        global _ble_gen
         if _bluetooth and self.path == "/api/ble/pair":
             self._ble_pair(self._body())
         elif _bluetooth and self.path == "/api/ble/pin":
@@ -381,6 +398,8 @@ class Handler(BaseHTTPRequestHandler):
                     _ble_scan[:] = body["scan"]
                 if "pinLate" in body:
                     _ble_pin_late = bool(body["pinLate"])
+                if "pairDelayMs" in body:
+                    _ble_pair_delay_ms = int(body["pairDelayMs"])
                 if "rejectNoPin" in body:
                     _ble_reject_no_pin = bool(body["rejectNoPin"])
                 self._json(200, {"scan": _ble_scan, "pinLate": _ble_pin_late})
@@ -400,6 +419,8 @@ class Handler(BaseHTTPRequestHandler):
                 _ble_down_unseen = False
                 _ble_pin_late = False
                 _ble_reject_no_pin = False
+                _ble_pair_delay_ms = 0
+                _ble_gen += 1
                 _state_delay_ms = 0
                 _write_delay_ms = 0
                 _write_refuse = False

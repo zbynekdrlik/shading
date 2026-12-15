@@ -396,11 +396,7 @@ fn paired_but_relay_env_unwritable_says_not_switched_and_never_restarts_45() {
     );
     assert_eq!(r.restarts.load(Ordering::SeqCst), 0);
     assert_eq!(r.root.now(), Some(RootMode::Ro));
-    assert_eq!(
-        r.admin.scan().0,
-        200,
-        "the relay stays busy after a failed switch"
-    );
+    assert_eq!(r.admin.scan().0, 200, "busy left set after a failed switch");
 }
 
 #[test]
@@ -433,4 +429,40 @@ fn a_panic_inside_the_name_window_frees_the_relay_45() {
     }));
     assert!(caught.is_err(), "the fake root did not panic");
     assert_eq!(r.admin.scan().0, 200, "busy stayed set after the panic");
+}
+
+#[test]
+fn a_switch_whose_scan_fails_says_scan_failed_45() {
+    let r = rig_with(RelayTransport::Rest, None, FakeRoot::ro(), |radio| {
+        radio.scan_fails = true;
+    });
+    let (s, a) = r
+        .admin
+        .switch_transport(&bkshading_proto::bluetooth::TransportRequest {
+            transport: RelayTransport::Ble,
+            ble_address: None,
+        });
+    assert_eq!((s, a.refusal), (500, Some(BleRefusal::ScanFailed)));
+    assert!(!r.env.exists());
+    assert_eq!(r.restarts.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_pin_after_a_cancel_is_refused_not_dropped_45() {
+    let r = rig_with(RelayTransport::Rest, None, FakeRoot::ro(), |radio| {
+        // The fake's PIN wait returns at the cancel; the job ends a moment later.
+        radio.after_timeout = Duration::from_millis(300);
+    });
+    let req = BlePairRequest {
+        address: Some(CAM.into()),
+        connect: true,
+    };
+    assert_eq!(r.admin.start_pairing(&req).0, 202);
+    wait_phase(&r, PairingPhase::WaitingForPin);
+    assert_eq!(r.admin.cancel().0, 200);
+    assert_eq!(pin(&r, "123456"), (409, Some(BleRefusal::NotWaitingForPin)));
+    assert_eq!(
+        wait_done(&r),
+        (PairingPhase::Failed, Some(PairingError::Canceled))
+    );
 }

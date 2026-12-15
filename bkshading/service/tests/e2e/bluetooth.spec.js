@@ -286,3 +286,21 @@ test("closing the dialog right after tapping an unpaired camera still cancels th
   expect(state.bluetooth.pairing).toMatchObject({ phase: "failed", error: "canceled" });
   gate.assertClean();
 });
+
+test("Zrušiť while the pair request is still on its way cancels after it, never before (shading#45)", async ({ page, request }) => {
+  const gate = consoleGate(page);
+  await page.goto(BLE_PANEL);
+  const dialog = await openBluetooth(page);
+  // The relay takes the pair request 1.5 s late: a cancel sent at once would arrive first.
+  await request.post(`${BLE_STUB}/__ble`, { data: { pairDelayMs: 1500 } });
+  const k6 = row(dialog, POCKET_6K);
+  await k6.locator('[data-role="ble-camera-pick"]').click();
+  await k6.locator('[data-role="ble-pair-cancel"]').click();
+  await expect
+    .poll(async () => (await seen(request)).filter((c) => c[0] !== "/api/ble/scan").map((c) => c[0]), { timeout: 8000 })
+    .toEqual(["/api/ble/pair", "/api/ble/cancel"]);
+  await expect
+    .poll(async () => (await (await request.get(`${BLE_STUB}/api/state`)).json()).bluetooth.pairing)
+    .toMatchObject({ phase: "failed", error: "canceled" });
+  gate.assertClean();
+});

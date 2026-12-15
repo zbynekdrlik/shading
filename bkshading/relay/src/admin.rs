@@ -574,7 +574,9 @@ impl BleAdmin {
             .pairing
             .as_ref()
             .is_some_and(|p| p.phase == PairingPhase::WaitingForPin);
-        if !waiting {
+        // A canceled pairing keeps `waiting-for-pin` until its job ends it: a PIN then is refused,
+        // never accepted and dropped.
+        if !waiting || g.cancel {
             drop(g);
             return refuse(
                 409,
@@ -802,7 +804,7 @@ impl BleAdmin {
         );
         let found = radio.scan(self.timing.scan_secs).map_err(|e| {
             tracing::error!(error = %e, "Bluetooth scan failed");
-            (422, BleActionAnswer::refused(BleRefusal::NotSupported))
+            (500, BleActionAnswer::refused(BleRefusal::ScanFailed))
         })?;
         tracing::info!(cameras = ?found, "Bluetooth scan done");
         match found.as_slice() {

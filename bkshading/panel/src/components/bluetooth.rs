@@ -44,6 +44,11 @@ struct Ui {
     pair_requested: RwSignal<bool>,
     /// When (`performance.now()`) the pairing was asked for.
     pair_asked_at: RwSignal<f64>,
+    /// The pair request's answer has not come back yet.
+    pair_in_flight: RwSignal<bool>,
+    /// Zrušiť came while the pair request was in flight: the cancel goes after its answer (two
+    /// parallel requests could reach the relay cancel-first, leaving the pairing running).
+    cancel_after_pair: RwSignal<bool>,
     /// The operator's code went to the running pairing (a `rejected` is then a wrong code).
     pin_sent: RwSignal<bool>,
     code: RwSignal<String>,
@@ -138,16 +143,36 @@ impl Ui {
         self.pair_requested.set(true);
         self.pair_asked_at.set(net::perf_now());
         self.pin_sent.set(false);
+        self.pair_in_flight.set(true);
+        self.cancel_after_pair.set(false);
         self.act(
             Action::Pair,
             "POST",
             "ble/pair",
             serde_json::json!({ "address": address, "connect": true }),
             move |a| {
-                if !a.is_some_and(|a| a.ok) {
+                let ok = a.is_some_and(|a| a.ok);
+                if !ok {
                     let _ = self.pair_requested.try_set(false);
                 }
+                let _ = self.pair_in_flight.try_set(false);
+                if self.cancel_after_pair.try_get_untracked() == Some(true) {
+                    let _ = self.cancel_after_pair.try_set(false);
+                    if ok {
+                        self.send_cancel();
+                    }
+                }
             },
+        );
+    }
+
+    fn send_cancel(self) {
+        self.act(
+            Action::Cancel,
+            "POST",
+            "ble/cancel",
+            serde_json::json!({}),
+            |_| {},
         );
     }
 
@@ -170,14 +195,10 @@ impl Ui {
                         .and_then(|s| pairing_of(&s.2, &address).map(|p| p.running()))
                 })
                 .unwrap_or(false);
-        if running {
-            self.act(
-                Action::Cancel,
-                "POST",
-                "ble/cancel",
-                serde_json::json!({}),
-                |_| {},
-            );
+        if self.pair_in_flight.get_untracked() {
+            self.cancel_after_pair.set(true);
+        } else if running {
+            self.send_cancel();
         }
     }
 
@@ -218,6 +239,8 @@ pub fn BluetoothDialog() -> impl IntoView {
         pairing_for: RwSignal::new(None),
         pair_requested: RwSignal::new(false),
         pair_asked_at: RwSignal::new(0.0),
+        pair_in_flight: RwSignal::new(false),
+        cancel_after_pair: RwSignal::new(false),
         pin_sent: RwSignal::new(false),
         code: RwSignal::new(String::new()),
         code_bad: RwSignal::new(false),
@@ -470,13 +493,17 @@ fn CameraRow(ui: Ui, cam: BleCamera) -> impl IntoView {
         ) {
             PairSend::Pin => {
                 ui.code_bad.set(false);
-                ui.pin_sent.set(true);
                 ui.act(
                     Action::Pin,
                     "POST",
                     "ble/pin",
                     serde_json::json!({ "pin": digits }),
-                    |_| {},
+                    // Only a code the relay took counts (a late one is refused 409).
+                    move |a| {
+                        if a.is_some_and(|a| a.ok) {
+                            let _ = ui.pin_sent.try_set(true);
+                        }
+                    },
                 );
             }
             PairSend::Restart => ui.pair(address.get_value()),
