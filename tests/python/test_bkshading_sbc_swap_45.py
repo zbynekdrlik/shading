@@ -163,7 +163,7 @@ def test_the_script_adopts_a_swap_the_image_already_made(tmp_path):
 
 def test_the_unit_runs_after_the_images_own_zram():
     unit = _lib('bkshading_sbc_swap_unit_text /usr/local/sbin/x').stdout
-    assert re.search(r"^After=.*armbian-zram-config\.service", unit, re.M), unit
+    assert re.search(r"^After=.*armbian-zram-config\.service", unit, re.MULTILINE), unit
 
 
 def test_check_fails_a_swap_unit_that_failed(tmp_path):

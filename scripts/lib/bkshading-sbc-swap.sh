@@ -8,7 +8,8 @@
 #
 # WHY zram: the root is read-only (scripts/lib/ro-root.sh) and the only disk is the microSD, so a swapfile
 # would need a writable partition and would wear the card. A compressed swap in RAM (zram) needs neither.
-# It is made at every boot by a oneshot unit (`bkshading-zram-swap.service`, WantedBy=multi-user.target)
+# It is made at every boot by a oneshot unit (ordered after armbian-zram-config; a swap already active is
+# adopted, never doubled) (`bkshading-zram-swap.service`, WantedBy=multi-user.target)
 # running a generated script: the size is read from /proc/meminfo on the board at boot, so one install
 # fits a 1, 2 or 4 GiB Orange. An Armbian image's own armbian-zram-config, if active, keeps its device:
 # `zramctl --find` takes a free one, so the two never collide.
@@ -36,7 +37,7 @@ bkshading_sbc_swap_unit_text() {
   cat <<EOF
 [Unit]
 Description=bkshading zram swap (every Linux box has active swap; shading#45)
-After=systemd-modules-load.service
+After=systemd-modules-load.service armbian-zram-config.service
 
 [Service]
 Type=oneshot
@@ -67,6 +68,13 @@ case "${1:-}" in
   start)
     kib="$(awk '$1 == "MemTotal:" { print $2; exit }' "$MEMINFO")"
     mib="$(bkshading_sbc_swap_size_mib "$kib")" || { echo "bkshading-zram-swap: MemTotal '${kib}' unreadable" >&2; exit 1; }
+    # An image that already made a swap (Armbian's armbian-zram-config) keeps it: that swap counts, and a
+    # second zramctl --find racing it for a device would fail this unit (PR #59 review).
+    active="$(swapon --show --noheadings 2>/dev/null || true)"
+    if [ -n "$active" ]; then
+      echo "bkshading-zram-swap: a swap is already active, nothing to add: ${active//$'\n'/; }"
+      exit 0
+    fi
     modprobe zram
     dev="$(zramctl --find --size "${mib}M")"
     [ -n "$dev" ] || { echo "bkshading-zram-swap: zramctl found no free zram device" >&2; exit 1; }
@@ -123,6 +131,10 @@ bkshading_sbc_swap_check() {
     echo "OK: $unit enabled"
   else
     echo "FAIL: $unit not enabled (is-enabled=${en:-<none>}) -- re-run --install" >&2
+    fail=1
+  fi
+  if [ "$("$systemctl" is-failed "$unit" 2>/dev/null || true)" = failed ]; then
+    echo "FAIL: $unit failed at boot -- journalctl -u $unit" >&2
     fail=1
   fi
   show="$("$swapon" --show --noheadings 2>/dev/null || true)"

@@ -125,6 +125,14 @@ bkshading_sbc_usb_console_check() {
     echo "FAIL: $unit not enabled (is-enabled=${en:-<none>}) -- re-run --install" >&2
     fail=1
   fi
+  # The file and the enabled getty say "after a boot"; the gadget module says "now" (another g_* gadget
+  # can hold the controller). Not loaded = a WARNING: right after --install it loads only at the next boot.
+  if [ -d "${BKSHADING_SBC_GADGET_MODULE_DIR:-/sys/module/$(bkshading_sbc_usb_console_module)}" ]; then
+    echo "OK: $(bkshading_sbc_usb_console_module) loaded (the USB rescue console runs this boot)"
+  else
+    echo "WARNING: $(bkshading_sbc_usb_console_module) is not loaded this boot -- no USB rescue console until a" \
+      "reboot loads it (or another USB gadget holds the controller: ls /sys/kernel/config/usb_gadget, lsmod)"
+  fi
   bkshading_sbc_usb_console_warn_autologin "$unit_dir" "the owner decides whether it stays"
   return "$fail"
 }
