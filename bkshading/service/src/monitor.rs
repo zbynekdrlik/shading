@@ -95,6 +95,57 @@ pub fn shutter_alert_transitions(
     lines
 }
 
+/// LUT-alert TRANSITION tracker (shading#47), the sibling of [`shutter_alert_transitions`]: ONE
+/// WARN line when a camera's display LUT state starts to differ from its `expected_display_lut`
+/// (`(true, line)`) and one INFO line when it matches again (`(false, line)`). A chronic mismatch
+/// is logged once. `prev` holds the mismatching ids; a camera that left the config is pruned.
+pub fn lut_alert_transitions(
+    prev: &mut std::collections::HashSet<String>,
+    views: &[CameraView],
+) -> Vec<(bool, String)> {
+    let on_off = |b: bool| if b { "on" } else { "off" };
+    let mut lines = Vec::new();
+    for v in views {
+        if v.lut_mismatch && prev.insert(v.id.clone()) {
+            let lut = v.state.as_ref().and_then(|s| s.lut.as_ref());
+            let what = bkshading_proto::lut::lut_mismatches(&v.expected_display_lut, lut)
+                .iter()
+                .map(|m| {
+                    format!(
+                        "{} {}, expected {}",
+                        m.display,
+                        on_off(m.enabled),
+                        on_off(m.expected)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("; ");
+            lines.push((
+                true,
+                format!(
+                    "camera {} display LUT differs from the expected one: {what} (expected_display_lut)",
+                    v.id
+                ),
+            ));
+        } else if !v.lut_mismatch && prev.remove(&v.id) {
+            let known = v.state.as_ref().and_then(|s| s.lut.as_ref()).is_some();
+            lines.push((
+                false,
+                if known {
+                    format!("camera {} display LUT is as expected again", v.id)
+                } else {
+                    format!(
+                        "camera {}: LUT alert ended (LUT state no longer known)",
+                        v.id
+                    )
+                },
+            ));
+        }
+    }
+    prev.retain(|id| views.iter().any(|v| &v.id == id));
+    lines
+}
+
 /// Per-camera reachability, tracked across pump cycles (issue 1309): `true` == the last snapshot
 /// reached this camera's relay.
 type ReachState = std::collections::HashMap<String, bool>;

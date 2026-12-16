@@ -173,6 +173,13 @@ async fn main() -> Result<()> {
             Some(s) => tracing::info!(camera = %cam.id, "shutter check: expected 1/{s}"),
             None => tracing::warn!(camera = %cam.id, "shutter check: off (no expected_shutter)"),
         }
+        // shading#47: the display LUT check is opt-in, no status problem without it.
+        match cam.expected_display_lut.as_ref().filter(|t| !t.is_empty()) {
+            Some(t) => tracing::info!(camera = %cam.id, expected = ?t, "display LUT check: on"),
+            None => {
+                tracing::info!(camera = %cam.id, "display LUT check: off (no expected_display_lut)")
+            }
+        }
     }
     {
         let agg = agg.clone();
@@ -196,6 +203,8 @@ async fn main() -> Result<()> {
             let mut preview_state: std::collections::HashMap<String, bool> =
                 std::collections::HashMap::new();
             let mut shutter_alerts: std::collections::HashSet<String> =
+                std::collections::HashSet::new();
+            let mut lut_alerts: std::collections::HashSet<String> =
                 std::collections::HashSet::new();
             let mut cycle: u64 = 0;
             ticker.tick().await; // consume the immediate first tick (channel is already seeded)
@@ -224,6 +233,17 @@ async fn main() -> Result<()> {
                     &mut shutter_alerts,
                     &snapshot.cameras,
                 ) {
+                    if alert {
+                        tracing::warn!("{line}");
+                    } else {
+                        tracing::info!("{line}");
+                    }
+                }
+                // shading#47: a camera's display LUT state against the configured one, on
+                // transition only.
+                for (alert, line) in
+                    bkshading::monitor::lut_alert_transitions(&mut lut_alerts, &snapshot.cameras)
+                {
                     if alert {
                         tracing::warn!("{line}");
                     } else {
