@@ -32,6 +32,7 @@ use tokio::sync::watch;
 use crate::aggregator::{aggregate_with_camera_update, Aggregator, ForwardError};
 use crate::config::{CameraConfig, ServiceConfig};
 use crate::layout::{LayoutStore, SaveError};
+use crate::lifecycle::LifecycleLog;
 use crate::preview::store::{wall_clock_ms, PreviewStore};
 use crate::registry::{announced_address, valid_relay_id, Registration, RelayRegistry};
 use crate::usage::UsageStore;
@@ -58,6 +59,8 @@ pub struct AppState {
     pub layout: LayoutStore,
     /// The panel's per-control usage log (shading#43): `POST`/`GET /api/usage`.
     pub usage: UsageStore,
+    /// The panels' page-lifecycle log (shading#44): `POST`/`GET /api/panel/lifecycle`.
+    pub lifecycle: LifecycleLog,
 }
 
 /// The operator panel (shading#16, Leptos CSR): Trunk's `bkshading/panel/dist/`, embedded at build
@@ -95,6 +98,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/relays/register", post(register_relay))
         .route("/api/layout", get(get_layout).put(put_layout))
         .route("/api/usage", get(get_usage).post(post_usage))
+        .route(
+            bkshading_proto::lifecycle::LIFECYCLE_URL,
+            get(get_lifecycle).post(post_lifecycle),
+        )
         .route("/ws", get(ws_upgrade))
         // shading#16's switch: the panel moved from /next/ to /.
         .route("/next", get(to_panel))
@@ -168,6 +175,42 @@ pub fn usage_post_response(store: &UsageStore, body: &str, peer: &str) -> Respon
                 refusal = refusal.text(),
                 bytes = body.len(),
                 "usage: batch refused"
+            );
+            Json(serde_json::json!({ "error": refusal.text() })).into_response()
+        }
+    }
+}
+
+/// `GET /api/panel/lifecycle` (shading#44): the last panel lifecycle events, oldest first.
+async fn get_lifecycle(State(state): State<AppState>) -> Response {
+    Json(state.lifecycle.list()).into_response()
+}
+
+/// `POST /api/panel/lifecycle` (shading#44): a batch of a panel's page transitions. The body is
+/// read as JSON whatever its content type: the panel's `sendBeacon` on hide/freeze sends
+/// `text/plain`.
+async fn post_lifecycle(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
+    body: String,
+) -> Response {
+    lifecycle_post_response(&state.lifecycle, &body, &peer.ip().to_string())
+}
+
+/// The pure decision of `POST /api/panel/lifecycle`: a refused batch is an ANSWER, 200 with its
+/// word (Chromium logs every 4xx as a console error, the panel's console must stay clean).
+pub fn lifecycle_post_response(log: &LifecycleLog, body: &str, client: &str) -> Response {
+    match bkshading_proto::lifecycle::parse_batch(body) {
+        Ok(batch) => {
+            let stored = log.record(&batch, client, wall_clock_ms());
+            Json(serde_json::json!({ "stored": stored })).into_response()
+        }
+        Err(refusal) => {
+            tracing::warn!(
+                client,
+                refusal = refusal.text(),
+                bytes = body.len(),
+                "panel lifecycle: batch refused"
             );
             Json(serde_json::json!({ "error": refusal.text() })).into_response()
         }
