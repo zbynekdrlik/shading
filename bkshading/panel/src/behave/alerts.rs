@@ -65,11 +65,11 @@ fn selected_text(selected: i64) -> String {
     }
 }
 
-/// The SYS pane's read-only LUT line (shading#47): `LUT: HDMI zapnutá, LCD vypnutá · preset
-/// default`; Bluetooth `LUT: vlastná, zapnutá`. `None` when the camera told nothing.
+/// The SYS pane's read-only LUT line (shading#47): `LUT: HDMI zapnutá, LCD vypnutá`; Bluetooth
+/// `LUT: vlastná, zapnutá`. `None` when no display's LUT state was read. Never a preset: a preset
+/// is not a LUT (owner 16.12.2026).
 pub fn lut_info(lut: Option<&LutState>) -> Option<String> {
     let lut = lut.filter(|l| !l.is_empty())?;
-    let mut parts: Vec<String> = Vec::new();
     let displays: Vec<String> = lut
         .displays
         .iter()
@@ -84,13 +84,7 @@ pub fn lut_info(lut: Option<&LutState>) -> Option<String> {
             }
         })
         .collect();
-    if !displays.is_empty() {
-        parts.push(format!("LUT: {}", displays.join(", ")));
-    }
-    if let Some(p) = &lut.preset {
-        parts.push(format!("preset {p}"));
-    }
-    Some(parts.join(" · "))
+    (!displays.is_empty()).then(|| format!("LUT: {}", displays.join(", ")))
 }
 
 /// The newest outside change the camera's relay reported (shading#46).
@@ -195,13 +189,12 @@ mod tests {
         }
     }
 
-    fn lut(displays: &[(&str, bool)], preset: Option<&str>, selected: Option<i64>) -> LutState {
+    fn lut(displays: &[(&str, bool)], selected: Option<i64>) -> LutState {
         LutState {
             displays: displays
                 .iter()
                 .map(|(d, on)| (d.to_string(), *on))
                 .collect(),
-            preset: preset.map(str::to_string),
             selected,
             unread: Vec::new(),
         }
@@ -221,7 +214,7 @@ mod tests {
     #[test]
     fn the_lut_alert_names_the_display_and_both_states_47() {
         let cam = lut_view(
-            lut(&[("HDMI", false), ("LCD", true)], Some("default"), None),
+            lut(&[("HDMI", false), ("LCD", true)], None),
             &[("HDMI", true)],
             true,
         );
@@ -230,7 +223,7 @@ mod tests {
             Some("LUT na HDMI vypnutá — má byť zapnutá")
         );
         let cam = lut_view(
-            lut(&[("HDMI", true), ("LCD", true)], None, None),
+            lut(&[("HDMI", true), ("LCD", true)], None),
             &[("HDMI", false), ("LCD", false)],
             true,
         );
@@ -238,11 +231,7 @@ mod tests {
             lut_alert(&cam).as_deref(),
             Some("LUT na HDMI zapnutá — má byť vypnutá · LUT na LCD zapnutá — má byť vypnutá")
         );
-        let cam = lut_view(
-            lut(&[("ble", false)], None, Some(0)),
-            &[("ble", true)],
-            true,
-        );
+        let cam = lut_view(lut(&[("ble", false)], Some(0)), &[("ble", true)], true);
         assert_eq!(
             lut_alert(&cam).as_deref(),
             Some("LUT vypnutá — má byť zapnutá")
@@ -251,33 +240,28 @@ mod tests {
 
     #[test]
     fn no_lut_alert_without_the_services_mismatch_47() {
-        let cam = lut_view(lut(&[("HDMI", true)], None, None), &[("HDMI", true)], false);
+        let cam = lut_view(lut(&[("HDMI", true)], None), &[("HDMI", true)], false);
         assert_eq!(lut_alert(&cam), None);
         // The service's flag decides; a flag with nothing to name shows nothing.
-        let cam = lut_view(lut(&[("HDMI", true)], None, None), &[("HDMI", true)], true);
+        let cam = lut_view(lut(&[("HDMI", true)], None), &[("HDMI", true)], true);
         assert_eq!(lut_alert(&cam), None);
     }
 
     #[test]
     fn the_sys_lut_line_shows_what_the_camera_reads_47() {
         assert_eq!(
-            lut_info(Some(&lut(
-                &[("HDMI", true), ("LCD", false)],
-                Some("default"),
-                None
-            )))
-            .as_deref(),
-            Some("LUT: HDMI zapnutá, LCD vypnutá · preset default")
+            lut_info(Some(&lut(&[("HDMI", true), ("LCD", false)], None))).as_deref(),
+            Some("LUT: HDMI zapnutá, LCD vypnutá")
         );
         assert_eq!(
-            lut_info(Some(&lut(&[("ble", true)], None, Some(1)))).as_deref(),
+            lut_info(Some(&lut(&[("ble", true)], Some(1)))).as_deref(),
             Some("LUT: vlastná, zapnutá")
         );
-        assert_eq!(
-            lut_info(Some(&lut(&[], Some("Default OK.cset"), None))).as_deref(),
-            Some("preset Default OK.cset")
-        );
-        assert_eq!(lut_info(Some(&lut(&[], None, None))), None);
+        // Only unread displays: nothing to show.
+        let mut unread = lut(&[], None);
+        unread.unread = vec!["HDMI".into()];
+        assert_eq!(lut_info(Some(&unread)), None);
+        assert_eq!(lut_info(Some(&lut(&[], None))), None);
         assert_eq!(lut_info(None), None);
     }
 

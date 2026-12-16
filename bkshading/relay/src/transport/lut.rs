@@ -1,5 +1,5 @@
 //! The REST relay's display LUT read (shading#47): which displays the camera has, whether the
-//! display LUT is applied on each, and the active preset. Read at the read floor (a plain
+//! display LUT is applied on each. Read at the read floor (a plain
 //! `read_state`, never a write's read-back), the display list once per link.
 //!
 //! Every endpoint is optional: a firmware that does not serve one (404/501) leaves that part
@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use bkshading_proto::lut::LutState;
-use bkshading_proto::rest::{self, ActivePreset, DisplayLut, MonitoringDisplays};
+use bkshading_proto::rest::{self, DisplayLut, MonitoringDisplays};
 use bkshading_proto::wire::RelayState;
 
 use super::rest::{RestClient, RestError};
@@ -97,7 +97,7 @@ impl LutReader {
         }
     }
 
-    /// One LUT read: `displayLUT` per display and the active preset. `None` when nothing at all
+    /// One LUT read: `displayLUT` per display. `None` when nothing at all
     /// was read (the relay then reports no `lut`). A display whose read failed is in `unread`.
     pub fn read(&self, client: &RestClient) -> (Option<LutState>, LutMisses) {
         let generation = self.generation.load(Ordering::SeqCst);
@@ -139,25 +139,14 @@ impl LutReader {
             if !self.silent_logged.swap(true, Ordering::SeqCst) {
                 tracing::warn!(camera = %client.addr, "display LUT read stopped: the camera did not answer (logged once until it answers)");
             }
-        } else {
-            if self.silent_logged.swap(false, Ordering::SeqCst) {
-                tracing::info!(camera = %client.addr, "display LUT read: the camera answers again");
-            }
-            match client.get_json::<ActivePreset>(rest::PRESETS_ACTIVE) {
-                Ok(p) => {
-                    state.preset = p
-                        .preset
-                        .map(|s| s.trim().to_string())
-                        .filter(|s| !s.is_empty())
-                }
-                Err(e) => misses.push((rest::PRESETS_ACTIVE.to_string(), e)),
-            }
+        } else if self.silent_logged.swap(false, Ordering::SeqCst) {
+            tracing::info!(camera = %client.addr, "display LUT read: the camera answers again");
         }
         let state = (!state.is_empty()).then_some(state);
         if lock(&self.last).as_ref() != Some(&state) {
             match &state {
                 Some(s) => tracing::info!(
-                    camera = %client.addr, displays = ?s.displays, unread = ?s.unread, preset = ?s.preset,
+                    camera = %client.addr, displays = ?s.displays, unread = ?s.unread,
                     "camera display LUT state"
                 ),
                 None => {

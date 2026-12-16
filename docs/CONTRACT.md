@@ -197,7 +197,7 @@ UseDomains=no
 | `system/supportedFormats` | `{supportedFormats: [{codecs, frameRates, recordResolution}]}` | read (the settable frame rates) | `d006` choices |
 | `monitoring/display` | `{displays: [name]}` | read only (v0.2.31, shading#47), once per camera link: the displays whose LUT state is read | — |
 | `monitoring/{display}/displayLUT` | `{enabled}` | read only (v0.2.31, shading#47): whether the display LUT is applied on that output; the name percent-encoded | — |
-| `presets/active` | `{preset}` | read only (v0.2.31, shading#47): the active preset, shown, never compared | — |
+| `presets/active` | — | NOT read since v0.2.32: a preset is not a LUT (owner 16.12.2026, shading#47). v0.2.31 read it | — |
 
 - **What changes for a reader of `GET /api/state`:**
   - `params.focusDistance` (the raw PTP `d003`) is always `null` now. The focus position is the
@@ -265,19 +265,19 @@ UseDomains=no
       while the camera was unreadable is reported when it is back.
     - An older relay does not send it. A reader that does not know it ignores it.
   - **New field `lut` (v0.2.31, shading#47, additive).** The camera's display LUT state:
-    `{"displays": {"<name>": <bool>}, "preset": "<name>" | null, "selected": <int> | null,
-    "unread": ["<name>"]}` (`unread` only when not empty), or
+    `{"displays": {"<name>": <bool>}, "selected": <int> | null, "unread": ["<name>"]}` (`unread` only when not empty), or
     `null` when the camera tells nothing (offline, a firmware that answers 404 to every LUT
     endpoint) and from an older relay.
     - REST: `displays` = `monitoring/{display}/displayLUT` `enabled` per name of
-      `monitoring/display` (a display whose read failed is in `unread`, never `false`); `preset` =
-      `presets/active`. A camera that does not answer at all ends the LUT read at once: the
-      displays not read yet are `unread` and the preset is not read. No REST endpoint names WHICH LUT is loaded, so two different LUTs that
+      `monitoring/display` (a display whose read failed is in `unread`, never `false`). A camera that does not answer at all ends the LUT read at once: the
+      displays not read yet are `unread`. No REST endpoint names WHICH LUT is loaded, so two different LUTs that
       are both enabled read the same.
     - Bluetooth (the gimbal handheld): one display `ble` from 1.15 Display LUT
       `[selected, enabled]`; it is `true` only when enabled AND a LUT is selected (selected 0 =
       none). `selected` is that index (0 none, 1 custom, 2 film to video, 3 film to extended
-      video); `preset` is `null`.
+      video).
+    - v0.2.31 also sent `"preset"` (the active `.cset`); v0.2.32 removed it because a preset is not
+      a LUT (owner 16.12.2026). A reader ignores it when an older relay still sends it.
     - Read on every plain read (the read floor, ~10 s); the display list once per camera link.
       A write's answer carries the last read state (no LUT GET on the write path). A change is
       one INFO journal line `camera display LUT state`.

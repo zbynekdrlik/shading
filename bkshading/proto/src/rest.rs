@@ -90,8 +90,6 @@ pub const SUPPORTED_FORMATS: &str = "/system/supportedFormats";
 /// `GET` `{displays: [name]}` — the camera's monitoring outputs (`HDMI`, `LCD`, ...; shading#47).
 /// Not part of [`READ_ENDPOINTS`]: the relay reads the LUT state on its own, once per link.
 pub const MONITORING_DISPLAYS: &str = "/monitoring/display";
-/// `GET` `{preset}` — the active preset (`<name>.cset` or `default`; shading#47).
-pub const PRESETS_ACTIVE: &str = "/presets/active";
 
 /// `GET` `{enabled}` — whether the display LUT is applied on `display` (shading#47):
 /// `/monitoring/{display}/displayLUT`, the name percent-encoded (it comes from the camera).
@@ -318,10 +316,4 @@ pub struct MonitoringDisplays {
 #[serde(default)]
 pub struct DisplayLut {
     pub enabled: Option<bool>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(default)]
-pub struct ActivePreset {
-    pub preset: Option<String>,
 }

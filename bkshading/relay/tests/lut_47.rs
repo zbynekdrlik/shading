@@ -1,5 +1,5 @@
 //! shading#47: the relay reads the camera's display LUT state over REST (`monitoring/display`,
-//! `monitoring/{display}/displayLUT`, `presets/active`) on its plain reads and reports it in
+//! `monitoring/{display}/displayLUT`) on its plain reads and reports it in
 //! `RelayState.lut`. 12.12.2026: the program had wrong colours because a camera's LUT was not the
 //! venue's; nothing could tell. Against the fake camera of `rest_camera_6.rs` (the only replaced
 //! part).
@@ -35,7 +35,8 @@ fn read(s: &CameraSession) -> RelayState {
     s.read_state()
 }
 
-/// The PP cam6 shape: HDMI + LCD, the LUT off on HDMI, the default preset.
+/// The PP cam6 shape: HDMI + LCD, the LUT off on HDMI. It also serves a preset, which is not a
+/// LUT and must never be read (owner 16.12.2026).
 fn cam6() -> Cam {
     Cam {
         displays: Some(vec!["HDMI".into(), "LCD".into()]),
@@ -50,7 +51,7 @@ fn displays(pairs: &[(&str, bool)]) -> BTreeMap<String, bool> {
 }
 
 #[test]
-fn a_camera_reports_its_display_lut_per_display_and_its_preset_47() {
+fn a_camera_reports_its_display_lut_per_display_47() {
     let cam = FakeCamera::start(cam6());
     let s = session(&cam);
     let st = read(&s);
@@ -59,7 +60,6 @@ fn a_camera_reports_its_display_lut_per_display_and_its_preset_47() {
         st.lut,
         Some(LutState {
             displays: displays(&[("HDMI", false), ("LCD", true)]),
-            preset: Some("default".into()),
             selected: None,
             unread: Vec::new(),
         })
@@ -86,7 +86,8 @@ fn the_display_list_is_read_once_per_link_the_lut_every_read_47() {
     }
     assert_eq!(cam.gets_of("/monitoring/display"), 1);
     assert_eq!(cam.gets_of("/monitoring/HDMI/displayLUT"), 3);
-    assert_eq!(cam.gets_of("/presets/active"), 3);
+    // A preset is not a LUT (owner 16.12.2026): the relay never asks for it.
+    assert_eq!(cam.gets_of("/presets/active"), 0);
 }
 
 #[test]
@@ -109,8 +110,8 @@ fn a_display_list_that_failed_is_read_again_47() {
     let cam = FakeCamera::start(c);
     let s = session(&cam);
     let st = read(&s);
-    // The preset still read; no display is known.
-    assert_eq!(st.lut.as_ref().unwrap().displays, BTreeMap::new());
+    // No display is known, so there is no LUT state yet.
+    assert_eq!(st.lut, None);
     cam.cam().get_override.clear();
     let st = read(&s);
     assert_eq!(
@@ -207,7 +208,6 @@ fn a_camera_that_stops_answering_ends_the_lut_read_after_one_timeout_47() {
         0,
         "stopped at the first no-answer"
     );
-    assert_eq!(cam.gets_of("/presets/active"), 0);
     assert!(
         took < Duration::from_millis(2500),
         "one timeout, not one per GET: {took:?}"
@@ -223,7 +223,6 @@ fn a_display_that_failed_is_unread_not_missing_47() {
     let lut = read(&session(&cam)).lut.unwrap();
     assert_eq!(lut.displays, displays(&[("HDMI", false)]));
     assert_eq!(lut.unread, vec!["LCD".to_string()]);
-    assert_eq!(lut.preset.as_deref(), Some("default"));
 }
 
 #[test]

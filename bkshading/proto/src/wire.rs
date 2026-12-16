@@ -174,7 +174,7 @@ pub struct RelayState {
     #[serde(default)]
     pub bluetooth: Option<crate::bluetooth::RelayBluetooth>,
     /// The camera's display LUT state (shading#47, 0.2.31, additive): REST `monitoring/display`,
-    /// `monitoring/{display}/displayLUT` and `presets/active`, read at the read floor; Bluetooth
+    /// `monitoring/{display}/displayLUT`, read at the read floor; Bluetooth
     /// 1.15 Display LUT under the display `ble`. `None` when the camera tells nothing (an older
     /// firmware answering 404, offline) and from an older relay. `#[serde(default)]`.
     #[serde(default)]

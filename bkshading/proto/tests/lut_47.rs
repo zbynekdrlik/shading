@@ -27,7 +27,6 @@ fn the_cam5_dump_reads_as_a_custom_lut_enabled_47() {
     let lut = ble_lut(&m).unwrap();
     assert_eq!(display_enabled(&lut, BLE_DISPLAY), Some(true));
     assert_eq!(lut.selected, Some(1));
-    assert_eq!(lut.preset, None);
 }
 
 #[test]
@@ -68,4 +67,26 @@ fn the_rest_answers_decode_leniently_47() {
     assert_eq!(l.enabled, Some(true));
     let l: DisplayLut = serde_json::from_str("{}").unwrap();
     assert_eq!(l.enabled, None);
+}
+
+#[test]
+fn a_0_2_31_relays_preset_field_is_ignored_47() {
+    // v0.2.31 relays sent `lut.preset`; a preset is not a LUT (owner 16.12.2026), so v0.2.32 has
+    // no such field. A newer service must still read an older relay's whole state.
+    let lut: bkshading_proto::lut::LutState =
+        serde_json::from_str(r#"{"displays":{"HDMI":true},"preset":"default","selected":null}"#)
+            .expect("an older relay's LUT state still parses");
+    assert_eq!(display_enabled(&lut, "HDMI"), Some(true));
+    let json = serde_json::to_value(&lut).unwrap();
+    assert!(json.get("preset").is_none(), "{json}");
+
+    let mut st =
+        serde_json::to_value(bkshading_proto::wire::RelayState::offline("0.2.31")).unwrap();
+    st["lut"] = serde_json::json!({"displays": {"HDMI": false}, "preset": "Default OK.cset"});
+    let back: bkshading_proto::wire::RelayState =
+        serde_json::from_value(st).expect("an older relay's RelayState still parses");
+    assert_eq!(
+        display_enabled(back.lut.as_ref().unwrap(), "HDMI"),
+        Some(false)
+    );
 }

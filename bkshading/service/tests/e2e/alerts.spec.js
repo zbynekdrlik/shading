@@ -125,6 +125,7 @@ test("the real service raises the shutter alert from its config and passes the r
 function withLut(displays, expected, mismatch) {
   const agg = withAlerts({ expected: 100, shutter: 100 });
   const cam = agg.cameras[0];
+  // A 0.2.31 relay also sent `preset`. A preset is not a LUT (owner 16.12.2026): never shown.
   cam.state.lut = { displays, preset: "default", selected: null };
   cam.expectedDisplayLut = expected;
   cam.lutMismatch = mismatch;
@@ -155,13 +156,13 @@ test("a camera whose display LUT is off shows the red LUT alert and the SYS LUT 
   // The SYS pane says what the camera reads, without moving the card.
   await page.locator('[data-role="pane-sys"]').click();
   await expect(info).toBeVisible();
-  await expect(info).toHaveText("LUT: HDMI vypnutá, LCD zapnutá · preset default");
+  await expect(info).toHaveText("LUT: HDMI vypnutá, LCD zapnutá");
   expect(await geometry(page), "the SYS LUT line moves nothing").toEqual(before);
 
   // Back on: the alert goes, the SYS line follows.
   await pushState(page, withLut({ HDMI: true, LCD: true }, { HDMI: true }, false));
   await expect(lut).toBeHidden();
-  await expect(info).toHaveText("LUT: HDMI zapnutá, LCD zapnutá · preset default");
+  await expect(info).toHaveText("LUT: HDMI zapnutá, LCD zapnutá");
   gate.assertClean();
 });
 
@@ -178,6 +179,7 @@ test("the real service raises the LUT alert from its config when the relay reads
     expect(cams.cameras[0].lutMismatch).toBe(false);
 
     await page.request.post(`${STUB}/__state`, {
+      // `preset` as a 0.2.31 relay sent it: ignored, a preset is not a LUT (owner 16.12.2026).
       data: { lut: { displays: { HDMI: false, LCD: true }, preset: "default", selected: null } },
     });
     await expect(lut).toHaveText("LUT na HDMI vypnutá — má byť zapnutá", { timeout: 15000 });

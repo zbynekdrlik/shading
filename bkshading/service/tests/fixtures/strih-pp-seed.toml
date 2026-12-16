@@ -64,9 +64,9 @@ grab_fps = 60
 [[camera]]
 id = "cam3"
 label = "Cam 3"
-# the other venue's camera: listed once its relay registers here (issue 1431, a joint event)
-transport = "cambox-relay"
-address = "register:cam3"
+# the other venue's camera, on its Orange: listed once the Orange registers here (owner 26.11.2026, shading#37/#39)
+transport = "sbc-relay"
+address = "register:cam3-shading"
 visiting = true
 ndi_preview = "CAM3 (usb)"
 grab_fps = 60
