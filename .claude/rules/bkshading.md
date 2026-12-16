@@ -561,8 +561,10 @@ Bluetooth app was not connected (owner 16.12.2026) - never offer those as causes
     `ble_read::ble_lut` from 1.15 `[selected, enabled]`, display `ble`, on only when both are
     non-zero.
   - Service: the camera's own table wins WHOLE (`{}` opts out), names compare without case,
-    `lut_mismatch` needs the display read; NOT a `/api/status` problem (opt-in, unlike the shutter:
-    the venue's LUT state is the owner's to state, the example config carries it commented out).
+    `lut_mismatch` needs the display read. A camera with NO table at all IS a `/api/status`
+    problem + start WARN, like the shutter (`lut_check_problems`, review of v0.2.31: the 12.12.
+    lesson); a deliberate `{}` is off by choice (INFO, no problem). The example config carries it
+    commented out (the venue's LUT state is the owner's to state), so a strih reads `warn` until armed.
     `merge_fresher` copies `lut_mismatch`. `monitor::lut_alert_transitions` (state
     `LutAlerts`) = one WARN / one INFO; the INFO says "as expected again" only on
     `lut::lut_matches` (every expected display read right), else "no longer known". An expected

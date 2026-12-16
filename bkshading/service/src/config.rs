@@ -244,6 +244,29 @@ impl ServiceConfig {
             .collect()
     }
 
+    /// shading#47: one `/api/status` problem per camera with NO `expected_display_lut` at all, so
+    /// an unarmed LUT check is visible (the 12.12.2026 lesson). A deliberate `{}` (this camera is
+    /// not checked) is a choice written in the config, not a problem.
+    pub fn lut_check_problems(&self) -> Vec<String> {
+        self.cameras
+            .iter()
+            .filter(|c| c.expected_display_lut.is_none())
+            .map(|c| {
+                format!(
+                    "display LUT check off for {}: no expected_display_lut in the service config",
+                    c.id
+                )
+            })
+            .collect()
+    }
+
+    /// Every config problem `/api/status` lists: the shutter check, then the LUT check.
+    pub fn check_problems(&self) -> Vec<String> {
+        let mut p = self.shutter_check_problems();
+        p.extend(self.lut_check_problems());
+        p
+    }
+
     /// Issue 1431: a `visiting` camera is listed only once its relay registered, so it must name
     /// that relay by `register:<id>`; a plain address would make it a camera that never appears.
     fn validate(&self) -> anyhow::Result<()> {

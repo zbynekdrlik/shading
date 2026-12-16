@@ -32,6 +32,8 @@ pub struct LutReader {
     /// The last read state of this link (`None` = not read yet). A write's answer carries it, and a
     /// change is one INFO line, never one per read.
     last: Mutex<Option<Option<LutState>>>,
+    /// The "did not answer" WARN was logged for the current silence (once per streak).
+    silent_logged: std::sync::atomic::AtomicBool,
 }
 
 fn gone(e: &RestError) -> bool {
@@ -44,6 +46,7 @@ impl LutReader {
         self.generation.fetch_add(1, Ordering::SeqCst);
         *lock(&self.displays) = None;
         *lock(&self.last) = None;
+        self.silent_logged.store(false, Ordering::SeqCst);
     }
 
     /// The last state read on this link, for a read that does not read the LUT.
@@ -133,8 +136,13 @@ impl LutReader {
             }
         }
         if stopped {
-            tracing::warn!(camera = %client.addr, "display LUT read stopped: the camera did not answer");
+            if !self.silent_logged.swap(true, Ordering::SeqCst) {
+                tracing::warn!(camera = %client.addr, "display LUT read stopped: the camera did not answer (logged once until it answers)");
+            }
         } else {
+            if self.silent_logged.swap(false, Ordering::SeqCst) {
+                tracing::info!(camera = %client.addr, "display LUT read: the camera answers again");
+            }
             match client.get_json::<ActivePreset>(rest::PRESETS_ACTIVE) {
                 Ok(p) => {
                     state.preset = p

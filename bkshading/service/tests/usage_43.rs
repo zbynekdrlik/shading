@@ -323,3 +323,31 @@ async fn a_bad_batch_is_refused_with_200_and_stores_nothing() {
     assert_eq!(s["controls"], serde_json::json!([]));
     assert_eq!(s["automation"], serde_json::json!([]));
 }
+
+#[test]
+fn the_daily_prune_keeps_uses_the_file_could_not_take_43() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(DEFAULT_USAGE_FILE);
+    let store = UsageStore::open(Some(path.clone()), NOW);
+    let batch = |control: &str, ts| UsageBatch {
+        events: vec![ev(control, None, ts, false)],
+    };
+    store.record(&batch("written", NOW), "t", NOW).unwrap();
+    // The file stops taking appends: the next use still counts, in memory only.
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
+    store
+        .record(&batch("unwritten", NOW + 1), "t", NOW + 1)
+        .unwrap();
+    // A day later the prune is due. Rebuilding from the file would drop "unwritten".
+    let later = NOW + PRUNE_EVERY_MS + 1;
+    store.record(&batch("later", later), "t", later).unwrap();
+    let mut controls: Vec<String> = store
+        .summary(false)
+        .controls
+        .into_iter()
+        .map(|r| r.control)
+        .collect();
+    controls.sort();
+    assert_eq!(controls, ["later", "unwritten", "written"]);
+}

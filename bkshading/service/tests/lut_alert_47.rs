@@ -66,8 +66,33 @@ fn the_expected_display_lut_is_per_camera_and_optional_47() {
     );
     assert!(
         cfg.shutter_check_problems().len() == 3,
-        "the LUT check adds no status problem"
+        "the shutter problems are the shutter check's only"
     );
+    // An unarmed LUT check is a status problem (the 12.12.2026 lesson); an armed one is not.
+    let lut = cfg.lut_check_problems();
+    assert!(
+        !lut.iter()
+            .any(|p| p.contains(&format!("for {}:", cfg.cameras[0].id))),
+        "{lut:?}"
+    );
+    assert!(
+        lut.iter()
+            .any(|p| p.contains(&format!("for {}:", cfg.cameras[1].id))
+                && p.contains("expected_display_lut")),
+        "{lut:?}"
+    );
+    assert_eq!(cfg.check_problems().len(), 3 + lut.len());
+}
+
+#[test]
+fn an_empty_lut_table_is_off_by_choice_not_a_problem_47() {
+    let cfg = config(&format!("expected_display_lut = {{}}\n{CAMS}"));
+    let unarmed: Vec<_> = cfg
+        .cameras
+        .iter()
+        .filter(|c| c.expected_display_lut.is_none())
+        .collect();
+    assert_eq!(cfg.lut_check_problems().len(), unarmed.len());
 }
 
 #[test]

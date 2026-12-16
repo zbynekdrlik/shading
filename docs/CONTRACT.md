@@ -560,9 +560,10 @@ UseDomains=no
   true }` in a `[[camera]]` block, or top-level (before the first table) as the venue-wide table;
   a camera's own table wins WHOLE (`{}` = this camera is not checked). `ble` names the Bluetooth
   handheld's 1.15. Names match without case; an empty name or two names that differ only in case
-  are refused at load. Absent = not checked, and that is NOT a `GET /api/status` problem (opt-in;
-  the service logs `display LUT check: on` / `off` per camera at start). The binary and the
-  example config carry no value.
+  are refused at load. Absent = not checked, and that IS a `GET /api/status` problem
+  (`display LUT check off for <id>: ...`, health `warn`) plus a WARN at start, the same as
+  `expected_shutter`: an unarmed safety check must be visible. A deliberate `{}` is off by choice
+  (INFO at start, no problem). The binary and the example config carry no value.
 - **`CameraView.expectedDisplayLut` + `CameraView.lutMismatch` (v0.2.31, shading#47, additive,
   `GET /api/cameras` and `/ws`).** `expectedDisplayLut` is the effective table (`{}` without
   one); `lutMismatch` is `true` when a display of it reads the other state in `state.lut.displays`
@@ -614,6 +615,9 @@ UseDomains=no
     While off, `previewLive` is `false` for every camera.
 - **The panel's per-control usage log (since v0.2.31, shading#43, additive; the fleet rule
   airuleset#1450).** Two NEW routes on the service's port; every existing route keeps its shape.
+  - Trust: like `POST /api/relays/register`, `POST /api/usage` has no authentication; the service
+    port is reachable only on the venue LAN. A LAN host can fill the log to its caps (then real
+    uses are refused as `full` until the 400-day prune); the caps bound the disk, not the trust.
   - `POST /api/usage` takes the panel's batch `{"events": [{page, control, cam, kind, ts, day,
     automation}]}` (read as JSON whatever the content type) and answers 200 `{stored, persisted}`,
     or 200 `{"error": "malformed"|"too-many"|"invalid"|"full"}` for a refused batch (`full`:

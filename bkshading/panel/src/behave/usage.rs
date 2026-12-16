@@ -81,6 +81,42 @@ impl UsageQueue {
         };
         serde_json::to_string(&batch).ok()
     }
+
+    /// Everything queued as bodies of at most `max_bytes` each (one event per body at least),
+    /// emptying the queue. `sendBeacon` refuses a body over the browser's ~64 KiB quota, and a full
+    /// queue of [`MAX_BATCH_EVENTS`] is larger than that.
+    pub fn take_bodies(&mut self, max_bytes: usize) -> Vec<String> {
+        // `{"events":[` + `]}` around the events, a comma between two.
+        const FRAME: usize = 13;
+        let mut bodies = Vec::new();
+        let mut chunk: Vec<UsageEvent> = Vec::new();
+        let mut size = FRAME;
+        for e in std::mem::take(&mut self.events) {
+            let len = serde_json::to_string(&e).map(|t| t.len()).unwrap_or(0) + 1;
+            if !chunk.is_empty() && size + len > max_bytes {
+                bodies.extend(body_of_opt(std::mem::take(&mut chunk)));
+                size = FRAME;
+            }
+            size += len;
+            chunk.push(e);
+        }
+        bodies.extend(body_of_opt(chunk));
+        bodies
+    }
+}
+
+/// The body sendBeacon may carry: below the browsers' 64 KiB quota, with room to spare.
+pub const BEACON_MAX_BYTES: usize = 60_000;
+
+fn body_of(events: &[UsageEvent]) -> String {
+    serde_json::to_string(&UsageBatch {
+        events: events.to_vec(),
+    })
+    .unwrap_or_default()
+}
+
+fn body_of_opt(events: Vec<UsageEvent>) -> Option<String> {
+    (!events.is_empty()).then(|| body_of(&events))
 }
 
 #[cfg(test)]
@@ -153,5 +189,23 @@ mod tests {
         assert_eq!(q.len(), MAX_BATCH_EVENTS);
         assert_eq!(q.dropped, 3);
         assert!(parse_batch(&q.take_body().unwrap()).is_ok());
+    }
+
+    #[test]
+    fn a_full_queue_goes_out_in_beacon_sized_bodies_43() {
+        let mut q = UsageQueue::default();
+        for i in 0..MAX_BATCH_EVENTS {
+            q.push(ev(&format!("control-{i}")));
+        }
+        let bodies = q.take_bodies(BEACON_MAX_BYTES);
+        assert!(q.is_empty());
+        assert!(bodies.len() > 1, "a full queue is over one beacon");
+        let mut total = 0;
+        for b in &bodies {
+            assert!(b.len() <= BEACON_MAX_BYTES, "{} bytes", b.len());
+            total += parse_batch(b).expect("the service accepts it").events.len();
+        }
+        assert_eq!(total, MAX_BATCH_EVENTS, "no use lost");
+        assert!(q.take_bodies(BEACON_MAX_BYTES).is_empty());
     }
 }

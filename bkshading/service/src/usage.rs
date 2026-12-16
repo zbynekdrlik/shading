@@ -237,7 +237,9 @@ impl UsageStore {
         now_ms: u64,
     ) -> Result<Recorded, UsageRefusal> {
         let mut st = self.lock();
-        if now_ms >= st.next_prune_ms {
+        // While appends fail, memory holds uses the file lacks: a rebuild from the file would
+        // drop them, so the prune waits until an append succeeds again.
+        if now_ms >= st.next_prune_ms && !st.append_failing {
             if let Some(path) = &self.inner.path {
                 match load_state(path, now_ms) {
                     Some(fresh) => *st = fresh,

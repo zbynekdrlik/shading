@@ -173,11 +173,16 @@ async fn main() -> Result<()> {
             Some(s) => tracing::info!(camera = %cam.id, "shutter check: expected 1/{s}"),
             None => tracing::warn!(camera = %cam.id, "shutter check: off (no expected_shutter)"),
         }
-        // shading#47: the display LUT check is opt-in, no status problem without it.
-        match cam.expected_display_lut.as_ref().filter(|t| !t.is_empty()) {
-            Some(t) => tracing::info!(camera = %cam.id, expected = ?t, "display LUT check: on"),
+        // shading#47: absent = a /api/status problem + WARN; a deliberate `{}` = off by choice.
+        match cam.expected_display_lut.as_ref() {
+            Some(t) if !t.is_empty() => {
+                tracing::info!(camera = %cam.id, expected = ?t, "display LUT check: on")
+            }
+            Some(_) => {
+                tracing::info!(camera = %cam.id, "display LUT check: off (expected_display_lut = {{}})")
+            }
             None => {
-                tracing::info!(camera = %cam.id, "display LUT check: off (no expected_display_lut)")
+                tracing::warn!(camera = %cam.id, "display LUT check: off (no expected_display_lut)")
             }
         }
     }

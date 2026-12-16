@@ -15,8 +15,8 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 
 use crate::behave::usage::{
-    kind_for, local_day, UsageQueue, CARD_SELECTOR, CONTROL_SELECTOR, FLUSH_MS, SELECTOR_ATTR,
-    USAGE_URL,
+    kind_for, local_day, UsageQueue, BEACON_MAX_BYTES, CARD_SELECTOR, CONTROL_SELECTOR, FLUSH_MS,
+    SELECTOR_ATTR, USAGE_URL,
 };
 
 thread_local! {
@@ -101,15 +101,26 @@ fn flush() {
     });
 }
 
-/// The flush when the page goes away: `sendBeacon` outlives the page.
+/// The flush when the page goes away: `sendBeacon` outlives the page. Bodies stay under its
+/// quota ([`BEACON_MAX_BYTES`]); a refused one is dropped and logged.
 fn flush_beacon() {
-    let Some(body) = take_body() else { return };
-    let sent = web_sys::window()
-        .map(|w| w.navigator())
-        .and_then(|n| n.send_beacon_with_opt_str(USAGE_URL, Some(&body)).ok())
-        .unwrap_or(false);
-    if !sent {
-        leptos::logging::log!("[usage] sendBeacon refused, batch dropped");
+    let bodies = QUEUE.with_borrow_mut(|q| {
+        if q.dropped > 0 {
+            leptos::logging::log!("[usage] queue full, {} uses dropped", q.dropped);
+            q.dropped = 0;
+        }
+        q.take_bodies(BEACON_MAX_BYTES)
+    });
+    let Some(nav) = web_sys::window().map(|w| w.navigator()) else {
+        return;
+    };
+    for body in bodies {
+        if !nav
+            .send_beacon_with_opt_str(USAGE_URL, Some(&body))
+            .unwrap_or(false)
+        {
+            leptos::logging::log!("[usage] sendBeacon refused, batch dropped");
+        }
     }
 }
 
