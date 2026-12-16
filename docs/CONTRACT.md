@@ -195,6 +195,9 @@ UseDomains=no
 | `lens/zoom` | `{focalLength, normalised}` | read only (v0.2.5): `focalLength` keys what the relay learns about the lens's aperture steps; a body without it is fine | — |
 | `system/format` | `{codec, frameRate, offSpeedFrameRate, min/maxOffSpeedFrameRate, recordResolution, …}` | read; set `{frameRate}` | `d006` / `d007` |
 | `system/supportedFormats` | `{supportedFormats: [{codecs, frameRates, recordResolution}]}` | read (the settable frame rates) | `d006` choices |
+| `monitoring/display` | `{displays: [name]}` | read only (v0.2.31, shading#47), once per camera link: the displays whose LUT state is read | — |
+| `monitoring/{display}/displayLUT` | `{enabled}` | read only (v0.2.31, shading#47): whether the display LUT is applied on that output; the name percent-encoded | — |
+| `presets/active` | `{preset}` | read only (v0.2.31, shading#47): the active preset, shown, never compared | — |
 
 - **What changes for a reader of `GET /api/state`:**
   - `params.focusDistance` (the raw PTP `d003`) is always `null` now. The focus position is the
@@ -261,6 +264,24 @@ UseDomains=no
       a 0.05 tolerance. A value the read does not report keeps its last value, so a change made
       while the camera was unreadable is reported when it is back.
     - An older relay does not send it. A reader that does not know it ignores it.
+  - **New field `lut` (v0.2.31, shading#47, additive).** The camera's display LUT state:
+    `{"displays": {"<name>": <bool>}, "preset": "<name>" | null, "selected": <int> | null,
+    "unread": ["<name>"]}` (`unread` only when not empty), or
+    `null` when the camera tells nothing (offline, a firmware that answers 404 to every LUT
+    endpoint) and from an older relay.
+    - REST: `displays` = `monitoring/{display}/displayLUT` `enabled` per name of
+      `monitoring/display` (a display whose read failed is in `unread`, never `false`); `preset` =
+      `presets/active`. A camera that does not answer at all ends the LUT read at once: the
+      displays not read yet are `unread` and the preset is not read. No REST endpoint names WHICH LUT is loaded, so two different LUTs that
+      are both enabled read the same.
+    - Bluetooth (the gimbal handheld): one display `ble` from 1.15 Display LUT
+      `[selected, enabled]`; it is `true` only when enabled AND a LUT is selected (selected 0 =
+      none). `selected` is that index (0 none, 1 custom, 2 film to video, 3 film to extended
+      video); `preset` is `null`.
+    - Read on every plain read (the read floor, ~10 s); the display list once per camera link.
+      A write's answer carries the last read state (no LUT GET on the write path). A change is
+      one INFO journal line `camera display LUT state`.
+    - A reader that does not know it ignores it.
   - `caps.fNumberChoices` is NOT the lens's steps. It is only the positions the absolute aperture
     slider writes: the nominal 1/3-stop marks between the ends of `lens/iris/description` (the
     first and last entries are those ends). The camera snaps such a write to its nearest own step.
@@ -534,6 +555,25 @@ UseDomains=no
   is ignored; the service logs `shutter check: expected 1/N` or `off` per camera at start.
   `CameraView.state.outsideChanges` is the relay's field (shading#46) passed through; the panel
   shows the newest one in the card with its age (`pred 3 min`).
+- **Service config `expected_display_lut` (v0.2.31, shading#47, optional, additive).** Whether the
+  display LUT must be on or off, per display the camera names: `expected_display_lut = { HDMI =
+  true }` in a `[[camera]]` block, or top-level (before the first table) as the venue-wide table;
+  a camera's own table wins WHOLE (`{}` = this camera is not checked). `ble` names the Bluetooth
+  handheld's 1.15. Names match without case; an empty name or two names that differ only in case
+  are refused at load. Absent = not checked, and that IS a `GET /api/status` problem
+  (`display LUT check off for <id>: ...`, health `warn`) plus a WARN at start, the same as
+  `expected_shutter`: an unarmed safety check must be visible. A deliberate `{}` is off by choice
+  (INFO at start, no problem). The binary and the example config carry no value.
+- **`CameraView.expectedDisplayLut` + `CameraView.lutMismatch` (v0.2.31, shading#47, additive,
+  `GET /api/cameras` and `/ws`).** `expectedDisplayLut` is the effective table (`{}` without
+  one); `lutMismatch` is `true` when a display of it reads the other state in `state.lut.displays`
+  (`false` when the state, the display or the expectation is unknown). The panel shows a red
+  Slovak alert (`LUT na HDMI vypnutá — má byť zapnutá`) and the read state in the SYS pane; the
+  service logs one WARN when a camera enters the mismatch and one INFO when it ends ("as
+  expected again" only when every expected display read its expected state, else "no longer
+  known"). An expected display the camera does not report at all (neither read nor `unread`: a
+  misspelt name, `HDMI` on a Bluetooth relay) is never checked; the service logs one WARN naming it
+  and what the camera reports. A name with spaces around it is refused at load.
 - **A failed `PUT /api/cameras/<id>/params` names its reason (v0.2.14, shading#17, additive).**
   The answer stays `502 <text>`; it now carries the relay's `x-bkshading-reason` (and
   `x-bkshading-camera-status`) header, or `x-bkshading-reason: relay-unreachable` when the relay
@@ -573,6 +613,22 @@ UseDomains=no
     says it in its bar. A switched-off relay keeps `CameraView.control: camera-offline` (no new
     `ControlStatus` value); the panel reads the relay's `offlineReason: relay-off` for its text.
     While off, `previewLive` is `false` for every camera.
+- **The panel's per-control usage log (since v0.2.31, shading#43, additive; the fleet rule
+  airuleset#1450).** Two NEW routes on the service's port; every existing route keeps its shape.
+  - Trust: like `POST /api/relays/register`, `POST /api/usage` has no authentication; the service
+    port is reachable only on the venue LAN. A LAN host can fill the log to its caps (then real
+    uses are refused as `full` until the 400-day prune); the caps bound the disk, not the trust.
+  - `POST /api/usage` takes the panel's batch `{"events": [{page, control, cam, kind, ts, day,
+    automation}]}` (read as JSON whatever the content type) and answers 200 `{stored, persisted}`,
+    or 200 `{"error": "malformed"|"too-many"|"invalid"|"full"}` for a refused batch (`full`:
+    10 000 distinct controls or a 64 MiB file).
+  - `GET /api/usage` answers `{retentionDays: 400, controls: [{page, control, cam, count, days,
+    first, last}]}`: the operators' uses per control, most used first. `?include=automation`
+    adds `automation: [...]`, the uses of a page under automation (Playwright), kept apart.
+  - The NEW file `bkshading-usage.jsonl` (one event per line) lives next to `--layout-file`, else
+    next to `--config` (`--usage-file` moves it); without any of the three the log is in memory
+    only. Lines older than 400 days are dropped when the service starts and once a day after. For camera-box: the
+    strih unit's state directory gets one more file the service writes; nothing to provision.
 
 ## Not shading's
 

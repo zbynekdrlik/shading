@@ -511,7 +511,8 @@ USB-C, so that ONE handheld's Orange Pi relay talks to the camera over Bluetooth
 
 ## Values changed outside shading + the expected-shutter alert (shading#46, shading#47, v0.2.19)
 12.12.2026 SNV cam6: iris f/4.0 -> f/3.7 and ISO 1250 -> 1000 with ZERO relay PUTs (a camera-side
-writer: body, Bluetooth app, ATEM). Nothing logged it; the panel just "jumped".
+writer, unknown). Nothing logged it; the panel just "jumped". The rig has NO ATEM and the
+Bluetooth app was not connected (owner 16.12.2026) - never offer those as causes again.
 - **Relay** `transport/drift.rs` (pure `DriftTracker`, a leaf `Mutex` in `CameraSession`): a PLAIN
   read is compared with the baseline (`observe`), a write's `read_back` only re-bases (`rebase`),
   a `read_state` read while `SetQueue::in_flight()` is NOT compared (the relay's own half-done
@@ -544,6 +545,38 @@ writer: body, Bluetooth app, ATEM). Nothing logged it; the panel just "jumped".
   card is that much taller; it moves nothing between pushes). E2E `alerts.spec.js`; the
   stub relay's `/__state` replaces `params` WHOLE (spread the current params when changing one).
   `e2e-config.toml` sets `expected_shutter = 50` = the stub's shutter.
+- **The display-LUT alert (shading#47 LUT half, v0.2.31; the shutter half above).** No REST
+  endpoint names WHICH LUT is loaded: only `monitoring/{display}/displayLUT {enabled}` per name of
+  `monitoring/display`, plus `presets/active` (shown, never compared: owner, the preset is no
+  proxy). So the check is "LUT on/off per display", `expected_display_lut = { HDMI = true }`.
+  - Relay `transport/lut.rs` (`LutReader`): the display list once per link (a not-served list cached
+    empty, other failures retried), the per-display GETs and the preset on every PLAIN read
+    (`read_state` only). `read_back` and `write_basis` call `carry_lut` instead (the reader's
+    `last` state of THIS link; `forget` clears it and bumps a generation, so a read that started on
+    the old link stores nothing), so the write path sends no LUT GET. The LUT read runs while
+    `read_state` holds the read cache a write waits on: a `RestError::Transport` ends it at once
+    (one 1 s timeout, never one per display + preset). A failed display is `unread`, never
+    missing. `read_lut`/`carry_lut` live in `transport/lut.rs` (an `impl CameraSession` in the
+    child module): `transport.rs` is over budget. `RelayState.lut` (additive). BLE:
+    `ble_read::ble_lut` from 1.15 `[selected, enabled]`, display `ble`, on only when both are
+    non-zero.
+  - Service: the camera's own table wins WHOLE (`{}` opts out), names compare without case,
+    `lut_mismatch` needs the display read. A camera with NO table at all IS a `/api/status`
+    problem + start WARN, like the shutter (`lut_check_problems`, review of v0.2.31: the 12.12.
+    lesson); a deliberate `{}` is off by choice (INFO, no problem). The example config carries it
+    commented out (the venue's LUT state is the owner's to state), so a strih reads `warn` until armed.
+    `merge_fresher` copies `lut_mismatch`. `monitor::lut_alert_transitions` (state
+    `LutAlerts`) = one WARN / one INFO; the INFO says "as expected again" only on
+    `lut::lut_matches` (every expected display read right), else "no longer known". An expected
+    display the camera does not report at all (`lut::missing_displays`: neither read nor unread)
+    gets its own WARN, so a misspelt name never leaves a silently dead check.
+  - Panel: a second red span `data-role="lut-alert"` in the same `.alerts` line, and the read-only
+    `data-role="lut-info"` line in the SYS pane under Auto WB (fixed line box: the pane switch moves
+    nothing). Tests `proto/tests/lut_47.rs`, `relay/tests/lut_47.rs` (the fake camera's
+    `displays`/`display_lut`/`preset`, and `down` = every request 503, a camera gone mid-session on
+    the SAME session; a display name is percent-encoded), the BLE case in
+    `relay/tests/ble_live_camera_45.rs`, `service/tests/lut_alert_47.rs`, two `alerts.spec.js` tests
+    (the stub STATE carries `lut` HDMI on, `e2e-config.toml` expects it).
 - Tests: `relay/tests/outside_change_46.rs` (fake camera; a 1 ms read floor makes every
   `read_state` real; the fake applies a PUT only AFTER its `put_delay`, so an in-flight read needs
   TWO PUTs -- iso fast, kelvin delayed -- and an unsettled read-back needs `iris_latency`; each
@@ -730,6 +763,28 @@ the house app stack airuleset#1333); mockup `docs/mockups/arrange-v1.html` appro
   error, which is why a refused `PUT /api/layout` answers 200 with its refusal (v0.2.10); the stale
   test asserts a fully clean console. A click on a control under the
   ARRANGE cover must go through `page.mouse.click(x, y)` (a locator click fails actionability).
+
+## Per-control usage log (shading#43, v0.2.31, fleet rule airuleset#1450)
+- **A new control needs only its own `data-role`** (on itself or an ancestor that is NOT the card
+  `camera-block`); no recording code. `store/usage_io.rs` = ONE capture-phase `click`+`change`
+  listener on the document; the rules (which event counts, the queue) are `behave/usage.rs`; the
+  wire types, checks and summary are `proto/src/usage.rs`; the store is `service/src/usage.rs`.
+  A form field counts on `change` only (never twice, never its value: the PIN boxes are inputs).
+  A pointer-gesture-only element opts in with `data-usage` (the ARRANGE cover).
+- `usage.spec.js` fails any element of `CONTROL_SELECTOR` without its own `data-role`. The page
+  publishes the selector on `<html data-usage-controls>` and the E2E reads it from there: never
+  copy the selector into JS.
+- **sendBeacon sends `text/plain`**: `POST /api/usage` reads the body as a `String` and parses JSON
+  itself (an axum `Json` extractor would 415 the beacon). Refusals answer 200 `{"error":…}`.
+- Playwright traffic is `navigator.webdriver` = automation: `GET /api/usage` leaves it out,
+  `?include=automation` shows it apart. An E2E that waits for the 5 s flush polls the endpoint;
+  a beacon check does the use AND the hide in ONE `page.evaluate` (else the periodic flush can take
+  the use first) and filters `resourceType() === "ping"`.
+- The file `bkshading-usage.jsonl` sits beside `--layout-file` (`power::service_file_path`, shared
+  with the state file); each E2E instance gets its own `--usage-file`. Bounded: 10 000 rows /
+  64 MiB (`full`), 400-day prune at start and daily.
+- Live window: none recorded (design decision on #43); the card carries `data-tally` if the owner
+  later wants "used while on PGM".
 
 ## Workspace, version and release (shading#1)
 - Root `Cargo.toml` is a pure workspace: `members = ["bkshading/proto","bkshading/relay","bkshading/service","bkshading/panel"]`,

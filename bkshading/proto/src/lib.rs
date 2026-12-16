@@ -10,10 +10,12 @@
 //!     (shading#45).
 //!   - [`ccp`] — the Blackmagic Camera Control Protocol packet codec (BLE, shading#45).
 //!   - [`control`] — whether the panel can control a camera, and why not (shading#14).
+//!   - [`lut`] — the camera's display LUT state and the check against the venue's (shading#47).
 //!   - [`layout`] — the venue's panel layout: block order and hidden blocks (shading#16).
 //!   - [`mapping`] — pure camera-value conversions (aperture grid, shutter angle, frame rate).
 //!   - [`rest`] — the Blackmagic camera REST API paths and JSON shapes (shading#6).
 //!   - [`rig`] — the rig-service contract v2: `GET /api/status`, `PUT /api/state` (shading#54).
+//!   - [`usage`] — per-control UI usage: the panel's events, their checks and the summary (shading#43).
 //!   - [`read`] — pure assembly of live state from the REST answers + pure write planning.
 //!   - [`wire`] — the serde JSON types exchanged between web panel, service, and relay.
 
@@ -22,10 +24,12 @@ pub mod bluetooth;
 pub mod ccp;
 pub mod control;
 pub mod layout;
+pub mod lut;
 pub mod mapping;
 pub mod read;
 pub mod rest;
 pub mod rig;
+pub mod usage;
 pub mod wire;
 
 pub use layout::{LayoutDoc, LayoutPut, LayoutRefusal};

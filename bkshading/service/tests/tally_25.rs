@@ -177,6 +177,7 @@ fn a_write_confirmation_keeps_the_cameras_tally_25() {
         not_applied_reason: Default::default(),
         outside_changes: Vec::new(),
         bluetooth: None,
+        lut: None,
     };
     let updated = aggregate_with_camera_update(&agg, &cfg.cameras[0], state);
     assert_eq!(updated.cameras[0].tally, Some(Tally::Pgm));

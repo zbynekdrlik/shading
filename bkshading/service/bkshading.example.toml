@@ -29,6 +29,14 @@ bind = "0.0.0.0:8770"
 # is ignored. The service logs `shutter check: expected 1/N` or `off` per camera at start.
 expected_shutter = 100
 
+# The display LUT state every camera must have (shading#47), per display the camera names
+# (`HDMI`, `LCD`, ...; `ble` = the Bluetooth handheld): true = the LUT must be applied. A camera
+# whose relay reads another state gets a red alert on the panel and one WARN line in the log. A
+# camera's own `expected_display_lut` table wins whole (`{}` = not checked). Off by default: the
+# venue's LUT state is the owner's to decide, so uncomment it once it is known. Like
+# `expected_shutter` it must stay ABOVE the first table.
+# expected_display_lut = { HDMI = true }
+
 # Live-preview tuning (M2, issue 808). Optional — every field defaults sensibly. Each camera
 # with an `ndi_preview` name gets a low-bandwidth NDI receiver decimated to `fps` and served
 # as JPEG at /api/cameras/<id>/preview.jpg. A preview is a colour/exposure reference, not a

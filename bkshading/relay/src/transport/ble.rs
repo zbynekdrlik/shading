@@ -519,6 +519,8 @@ impl BleSession {
         st.params = params;
         st.caps = Some(caps);
         st.fps_supported = ble_fps_supported(&s.model);
+        // shading#47: 1.15 Display LUT, as the camera last reported it.
+        st.lut = bkshading_proto::ble_read::ble_lut(&s.model);
         st
     }
 

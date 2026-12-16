@@ -223,3 +223,29 @@ fn a_change_by_another_controller_is_pushed_and_is_an_outside_change_45() {
     assert_eq!((c.key.as_str(), c.from, c.to), ("iso", 1250.0, 1000.0));
     assert_eq!(cam.reconnects(), 0, "a push needs no dump");
 }
+
+/// shading#47: the dump carries 1.15 Display LUT `[selected, enabled]` (live cam5: `01 01`); the
+/// relay's state reports it as the display `ble`, and a LUT switched off on the camera's menu
+/// (pushed, op 2) shows at the next read.
+#[test]
+fn the_display_lut_of_the_dump_and_its_pushed_change_reach_the_state_47() {
+    use bkshading_proto::lut::{display_enabled, BLE_DISPLAY};
+    let s = Arc::new(BleSession::new("0.2.31-test"));
+    let cam = LiveCam::new(s.sink(), Duration::from_secs(3));
+    s.set_link(cam.clone());
+    cam.new_connection();
+    assert_eq!(
+        s.read_state().lut,
+        None,
+        "no LUT before the camera reported it"
+    );
+    let lut = |sel: i8, en: i8| report(params::DISPLAY_LUT, Value::I8(vec![sel, en]));
+    s.sink().incoming(&lut(1, 1).encode().unwrap());
+    let st = s.read_state();
+    let l = st.lut.expect("1.15 reported");
+    assert_eq!(display_enabled(&l, BLE_DISPLAY), Some(true));
+    assert_eq!(l.selected, Some(1));
+    s.sink().incoming(&lut(1, 0).encode().unwrap());
+    let l = s.read_state().lut.unwrap();
+    assert_eq!(display_enabled(&l, BLE_DISPLAY), Some(false));
+}

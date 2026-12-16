@@ -60,6 +60,12 @@ struct Args {
     #[arg(long, value_name = "FILE")]
     state_file: Option<PathBuf>,
 
+    /// The panel's per-control usage log (shading#43, JSONL, kept 400 days). Default:
+    /// `bkshading-usage.jsonl` next to `--layout-file`, else next to `--config`; with none of the
+    /// three it lives in memory only.
+    #[arg(long, value_name = "FILE")]
+    usage_file: Option<PathBuf>,
+
     /// mediabox's machine identity file (shading#54): when it is there it names the machine in
     /// `GET /api/status`; else the config's `[machine]` table.
     #[arg(long, value_name = "FILE", default_value = bkshading_proto::rig::MACHINE_FILE)]
@@ -68,7 +74,7 @@ struct Args {
     /// Load this config file, print `ok: <N> cameras` and exit 0, or exit non-zero naming the
     /// file and the reason. Starts nothing and binds no port: camera-box runs it from the pinned
     /// release on its generated strih seed (shading#1, docs/CONTRACT.md).
-    #[arg(long, value_name = "FILE", conflicts_with_all = ["config", "bind", "layout_file", "state_file"])]
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["config", "bind", "layout_file", "state_file", "usage_file"])]
     check_config: Option<PathBuf>,
 }
 
@@ -167,6 +173,18 @@ async fn main() -> Result<()> {
             Some(s) => tracing::info!(camera = %cam.id, "shutter check: expected 1/{s}"),
             None => tracing::warn!(camera = %cam.id, "shutter check: off (no expected_shutter)"),
         }
+        // shading#47: absent = a /api/status problem + WARN; a deliberate `{}` = off by choice.
+        match cam.expected_display_lut.as_ref() {
+            Some(t) if !t.is_empty() => {
+                tracing::info!(camera = %cam.id, expected = ?t, "display LUT check: on")
+            }
+            Some(_) => {
+                tracing::info!(camera = %cam.id, "display LUT check: off (expected_display_lut = {{}})")
+            }
+            None => {
+                tracing::warn!(camera = %cam.id, "display LUT check: off (no expected_display_lut)")
+            }
+        }
     }
     {
         let agg = agg.clone();
@@ -191,6 +209,7 @@ async fn main() -> Result<()> {
                 std::collections::HashMap::new();
             let mut shutter_alerts: std::collections::HashSet<String> =
                 std::collections::HashSet::new();
+            let mut lut_alerts = bkshading::monitor::LutAlerts::default();
             let mut cycle: u64 = 0;
             ticker.tick().await; // consume the immediate first tick (channel is already seeded)
             loop {
@@ -218,6 +237,17 @@ async fn main() -> Result<()> {
                     &mut shutter_alerts,
                     &snapshot.cameras,
                 ) {
+                    if alert {
+                        tracing::warn!("{line}");
+                    } else {
+                        tracing::info!("{line}");
+                    }
+                }
+                // shading#47: a camera's display LUT state against the configured one, on
+                // transition only.
+                for (alert, line) in
+                    bkshading::monitor::lut_alert_transitions(&mut lut_alerts, &snapshot.cameras)
+                {
                     if alert {
                         tracing::warn!("{line}");
                     } else {
@@ -261,6 +291,16 @@ async fn main() -> Result<()> {
         bkshading::layout::layout_path(args.layout_file.as_deref(), args.config.as_deref());
     let layout = bkshading::layout::LayoutStore::open(layout_path);
 
+    // shading#43: the panel's usage log, beside the layout file unless --usage-file says otherwise.
+    let usage = bkshading::usage::UsageStore::open(
+        bkshading::usage::usage_path(
+            args.usage_file.as_deref(),
+            args.layout_file.as_deref(),
+            args.config.as_deref(),
+        ),
+        bkshading::usage::now_ms(),
+    );
+
     let state = AppState {
         agg,
         config,
@@ -269,6 +309,7 @@ async fn main() -> Result<()> {
         live_tx,
         registry,
         layout,
+        usage,
     };
 
     tracing::info!(

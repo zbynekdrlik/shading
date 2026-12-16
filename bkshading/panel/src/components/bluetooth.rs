@@ -15,12 +15,11 @@ use leptos::task::spawn_local;
 use crate::behave::block::is_online;
 use crate::behave::bluetooth::{
     answer_note, badge, camera_sub, camera_title, code_digits, configured_name, connect_text,
-    controls, dialog_state, dialog_title, link_state, own_pairing, pair_send, paired_now,
-    pairing_is_ours, pairing_of, pairing_tone, pairing_wait_text, row_action, signal_bars,
-    signal_title, starts_connecting, usb_note, wrong_code, Action, Link, PairRequests, PairSend,
-    RowAction, Tone, AWAY_TEXT, CANCEL, CODE_CHANGES, CONNECT, DIALOG_SUB, PAIR_AND_CONNECT,
-    PAIR_STEPS, RANGE_HINT, RENAME_TITLE, SAVE, SCANNING, SCANNING_ROW, SCAN_AGAIN, TO_USB,
-    WRONG_CODE,
+    controls, dialog_state, dialog_title, link_state, own_pairing, pair_request_seen, pair_send,
+    paired_now, pairing_of, pairing_tone, pairing_wait_text, row_action, signal_bars, signal_title,
+    starts_connecting, usb_note, wrong_code, Action, Link, PairRequests, PairSend, RowAction, Tone,
+    AWAY_TEXT, CANCEL, CODE_CHANGES, CONNECT, DIALOG_SUB, PAIR_AND_CONNECT, PAIR_STEPS, RANGE_HINT,
+    RENAME_TITLE, SAVE, SCANNING, SCANNING_ROW, SCAN_AGAIN, TO_USB, WRONG_CODE,
 };
 use crate::store::{net, Store};
 
@@ -325,7 +324,7 @@ pub fn BluetoothDialog() -> impl IntoView {
         let phase = p.as_ref().map(|p| p.phase);
         let elapsed = net::perf_now() - ui.pair_asked_at.get_untracked();
         if ui.pair_requested.get_untracked()
-            && p.as_ref().is_some_and(|p| pairing_is_ours(p, elapsed))
+            && p.as_ref().is_some_and(|p| pair_request_seen(p, elapsed))
         {
             ui.pair_requested.set(false);
         }

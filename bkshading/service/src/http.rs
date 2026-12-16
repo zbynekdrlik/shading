@@ -10,7 +10,7 @@ use std::sync::Arc;
 use axum::{
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
-        ConnectInfo, Path, State,
+        ConnectInfo, Path, Query, State,
     },
     http::{header, StatusCode},
     response::{IntoResponse, Json, Response},
@@ -34,6 +34,7 @@ use crate::config::{CameraConfig, ServiceConfig};
 use crate::layout::{LayoutStore, SaveError};
 use crate::preview::store::{wall_clock_ms, PreviewStore};
 use crate::registry::{announced_address, valid_relay_id, Registration, RelayRegistry};
+use crate::usage::UsageStore;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -55,6 +56,8 @@ pub struct AppState {
     pub registry: RelayRegistry,
     /// The venue's panel layout (shading#16): `GET`/`PUT /api/layout`, pushed over `/ws`.
     pub layout: LayoutStore,
+    /// The panel's per-control usage log (shading#43): `POST`/`GET /api/usage`.
+    pub usage: UsageStore,
 }
 
 /// The operator panel (shading#16, Leptos CSR): Trunk's `bkshading/panel/dist/`, embedded at build
@@ -91,6 +94,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/preview/viewer", post(preview_viewer))
         .route("/api/relays/register", post(register_relay))
         .route("/api/layout", get(get_layout).put(put_layout))
+        .route("/api/usage", get(get_usage).post(post_usage))
         .route("/ws", get(ws_upgrade))
         // shading#16's switch: the panel moved from /next/ to /.
         .route("/next", get(to_panel))
@@ -99,6 +103,75 @@ pub fn router(state: AppState) -> Router {
         // The panel's files, and the page for a client-side address.
         .route("/*path", get(panel_path))
         .with_state(state)
+}
+
+/// `GET /api/usage` (shading#43): per control (page, control, camera) the count, the distinct
+/// days, the first and the last use; the operators' only, the automation's apart on
+/// `?include=automation`.
+async fn get_usage(State(state): State<AppState>, Query(q): Query<UsageQuery>) -> Response {
+    let include = q.include.as_deref() == Some("automation");
+    // The summary shares a lock with the append (a file write, a daily prune): off the workers.
+    let store = state.usage.clone();
+    match tokio::task::spawn_blocking(move || store.summary(include)).await {
+        Ok(summary) => Json(summary).into_response(),
+        Err(e) => {
+            tracing::error!(error = %e, "usage: the summary task failed");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct UsageQuery {
+    include: Option<String>,
+}
+
+/// `POST /api/usage` (shading#43): a batch of the panel's control uses. The body is read as JSON
+/// whatever its content type: the panel's `sendBeacon` on page hide sends `text/plain`.
+async fn post_usage(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
+    body: String,
+) -> Response {
+    // The append writes a file: off the async workers.
+    let store = state.usage.clone();
+    match tokio::task::spawn_blocking(move || usage_post_response(&store, &body, &peer.to_string()))
+        .await
+    {
+        Ok(resp) => resp,
+        Err(e) => {
+            tracing::error!(error = %e, "usage: the record task failed");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": "write" })),
+            )
+                .into_response()
+        }
+    }
+}
+
+/// The pure decision of `POST /api/usage`: a refused batch is an ANSWER, 200 with its word
+/// (Chromium logs every 4xx as a console error, the panel's console must stay clean).
+pub fn usage_post_response(store: &UsageStore, body: &str, peer: &str) -> Response {
+    let recorded = bkshading_proto::usage::parse_batch(body)
+        .and_then(|batch| store.record(&batch, peer, crate::usage::now_ms()));
+    match recorded {
+        Ok(rec) => Json(serde_json::json!({ "stored": rec.stored, "persisted": rec.persisted }))
+            .into_response(),
+        // `full` is logged once per streak by the store.
+        Err(refusal @ bkshading_proto::usage::UsageRefusal::Full) => {
+            Json(serde_json::json!({ "error": refusal.text() })).into_response()
+        }
+        Err(refusal) => {
+            tracing::warn!(
+                peer,
+                refusal = refusal.text(),
+                bytes = body.len(),
+                "usage: batch refused"
+            );
+            Json(serde_json::json!({ "error": refusal.text() })).into_response()
+        }
+    }
 }
 
 /// `POST /api/relays/register` (issue 808): a relay announces `{id, port}`; the service keeps the
@@ -309,7 +382,7 @@ fn status_now(state: &AppState) -> bkshading_proto::rig::RigStatus {
         &bkshading_proto::rig::process_run_id(),
         &state.config.machine_file,
         state.config.machine.as_ref(),
-        &state.config.shutter_check_problems(),
+        &state.config.check_problems(),
     )
 }
 

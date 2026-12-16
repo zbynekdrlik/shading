@@ -120,3 +120,74 @@ test("the real service raises the shutter alert from its config and passes the r
   }
   gate.assertClean();
 });
+
+/** cam1 reading `displays`, the venue expecting `expected`, the service's verdict `mismatch`. */
+function withLut(displays, expected, mismatch) {
+  const agg = withAlerts({ expected: 100, shutter: 100 });
+  const cam = agg.cameras[0];
+  cam.state.lut = { displays, preset: "default", selected: null };
+  cam.expectedDisplayLut = expected;
+  cam.lutMismatch = mismatch;
+  return agg;
+}
+
+test("a camera whose display LUT is off shows the red LUT alert and the SYS LUT line without moving the card, console clean (shading#47)", async ({ page }) => {
+  const gate = consoleGate(page);
+  await page.addInitScript(DISABLE_WS);
+  await blockApi(page);
+  await page.goto(PANEL);
+  await waitForApp(page);
+  const lut = page.locator('[data-role="lut-alert"]');
+  const info = page.locator('[data-role="lut-info"]');
+
+  await pushState(page, withLut({ HDMI: true, LCD: true }, { HDMI: true }, false));
+  await expect(page.locator('[data-role="camera-block"]')).toHaveCount(1);
+  await expect(lut).toBeHidden();
+  const before = await geometry(page);
+
+  // 12.12.: the HDMI LUT was not the venue's.
+  await pushState(page, withLut({ HDMI: false, LCD: true }, { HDMI: true }, true));
+  await expect(lut).toBeVisible();
+  await expect(lut).toHaveText("LUT na HDMI vypnutá — má byť zapnutá");
+  await expect(lut).toHaveCSS("color", /rgb\(255, 143, 153\)/); // --bad-text, like the shutter alert
+  expect(await geometry(page), "the alert line is always there: nothing moves").toEqual(before);
+
+  // The SYS pane says what the camera reads, without moving the card.
+  await page.locator('[data-role="pane-sys"]').click();
+  await expect(info).toBeVisible();
+  await expect(info).toHaveText("LUT: HDMI vypnutá, LCD zapnutá · preset default");
+  expect(await geometry(page), "the SYS LUT line moves nothing").toEqual(before);
+
+  // Back on: the alert goes, the SYS line follows.
+  await pushState(page, withLut({ HDMI: true, LCD: true }, { HDMI: true }, false));
+  await expect(lut).toBeHidden();
+  await expect(info).toHaveText("LUT: HDMI zapnutá, LCD zapnutá · preset default");
+  gate.assertClean();
+});
+
+test("the real service raises the LUT alert from its config when the relay reads the HDMI LUT off, console clean (shading#47)", async ({ page }) => {
+  const gate = consoleGate(page);
+  const lut = page.locator('[data-role="lut-alert"]');
+  try {
+    await page.goto(PANEL);
+    await expect(page.locator('[data-role="online"]')).toHaveText("online", { timeout: 15000 });
+    // e2e-config.toml: expected_display_lut = { HDMI = true }, the stub reads HDMI on.
+    await expect(lut).toBeHidden();
+    const cams = await (await page.request.get("/api/cameras")).json();
+    expect(cams.cameras[0].expectedDisplayLut).toEqual({ HDMI: true });
+    expect(cams.cameras[0].lutMismatch).toBe(false);
+
+    await page.request.post(`${STUB}/__state`, {
+      data: { lut: { displays: { HDMI: false, LCD: true }, preset: "default", selected: null } },
+    });
+    await expect(lut).toHaveText("LUT na HDMI vypnutá — má byť zapnutá", { timeout: 15000 });
+    const after = await (await page.request.get("/api/cameras")).json();
+    expect(after.cameras[0].lutMismatch).toBe(true);
+
+    await page.request.post(`${STUB}/__reset`);
+    await expect(lut).toBeHidden({ timeout: 15000 });
+  } finally {
+    await page.request.post(`${STUB}/__reset`);
+  }
+  gate.assertClean();
+});

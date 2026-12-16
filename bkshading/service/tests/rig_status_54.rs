@@ -42,6 +42,7 @@ fn online() -> RelayState {
         not_applied_reason: Default::default(),
         outside_changes: Vec::new(),
         bluetooth: None,
+        lut: None,
     }
 }
 
@@ -108,6 +109,7 @@ async fn service(cfg: Arc<ServiceConfig>, power: ServicePower) -> Svc {
         live_tx: live_tx.clone(),
         registry,
         layout: bkshading::layout::LayoutStore::with_doc(None, Default::default()),
+        usage: bkshading::usage::UsageStore::memory(),
     };
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
@@ -165,7 +167,7 @@ async fn the_status_names_the_machine_and_its_state_54() {
     let relay = stub_relay(hits.clone()).await;
     // shading#47: a healthy service has its shutter check armed (a top-level key, above [machine]).
     let machine =
-        "expected_shutter = 100\n[machine]\nname = \"strih-snv\"\naddresses = [\"10.77.8.10\"]\n";
+        "expected_shutter = 100\nexpected_display_lut = { HDMI = true }\n[machine]\nname = \"strih-snv\"\naddresses = [\"10.77.8.10\"]\n";
     let svc = service(
         config(relay, machine, &dir.path().join("absent.json")),
         ServicePower::open(Some(state_file(dir.path()))),
@@ -651,7 +653,7 @@ async fn a_camera_without_an_expected_shutter_makes_the_status_warn_47() {
 
     // A camera's own key arms it as well as the venue-wide one.
     let mut c = ServiceConfig::from_toml_str(&format!(
-        "{machine}\n[[camera]]\nid = \"cam1\"\nlabel = \"Cam 1\"\ntransport = \"cambox-relay\"\naddress = \"{relay}\"\nexpected_shutter = 60\n"
+        "{machine}\n[[camera]]\nid = \"cam1\"\nlabel = \"Cam 1\"\ntransport = \"cambox-relay\"\naddress = \"{relay}\"\nexpected_shutter = 60\nexpected_display_lut = {{ HDMI = true }}\n"
     ))
     .unwrap();
     c.machine_file = dir.path().join("absent.json");

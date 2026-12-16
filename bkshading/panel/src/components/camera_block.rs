@@ -11,7 +11,8 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 
 use crate::behave::alerts::{
-    change_text, clock_text, last_outside_change, outside_change_line, shutter_alert, when_text,
+    change_text, clock_text, last_outside_change, lut_alert, lut_info, outside_change_line,
+    shutter_alert, when_text,
 };
 use crate::behave::arrange_drag::{Note, Tone};
 use crate::behave::block::{
@@ -195,6 +196,17 @@ pub fn CameraBlock(id: String) -> impl IntoView {
     // shading#47: the red shutter alert; shading#46: the last value changed outside shading, with
     // every kept change in the tooltip.
     let shutter = move || cam.with(|c| c.as_ref().and_then(shutter_alert));
+    // shading#47: the red display-LUT alert, and the SYS pane's read-only LUT line.
+    let lut = move || cam.with(|c| c.as_ref().and_then(lut_alert));
+    let lut_line = move || {
+        cam.with(|c| {
+            lut_info(
+                c.as_ref()
+                    .and_then(|c| c.state.as_ref())
+                    .and_then(|s| s.lut.as_ref()),
+            )
+        })
+    };
     let outside = move || {
         cam.with(|c| {
             c.as_ref().and_then(|c| {
@@ -356,6 +368,10 @@ pub fn CameraBlock(id: String) -> impl IntoView {
                         >
                             "Auto WB"
                         </button>
+                        // shading#47: what the camera reads about its LUT; always there, one line.
+                        <div class="lut-info" data-role="lut-info" title=move || lut_line().unwrap_or_default()>
+                            {move || lut_line().unwrap_or_default()}
+                        </div>
                     </div>
                 </div>
             </div>
@@ -363,6 +379,9 @@ pub fn CameraBlock(id: String) -> impl IntoView {
             <div class="alerts" data-role="alerts">
                 <span class="shutter-alert" data-role="shutter-alert" hidden=move || shutter().is_none()>
                     {move || shutter().unwrap_or_default()}
+                </span>
+                <span class="lut-alert" data-role="lut-alert" title=move || lut().unwrap_or_default() hidden=move || lut().is_none()>
+                    {move || lut().unwrap_or_default()}
                 </span>
                 <span
                     class="outside-change"

@@ -331,11 +331,18 @@ input[type=range]:disabled { opacity: 0.4; }
 }
 .alerts > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .alerts > span[hidden] { display: none; }
-.shutter-alert {
+.shutter-alert, .lut-alert {
     flex: none; padding: 0 calc(var(--s) * 8); border-radius: calc(var(--s) * 6); font-weight: 700;
     background: var(--bad-bg); color: var(--bad-text); border: 1px solid var(--bad-text);
 }
+/* Two red alerts side by side: the LUT one shrinks with an ellipsis (full text in its title). */
+.lut-alert { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .outside-change { color: var(--warn-text); }
+/* shading#47: the SYS pane's read-only LUT line, one line high whether or not the camera reports. */
+.lut-info {
+    height: calc(var(--s) * 20); line-height: calc(var(--s) * 20); font-size: calc(var(--s) * 13);
+    color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 
 /* The fps-vs-grab line: always present, one line, a fixed height (no layout shift). */
 .foot {

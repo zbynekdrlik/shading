@@ -621,3 +621,16 @@ fn only_a_fresh_pairing_of_the_configured_camera_reads_connecting_45() {
     assert_eq!(link_state(true, Some(&b), None, 0.0), Link::Up);
     assert_eq!(link_state(false, None, Some(1_000.0), 2_000.0), Link::Down);
 }
+
+#[test]
+fn an_older_running_record_does_not_prove_the_pair_request_arrived_45() {
+    // Asked 50 ms ago; the service still shows an earlier pairing waiting for its PIN (40 s old).
+    let earlier = pairing("waiting-for-pin", None, 40_000);
+    assert!(!pair_request_seen(&earlier, 50.0));
+    // The relay's own record of this request (started 20 ms ago) does.
+    let ours = pairing("starting", None, 20);
+    assert!(pair_request_seen(&ours, 50.0));
+    // So does a failure that began after the request.
+    let failed = pairing("failed", Some("rejected"), 10);
+    assert!(pair_request_seen(&failed, 50.0));
+}

@@ -42,6 +42,7 @@ async fn fake_relay() -> SocketAddr {
         not_applied_reason: Default::default(),
         outside_changes: Vec::new(),
         bluetooth: None,
+        lut: None,
     };
     let body = serde_json::to_string(&state).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -87,6 +88,7 @@ async fn service(
         live_tx: Arc::new(live_tx),
         registry,
         layout: bkshading::layout::LayoutStore::with_doc(None, Default::default()),
+        usage: bkshading::usage::UsageStore::memory(),
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

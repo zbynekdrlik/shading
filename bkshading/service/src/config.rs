@@ -8,6 +8,7 @@
 use bkshading_proto::wire::Transport;
 use serde::Deserialize;
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use crate::power::{default_machine_file, MachineConfig};
@@ -43,6 +44,11 @@ pub struct ServiceConfig {
     /// own `expected_shutter` wins. Absent = no venue-wide expectation (no alert).
     #[serde(default)]
     pub expected_shutter: Option<i64>,
+    /// The venue-wide expected display LUT state (shading#47): `{ HDMI = true }` = the display LUT
+    /// must be on on the HDMI output. A camera's own `expected_display_lut` table wins whole.
+    /// Absent = no venue-wide expectation (no LUT alert).
+    #[serde(default)]
+    pub expected_display_lut: Option<BTreeMap<String, bool>>,
     /// The machine this service runs on (shading#54, rig-service contract v2 §2): the optional
     /// `[machine]` table, used when the machine file does not name it.
     #[serde(default)]
@@ -194,6 +200,13 @@ pub struct CameraConfig {
     /// (the venue-wide one filled in).
     #[serde(default)]
     pub expected_shutter: Option<i64>,
+    /// Whether the display LUT must be on or off, per display the camera names (shading#47):
+    /// `{ HDMI = true }`; `ble` is the Bluetooth handheld's 1.15 Display LUT. When the camera
+    /// reads another state, the panel shows a red alert and the service logs it. Absent = the
+    /// venue-wide `expected_display_lut` (the whole table; `{}` = no LUT check for this camera),
+    /// else no alert. After loading it holds the EFFECTIVE table.
+    #[serde(default)]
+    pub expected_display_lut: Option<BTreeMap<String, bool>>,
 }
 
 impl ServiceConfig {
@@ -204,6 +217,13 @@ impl ServiceConfig {
         let venue = cfg.expected_shutter;
         for cam in &mut cfg.cameras {
             cam.expected_shutter = cam.expected_shutter.or(venue);
+        }
+        // shading#47: the same for the display LUT, the camera's own table winning whole.
+        let venue_lut = cfg.expected_display_lut.clone();
+        for cam in &mut cfg.cameras {
+            if cam.expected_display_lut.is_none() {
+                cam.expected_display_lut = venue_lut.clone();
+            }
         }
         Ok(cfg)
     }
@@ -224,6 +244,29 @@ impl ServiceConfig {
             .collect()
     }
 
+    /// shading#47: one `/api/status` problem per camera with NO `expected_display_lut` at all, so
+    /// an unarmed LUT check is visible (the 12.12.2026 lesson). A deliberate `{}` (this camera is
+    /// not checked) is a choice written in the config, not a problem.
+    pub fn lut_check_problems(&self) -> Vec<String> {
+        self.cameras
+            .iter()
+            .filter(|c| c.expected_display_lut.is_none())
+            .map(|c| {
+                format!(
+                    "display LUT check off for {}: no expected_display_lut in the service config",
+                    c.id
+                )
+            })
+            .collect()
+    }
+
+    /// Every config problem `/api/status` lists: the shutter check, then the LUT check.
+    pub fn check_problems(&self) -> Vec<String> {
+        let mut p = self.shutter_check_problems();
+        p.extend(self.lut_check_problems());
+        p
+    }
+
     /// Issue 1431: a `visiting` camera is listed only once its relay registered, so it must name
     /// that relay by `register:<id>`; a plain address would make it a camera that never appears.
     fn validate(&self) -> anyhow::Result<()> {
@@ -233,7 +276,12 @@ impl ServiceConfig {
         if let Some(s) = self.expected_shutter.filter(|s| *s <= 0) {
             anyhow::bail!("expected_shutter {s} must be a positive denominator (100 = 1/100 s)");
         }
+        check_lut_names("expected_display_lut", self.expected_display_lut.as_ref())?;
         for cam in &self.cameras {
+            check_lut_names(
+                &format!("camera '{}' expected_display_lut", cam.id),
+                cam.expected_display_lut.as_ref(),
+            )?;
             if let Some(s) = cam.expected_shutter.filter(|s| *s <= 0) {
                 anyhow::bail!(
                     "camera '{}' expected_shutter {s} must be a positive denominator (100 = 1/100 s)",
@@ -268,10 +316,37 @@ impl ServiceConfig {
             tally: TallyConfig::default(),
             tls: None,
             expected_shutter: None,
+            expected_display_lut: None,
             machine: None,
             machine_file: default_machine_file(),
         }
     }
+}
+
+/// shading#47: a display name is the camera's (`HDMI`, `LCD`, `ble`): never empty, never two that
+/// differ only in case (the check matches names without case, so one would shadow the other).
+fn check_lut_names(what: &str, table: Option<&BTreeMap<String, bool>>) -> anyhow::Result<()> {
+    let Some(table) = table else {
+        return Ok(());
+    };
+    let mut seen: Vec<String> = Vec::new();
+    for name in table.keys() {
+        let n = name.trim();
+        if n.is_empty() {
+            anyhow::bail!("{what}: a display name is empty");
+        }
+        if n != name {
+            anyhow::bail!(
+                "{what}: display '{name}' has spaces around it (the camera's names have none)"
+            );
+        }
+        let lower = n.to_ascii_lowercase();
+        if seen.contains(&lower) {
+            anyhow::bail!("{what}: display '{n}' is listed twice (names match without case)");
+        }
+        seen.push(lower);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
