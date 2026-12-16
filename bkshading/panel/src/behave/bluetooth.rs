@@ -353,6 +353,16 @@ pub fn pairing_is_ours(p: &BlePairing, elapsed_ms: f64) -> bool {
     p.running() || (p.age_ms as f64) <= elapsed_ms
 }
 
+/// Whether the relay's record shows the pair request this dialog sent `elapsed_ms` ago has
+/// reached the relay, so the dialog stops holding the request as "on its way" (`pair_requested`).
+/// Only a record that began after the request counts. A RUNNING record older than it (the
+/// service's cached state from an earlier pairing) is no proof: taking it cleared the hold, the
+/// next snapshot showed no pairing yet, and closing the dialog then sent no cancel (CI run
+/// 49770279072, shading#45).
+pub fn pair_request_seen(p: &BlePairing, elapsed_ms: f64) -> bool {
+    pairing_is_ours(p, elapsed_ms)
+}
+
 /// The relay's record a row shows and acts on. While this dialog pairs the row's camera
 /// (`asked`, `elapsed_ms` since the request), a record older than the request is an earlier
 /// pairing's and reads as none: the row then says nothing yet instead of an old "Spárované", and
