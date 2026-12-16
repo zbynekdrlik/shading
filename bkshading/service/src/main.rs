@@ -310,6 +310,7 @@ async fn main() -> Result<()> {
         registry,
         layout,
         usage,
+        lifecycle: bkshading::lifecycle::LifecycleLog::new(),
     };
 
     tracing::info!(
