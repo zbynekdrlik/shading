@@ -360,7 +360,7 @@ pub fn pairing_is_ours(p: &BlePairing, elapsed_ms: f64) -> bool {
 /// next snapshot showed no pairing yet, and closing the dialog then sent no cancel (CI run
 /// 49770279072, shading#45).
 pub fn pair_request_seen(p: &BlePairing, elapsed_ms: f64) -> bool {
-    pairing_is_ours(p, elapsed_ms)
+    (p.age_ms as f64) <= elapsed_ms
 }
 
 /// The relay's record a row shows and acts on. While this dialog pairs the row's camera

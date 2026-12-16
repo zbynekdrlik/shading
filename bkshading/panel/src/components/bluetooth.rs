@@ -16,11 +16,10 @@ use crate::behave::block::is_online;
 use crate::behave::bluetooth::{
     answer_note, badge, camera_sub, camera_title, code_digits, configured_name, connect_text,
     controls, dialog_state, dialog_title, link_state, own_pairing, pair_request_seen, pair_send,
-    paired_now, pairing_is_ours, pairing_of, pairing_tone, pairing_wait_text, row_action,
-    signal_bars, signal_title, starts_connecting, usb_note, wrong_code, Action, Link, PairRequests,
-    PairSend, RowAction, Tone, AWAY_TEXT, CANCEL, CODE_CHANGES, CONNECT, DIALOG_SUB,
-    PAIR_AND_CONNECT, PAIR_STEPS, RANGE_HINT, RENAME_TITLE, SAVE, SCANNING, SCANNING_ROW,
-    SCAN_AGAIN, TO_USB, WRONG_CODE,
+    paired_now, pairing_of, pairing_tone, pairing_wait_text, row_action, signal_bars, signal_title,
+    starts_connecting, usb_note, wrong_code, Action, Link, PairRequests, PairSend, RowAction, Tone,
+    AWAY_TEXT, CANCEL, CODE_CHANGES, CONNECT, DIALOG_SUB, PAIR_AND_CONNECT, PAIR_STEPS, RANGE_HINT,
+    RENAME_TITLE, SAVE, SCANNING, SCANNING_ROW, SCAN_AGAIN, TO_USB, WRONG_CODE,
 };
 use crate::store::{net, Store};
 
