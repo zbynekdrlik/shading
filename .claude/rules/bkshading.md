@@ -551,14 +551,23 @@ Bluetooth app was not connected (owner 16.12.2026) - never offer those as causes
   proxy). So the check is "LUT on/off per display", `expected_display_lut = { HDMI = true }`.
   - Relay `transport/lut.rs` (`LutReader`): the display list once per link (a not-served list cached
     empty, other failures retried), the per-display GETs and the preset on every PLAIN read
-    (`read_state` only). `read_back` and `write_basis` call `carry_lut` instead, so the write path
-    sends no LUT GET (it must answer inside the service's 10 s write client). `RelayState.lut`
-    (additive). BLE: `ble_read::ble_lut` from 1.15 `[selected, enabled]`, display `ble`, on only
-    when both are non-zero.
+    (`read_state` only). `read_back` and `write_basis` call `carry_lut` instead (the reader's
+    `last` state of THIS link; `forget` clears it and bumps a generation, so a read that started on
+    the old link stores nothing), so the write path sends no LUT GET. The LUT read runs while
+    `read_state` holds the read cache a write waits on: a `RestError::Transport` ends it at once
+    (one 1 s timeout, never one per display + preset). A failed display is `unread`, never
+    missing. `read_lut`/`carry_lut` live in `transport/lut.rs` (an `impl CameraSession` in the
+    child module): `transport.rs` is over budget. `RelayState.lut` (additive). BLE:
+    `ble_read::ble_lut` from 1.15 `[selected, enabled]`, display `ble`, on only when both are
+    non-zero.
   - Service: the camera's own table wins WHOLE (`{}` opts out), names compare without case,
     `lut_mismatch` needs the display read; NOT a `/api/status` problem (opt-in, unlike the shutter:
     the venue's LUT state is the owner's to state, the example config carries it commented out).
-    `merge_fresher` copies `lut_mismatch`. `monitor::lut_alert_transitions` = one WARN / one INFO.
+    `merge_fresher` copies `lut_mismatch`. `monitor::lut_alert_transitions` (state
+    `LutAlerts`) = one WARN / one INFO; the INFO says "as expected again" only on
+    `lut::lut_matches` (every expected display read right), else "no longer known". An expected
+    display the camera does not report at all (`lut::missing_displays`: neither read nor unread)
+    gets its own WARN, so a misspelt name never leaves a silently dead check.
   - Panel: a second red span `data-role="lut-alert"` in the same `.alerts` line, and the read-only
     `data-role="lut-info"` line in the SYS pane under Auto WB (fixed line box: the pane switch moves
     nothing). Tests `proto/tests/lut_47.rs`, `relay/tests/lut_47.rs` (the fake camera's

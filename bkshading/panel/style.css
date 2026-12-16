@@ -335,6 +335,8 @@ input[type=range]:disabled { opacity: 0.4; }
     flex: none; padding: 0 calc(var(--s) * 8); border-radius: calc(var(--s) * 6); font-weight: 700;
     background: var(--bad-bg); color: var(--bad-text); border: 1px solid var(--bad-text);
 }
+/* Two red alerts side by side: the LUT one shrinks with an ellipsis (full text in its title). */
+.lut-alert { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .outside-change { color: var(--warn-text); }
 /* shading#47: the SYS pane's read-only LUT line, one line high whether or not the camera reports. */
 .lut-info {

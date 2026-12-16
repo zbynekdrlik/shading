@@ -61,6 +61,7 @@ fn a_camera_reports_its_display_lut_per_display_and_its_preset_47() {
             displays: displays(&[("HDMI", false), ("LCD", true)]),
             preset: Some("default".into()),
             selected: None,
+            unread: Vec::new(),
         })
     );
     let json = serde_json::to_value(&st).unwrap();
@@ -180,4 +181,68 @@ fn an_offline_camera_reports_no_lut_47() {
     let st = read(&s2);
     assert!(!st.online);
     assert_eq!(st.lut, None);
+}
+
+#[test]
+fn a_camera_that_stops_answering_ends_the_lut_read_after_one_timeout_47() {
+    let mut c = cam6();
+    c.get_delay.insert(
+        "/monitoring/HDMI/displayLUT".into(),
+        Duration::from_millis(1300),
+    );
+    let cam = FakeCamera::start(c);
+    let s = session(&cam);
+    let t0 = std::time::Instant::now();
+    let st = read(&s);
+    let took = t0.elapsed();
+    assert!(
+        st.online,
+        "the shading read answered: the LUT read never takes it offline"
+    );
+    let lut = st.lut.expect("the displays are named as unread");
+    assert!(lut.displays.is_empty(), "{lut:?}");
+    assert_eq!(lut.unread, vec!["HDMI".to_string(), "LCD".to_string()]);
+    assert_eq!(
+        cam.gets_of("/monitoring/LCD/displayLUT"),
+        0,
+        "stopped at the first no-answer"
+    );
+    assert_eq!(cam.gets_of("/presets/active"), 0);
+    assert!(
+        took < Duration::from_millis(2500),
+        "one timeout, not one per GET: {took:?}"
+    );
+}
+
+#[test]
+fn a_display_that_failed_is_unread_not_missing_47() {
+    let mut c = cam6();
+    c.get_override
+        .insert("/monitoring/LCD/displayLUT".into(), (500, "busy".into()));
+    let cam = FakeCamera::start(c);
+    let lut = read(&session(&cam)).lut.unwrap();
+    assert_eq!(lut.displays, displays(&[("HDMI", false)]));
+    assert_eq!(lut.unread, vec!["LCD".to_string()]);
+    assert_eq!(lut.preset.as_deref(), Some("default"));
+}
+
+#[test]
+fn a_camera_gone_and_back_is_read_afresh_on_the_same_session_47() {
+    let cam = FakeCamera::start(cam6());
+    let s = session(&cam);
+    assert!(read(&s).lut.is_some());
+    cam.cam().down = true;
+    let off = read(&s);
+    assert!(!off.online);
+    assert_eq!(off.lut, None, "no LUT while offline");
+    cam.cam().down = false;
+    cam.cam().display_lut.insert("HDMI".into(), true);
+    let back = read(&s);
+    assert!(back.online);
+    assert!(back.lut.unwrap().displays["HDMI"]);
+    assert_eq!(
+        cam.gets_of("/monitoring/display"),
+        2,
+        "a new link reads the display list again"
+    );
 }

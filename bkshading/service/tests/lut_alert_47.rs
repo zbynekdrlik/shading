@@ -3,11 +3,11 @@
 //! another state gets `lutMismatch` (the panel's red alert) and one log line per transition.
 //! Absent, nothing changes and nothing is a status problem (opt-in, the main's design).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 use bkshading::aggregator::camera_view;
 use bkshading::config::ServiceConfig;
-use bkshading::monitor::lut_alert_transitions;
+use bkshading::monitor::{lut_alert_transitions, LutAlerts};
 use bkshading_proto::lut::LutState;
 use bkshading_proto::wire::RelayState;
 
@@ -48,6 +48,7 @@ fn online(lut: Option<&[(&str, bool)]>) -> RelayState {
         displays: table(d),
         preset: Some("default".into()),
         selected: None,
+        unread: Vec::new(),
     });
     st
 }
@@ -137,7 +138,7 @@ fn the_view_flags_a_camera_whose_lut_is_off_47() {
 fn the_alert_is_logged_once_per_transition_47() {
     let cfg = config(CAMS);
     let cam6 = &cfg.cameras[0];
-    let mut prev = HashSet::new();
+    let mut prev = LutAlerts::default();
     let wrong = [camera_view(
         cam6,
         Some(online(Some(&[("HDMI", false)]))),
@@ -205,4 +206,73 @@ fn a_snapshot_older_than_a_write_keeps_the_written_lut_verdict_47() {
     let writes = HashMap::from([("cam6".to_string(), polled_from + Duration::from_millis(300))]);
     let merged = merge_fresher(&agg(true), agg(false), polled_from, &writes);
     assert!(!merged.cameras[0].lut_mismatch);
+}
+
+#[test]
+fn a_display_that_did_not_read_ends_the_alert_as_unknown_never_as_expected_47() {
+    let cfg = config(CAMS);
+    let cam6 = &cfg.cameras[0];
+    let mut prev = LutAlerts::default();
+    let wrong = [camera_view(
+        cam6,
+        Some(online(Some(&[("HDMI", false)]))),
+        false,
+    )];
+    lut_alert_transitions(&mut prev, &wrong);
+    // The HDMI displayLUT GET failed this cycle: listed, unread.
+    let mut st = online(Some(&[("LCD", true)]));
+    st.lut.as_mut().unwrap().unread = vec!["HDMI".into()];
+    let unread = [camera_view(cam6, Some(st), false)];
+    assert_eq!(
+        lut_alert_transitions(&mut prev, &unread),
+        vec![(
+            false,
+            "camera cam6: LUT alert ended (LUT state no longer known)".to_string()
+        )]
+    );
+}
+
+#[test]
+fn an_expected_display_the_camera_does_not_have_is_logged_once_47() {
+    let cfg = config(&CAMS.replace("{ HDMI = true }", "{ HMDI = true }"));
+    let cam6 = &cfg.cameras[0];
+    let mut prev = LutAlerts::default();
+    let views = [camera_view(
+        cam6,
+        Some(online(Some(&[("HDMI", false), ("LCD", true)]))),
+        false,
+    )];
+    assert!(
+        !views[0].lut_mismatch,
+        "a name the camera lacks is never checked"
+    );
+    assert_eq!(
+        lut_alert_transitions(&mut prev, &views),
+        vec![(
+            true,
+            "camera cam6: expected display HMDI is not one the camera reports (it reports: HDMI, LCD); not checked (expected_display_lut)"
+                .to_string()
+        )]
+    );
+    assert!(lut_alert_transitions(&mut prev, &views).is_empty(), "once");
+    // Unknown state (offline) logs nothing and keeps the finding.
+    assert!(lut_alert_transitions(&mut prev, &[camera_view(cam6, None, false)]).is_empty());
+    assert!(lut_alert_transitions(&mut prev, &views).is_empty());
+    // A display only unread this cycle is no missing display.
+    let cfg = config(CAMS);
+    let mut st = online(Some(&[("LCD", true)]));
+    st.lut.as_mut().unwrap().unread = vec!["HDMI".into()];
+    let mut prev = LutAlerts::default();
+    assert!(
+        lut_alert_transitions(&mut prev, &[camera_view(&cfg.cameras[0], Some(st), false)])
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_display_name_with_spaces_around_it_is_refused_47() {
+    let err =
+        ServiceConfig::from_toml_str(&CAMS.replace("{ HDMI = true }", "{ \" HDMI \" = true }"))
+            .unwrap_err();
+    assert!(err.to_string().contains("spaces"), "{err}");
 }

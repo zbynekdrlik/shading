@@ -78,6 +78,8 @@ pub struct Cam {
     pub display_lut: HashMap<String, bool>,
     /// shading#47: `presets/active` `preset`; `None` = 404.
     pub preset: Option<String>,
+    /// Every request answers 503 (a camera whose REST went away mid-session).
+    pub down: bool,
 }
 
 impl Default for Cam {
@@ -123,6 +125,7 @@ impl Default for Cam {
             displays: None,
             display_lut: HashMap::new(),
             preset: None,
+            down: false,
         }
     }
 }
@@ -374,6 +377,9 @@ async fn handle(State(sh): State<Arc<Shared>>, method: Method, uri: Uri, body: B
         path: path.clone(),
         body: parsed.clone(),
     });
+    if sh.cam.lock().unwrap().down {
+        return (StatusCode::SERVICE_UNAVAILABLE, "down").into_response();
+    }
     if method == Method::PUT {
         let delay = sh.cam.lock().unwrap().put_delay.get(&path).copied();
         if let Some(d) = delay {

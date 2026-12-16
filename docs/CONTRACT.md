@@ -265,12 +265,14 @@ UseDomains=no
       while the camera was unreadable is reported when it is back.
     - An older relay does not send it. A reader that does not know it ignores it.
   - **New field `lut` (v0.2.31, shading#47, additive).** The camera's display LUT state:
-    `{"displays": {"<name>": <bool>}, "preset": "<name>" | null, "selected": <int> | null}`, or
+    `{"displays": {"<name>": <bool>}, "preset": "<name>" | null, "selected": <int> | null,
+    "unread": ["<name>"]}` (`unread` only when not empty), or
     `null` when the camera tells nothing (offline, a firmware that answers 404 to every LUT
     endpoint) and from an older relay.
     - REST: `displays` = `monitoring/{display}/displayLUT` `enabled` per name of
-      `monitoring/display` (a display whose read failed is missing, never `false`); `preset` =
-      `presets/active`. No REST endpoint names WHICH LUT is loaded, so two different LUTs that
+      `monitoring/display` (a display whose read failed is in `unread`, never `false`); `preset` =
+      `presets/active`. A camera that does not answer at all ends the LUT read at once: the
+      displays not read yet are `unread` and the preset is not read. No REST endpoint names WHICH LUT is loaded, so two different LUTs that
       are both enabled read the same.
     - Bluetooth (the gimbal handheld): one display `ble` from 1.15 Display LUT
       `[selected, enabled]`; it is `true` only when enabled AND a LUT is selected (selected 0 =
@@ -566,7 +568,11 @@ UseDomains=no
   one); `lutMismatch` is `true` when a display of it reads the other state in `state.lut.displays`
   (`false` when the state, the display or the expectation is unknown). The panel shows a red
   Slovak alert (`LUT na HDMI vypnutá — má byť zapnutá`) and the read state in the SYS pane; the
-  service logs one WARN when a camera enters the mismatch and one INFO when it is back.
+  service logs one WARN when a camera enters the mismatch and one INFO when it ends ("as
+  expected again" only when every expected display read its expected state, else "no longer
+  known"). An expected display the camera does not report at all (neither read nor `unread`: a
+  misspelt name, `HDMI` on a Bluetooth relay) is never checked; the service logs one WARN naming it
+  and what the camera reports. A name with spaces around it is refused at load.
 - **A failed `PUT /api/cameras/<id>/params` names its reason (v0.2.14, shading#17, additive).**
   The answer stays `502 <text>`; it now carries the relay's `x-bkshading-reason` (and
   `x-bkshading-camera-status`) header, or `x-bkshading-reason: relay-unreachable` when the relay

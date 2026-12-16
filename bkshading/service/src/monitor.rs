@@ -99,13 +99,13 @@ pub fn shutter_alert_transitions(
 /// WARN line when a camera's display LUT state starts to differ from its `expected_display_lut`
 /// (`(true, line)`) and one INFO line when it matches again (`(false, line)`). A chronic mismatch
 /// is logged once. `prev` holds the mismatching ids; a camera that left the config is pruned.
-pub fn lut_alert_transitions(
-    prev: &mut std::collections::HashSet<String>,
-    views: &[CameraView],
-) -> Vec<(bool, String)> {
+pub fn lut_alert_transitions(prev: &mut LutAlerts, views: &[CameraView]) -> Vec<(bool, String)> {
     let on_off = |b: bool| if b { "on" } else { "off" };
     let mut lines = Vec::new();
     for v in views {
+        let lut = v.state.as_ref().and_then(|s| s.lut.as_ref());
+        lines.extend(missing_display_transition(prev, v, lut));
+        let prev = &mut prev.alerting;
         if v.lut_mismatch && prev.insert(v.id.clone()) {
             let lut = v.state.as_ref().and_then(|s| s.lut.as_ref());
             let what = bkshading_proto::lut::lut_mismatches(&v.expected_display_lut, lut)
@@ -128,7 +128,9 @@ pub fn lut_alert_transitions(
                 ),
             ));
         } else if !v.lut_mismatch && prev.remove(&v.id) {
-            let known = v.state.as_ref().and_then(|s| s.lut.as_ref()).is_some();
+            // "As expected" only when every expected display read its expected state: a display
+            // whose read failed this cycle is no proof the LUT is right (review, shading#47).
+            let known = bkshading_proto::lut::lut_matches(&v.expected_display_lut, lut);
             lines.push((
                 false,
                 if known {
@@ -142,8 +144,56 @@ pub fn lut_alert_transitions(
             ));
         }
     }
-    prev.retain(|id| views.iter().any(|v| &v.id == id));
+    prev.alerting.retain(|id| views.iter().any(|v| &v.id == id));
+    prev.missing
+        .retain(|id, _| views.iter().any(|v| &v.id == id));
     lines
+}
+
+/// The display LUT alert state of the pump (shading#47): the cameras in the alert, and per camera
+/// the expected displays it does not have (each change logged once).
+#[derive(Debug, Default)]
+pub struct LutAlerts {
+    alerting: std::collections::HashSet<String>,
+    missing: std::collections::HashMap<String, Vec<String>>,
+}
+
+/// One WARN when an expected display is one the camera does not have at all (a misspelt `HMDI`,
+/// `HDMI` on a Bluetooth relay): that display is never checked, so the configured check would be
+/// silently dead. One INFO when every expected display is reported again. Unknown state = no line.
+fn missing_display_transition(
+    prev: &mut LutAlerts,
+    v: &CameraView,
+    lut: Option<&bkshading_proto::lut::LutState>,
+) -> Option<(bool, String)> {
+    let lut = lut?;
+    let missing = bkshading_proto::lut::missing_displays(&v.expected_display_lut, Some(lut));
+    let before = prev.missing.get(&v.id).cloned().unwrap_or_default();
+    if missing == before {
+        return None;
+    }
+    prev.missing.insert(v.id.clone(), missing.clone());
+    if missing.is_empty() {
+        return Some((
+            false,
+            format!("camera {}: every expected display is reported again", v.id),
+        ));
+    }
+    let reports: Vec<&str> = lut
+        .displays
+        .keys()
+        .chain(lut.unread.iter())
+        .map(String::as_str)
+        .collect();
+    Some((
+        true,
+        format!(
+            "camera {}: expected display {} is not one the camera reports (it reports: {}); not checked (expected_display_lut)",
+            v.id,
+            missing.join(", "),
+            if reports.is_empty() { "none".to_string() } else { reports.join(", ") }
+        ),
+    ))
 }
 
 /// Per-camera reachability, tracked across pump cycles (issue 1309): `true` == the last snapshot

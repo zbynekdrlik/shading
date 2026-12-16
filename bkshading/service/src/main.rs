@@ -204,8 +204,7 @@ async fn main() -> Result<()> {
                 std::collections::HashMap::new();
             let mut shutter_alerts: std::collections::HashSet<String> =
                 std::collections::HashSet::new();
-            let mut lut_alerts: std::collections::HashSet<String> =
-                std::collections::HashSet::new();
+            let mut lut_alerts = bkshading::monitor::LutAlerts::default();
             let mut cycle: u64 = 0;
             ticker.tick().await; // consume the immediate first tick (channel is already seeded)
             loop {

@@ -312,6 +312,11 @@ fn check_lut_names(what: &str, table: Option<&BTreeMap<String, bool>>) -> anyhow
         if n.is_empty() {
             anyhow::bail!("{what}: a display name is empty");
         }
+        if n != name {
+            anyhow::bail!(
+                "{what}: display '{name}' has spaces around it (the camera's names have none)"
+            );
+        }
         let lower = n.to_ascii_lowercase();
         if seen.contains(&lower) {
             anyhow::bail!("{what}: display '{n}' is listed twice (names match without case)");

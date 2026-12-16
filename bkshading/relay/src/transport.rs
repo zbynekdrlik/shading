@@ -604,21 +604,6 @@ impl CameraSession {
         }
     }
 
-    /// The display LUT state of the linked camera (shading#47): `None` without a link or when no
-    /// LUT endpoint answered. A not-served endpoint is logged once, any other failure every read.
-    fn read_lut(&self) -> Option<bkshading_proto::lut::LutState> {
-        let link = lock(&self.link).clone()?;
-        let (state, misses) = self.lut.read(&link.client);
-        for (path, e) in &misses {
-            if not_served(e) {
-                self.note_missing(path, e);
-            } else {
-                self.note_endpoint_failure(path, e);
-            }
-        }
-        state
-    }
-
     /// The focal length the lens memory is keyed by (`GET lens/zoom focalLength`): `Some(None)` =
     /// the firmware does not serve it (or gives no focal length), `None` = unknown this time (a
     /// failure: nothing is learned or used from the memory then).
@@ -756,7 +741,7 @@ impl CameraSession {
             None => {
                 let mut reading = self.read_now();
                 self.note_online_transition(&reading.state);
-                carry_lut(cache.as_ref(), &mut reading.state);
+                self.carry_lut(&mut reading.state);
                 // shading#46: this read comes before the drain's first write, so it is compared.
                 self.note_drift(&mut reading.state, true);
                 *cache = Some(CachedRead {
@@ -1373,7 +1358,7 @@ impl CameraSession {
             drift.rebase(&state.params, unsettled);
             state.outside_changes = drift.changes(std::time::Instant::now());
         }
-        carry_lut(cache.as_ref(), &mut state);
+        self.carry_lut(&mut state);
         *cache = Some(CachedRead {
             state: state.clone(),
             basis: reading.basis.clone(),
@@ -1393,14 +1378,6 @@ pub(crate) fn not_served(e: &RestError) -> bool {
             ..
         }
     )
-}
-
-/// shading#47: a read that does not read the LUT (a write's basis or read-back) keeps the cached
-/// read's LUT state while the camera stays online.
-fn carry_lut(cached: Option<&CachedRead>, state: &mut RelayState) {
-    if state.online {
-        state.lut = cached.and_then(|c| c.state.lut.clone());
-    }
 }
 
 /// Merges every present field of `req` into `acc` — a later SET's value wins — so the read-back

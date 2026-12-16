@@ -203,6 +203,7 @@ mod tests {
                 .collect(),
             preset: preset.map(str::to_string),
             selected,
+            unread: Vec::new(),
         }
     }
 

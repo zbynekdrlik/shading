@@ -37,12 +37,20 @@ pub struct LutState {
     /// video. `None` from a REST relay.
     #[serde(default)]
     pub selected: Option<i64>,
+    /// Displays the camera lists whose `displayLUT` did not read this cycle (a failed GET). Not
+    /// sent when empty. Tells a display the camera has but did not answer for from one it does
+    /// not have at all (a misspelt `expected_display_lut` name, [`missing_displays`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unread: Vec<String>,
 }
 
 impl LutState {
     /// Nothing read at all (the relay then reports no `lut`).
     pub fn is_empty(&self) -> bool {
-        self.displays.is_empty() && self.preset.is_none() && self.selected.is_none()
+        self.displays.is_empty()
+            && self.preset.is_none()
+            && self.selected.is_none()
+            && self.unread.is_empty()
     }
 }
 
@@ -88,6 +96,33 @@ pub fn lut_mismatches(
         .collect()
 }
 
+/// Every expected display reads exactly its expected state (shading#47): the end of an alert
+/// is "as expected again" only then. `false` when the state or any expected display is unknown.
+pub fn lut_matches(expected: &BTreeMap<String, bool>, lut: Option<&LutState>) -> bool {
+    lut.is_some_and(|lut| {
+        expected
+            .iter()
+            .all(|(display, want)| display_enabled(lut, display) == Some(*want))
+    })
+}
+
+/// The expected displays the camera does not have at all: neither read nor listed as unread
+/// (shading#47). Such a name is never checked (a misspelt `HMDI`, an `HDMI` on a Bluetooth relay
+/// that reports `ble`). Empty while the state is unknown.
+pub fn missing_displays(expected: &BTreeMap<String, bool>, lut: Option<&LutState>) -> Vec<String> {
+    let Some(lut) = lut else {
+        return Vec::new();
+    };
+    expected
+        .keys()
+        .filter(|display| {
+            display_enabled(lut, display).is_none()
+                && !lut.unread.iter().any(|u| u.eq_ignore_ascii_case(display))
+        })
+        .cloned()
+        .collect()
+}
+
 /// The Bluetooth 1.15 Display LUT `[selected, enabled]` as a [`LutState`] under [`BLE_DISPLAY`].
 /// A LUT counts as applied only when it is enabled AND one is selected (selected 0 = none: an
 /// enabled "none" puts no LUT on the picture). `None` without both values.
@@ -97,6 +132,7 @@ pub fn ble_lut_state(selected: Option<i64>, enabled: Option<i64>) -> Option<LutS
         displays: BTreeMap::from([(BLE_DISPLAY.to_string(), enabled != 0 && selected != 0)]),
         preset: None,
         selected: Some(selected),
+        unread: Vec::new(),
     })
 }
 
@@ -112,6 +148,7 @@ mod tests {
                 .collect(),
             preset: Some("default".into()),
             selected: None,
+            unread: Vec::new(),
         }
     }
 
@@ -186,5 +223,46 @@ mod tests {
         );
         let back: LutState = serde_json::from_str("{}").unwrap();
         assert!(back.is_empty());
+    }
+
+    #[test]
+    fn the_alert_ends_as_expected_only_when_every_display_reads_right_47() {
+        let w = want(&[("HDMI", true), ("LCD", false)]);
+        assert!(lut_matches(
+            &w,
+            Some(&rest(&[("HDMI", true), ("LCD", false)]))
+        ));
+        assert!(
+            !lut_matches(&w, Some(&rest(&[("HDMI", true)]))),
+            "LCD not read"
+        );
+        assert!(!lut_matches(
+            &w,
+            Some(&rest(&[("hdmi", true), ("LCD", true)]))
+        ));
+        assert!(!lut_matches(&w, None));
+        assert!(lut_matches(&BTreeMap::new(), Some(&rest(&[]))));
+    }
+
+    #[test]
+    fn a_display_the_camera_does_not_have_is_named_an_unread_one_is_not_47() {
+        let w = want(&[("HMDI", true), ("HDMI", true), ("LCD", true)]);
+        let mut s = rest(&[("HDMI", false)]);
+        s.unread = vec!["lcd".into()];
+        assert_eq!(missing_displays(&w, Some(&s)), vec!["HMDI".to_string()]);
+        assert!(missing_displays(&w, None).is_empty());
+        let ble = ble_lut_state(Some(1), Some(1)).unwrap();
+        assert_eq!(
+            missing_displays(&want(&[("HDMI", true), ("ble", true)]), Some(&ble)),
+            vec!["HDMI".to_string()]
+        );
+        // `unread` is on the wire only when it carries a name.
+        let json = serde_json::to_value(&s).unwrap();
+        assert_eq!(json["unread"], serde_json::json!(["lcd"]));
+        assert!(!LutState {
+            unread: vec!["HDMI".into()],
+            ..LutState::default()
+        }
+        .is_empty());
     }
 }
