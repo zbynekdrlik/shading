@@ -571,7 +571,8 @@ Bluetooth app was not connected (owner 16.12.2026) - never offer those as causes
   - Panel: a second red span `data-role="lut-alert"` in the same `.alerts` line, and the read-only
     `data-role="lut-info"` line in the SYS pane under Auto WB (fixed line box: the pane switch moves
     nothing). Tests `proto/tests/lut_47.rs`, `relay/tests/lut_47.rs` (the fake camera's
-    `displays`/`display_lut`/`preset`; a display name is percent-encoded), the BLE case in
+    `displays`/`display_lut`/`preset`, and `down` = every request 503, a camera gone mid-session on
+    the SAME session; a display name is percent-encoded), the BLE case in
     `relay/tests/ble_live_camera_45.rs`, `service/tests/lut_alert_47.rs`, two `alerts.spec.js` tests
     (the stub STATE carries `lut` HDMI on, `e2e-config.toml` expects it).
 - Tests: `relay/tests/outside_change_46.rs` (fake camera; a 1 ms read floor makes every
