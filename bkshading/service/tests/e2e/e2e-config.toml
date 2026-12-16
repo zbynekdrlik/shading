@@ -9,3 +9,5 @@ transport = "cambox-relay"
 address = "127.0.0.1:8781"
 # shading#47: the stub relay reads shutter 50; alerts.spec.js moves it to see the red alert.
 expected_shutter = 50
+# shading#47: the stub relay reads the LUT on on HDMI; alerts.spec.js switches it off.
+expected_display_lut = { HDMI = true }
