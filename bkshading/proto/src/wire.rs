@@ -173,6 +173,12 @@ pub struct RelayState {
     /// built into a test without them). `#[serde(default)]`: an older relay reads as `None`.
     #[serde(default)]
     pub bluetooth: Option<crate::bluetooth::RelayBluetooth>,
+    /// The camera's display LUT state (shading#47, 0.2.31, additive): REST `monitoring/display`,
+    /// `monitoring/{display}/displayLUT` and `presets/active`, read at the read floor; Bluetooth
+    /// 1.15 Display LUT under the display `ble`. `None` when the camera tells nothing (an older
+    /// firmware answering 404, offline) and from an older relay. `#[serde(default)]`.
+    #[serde(default)]
+    pub lut: Option<crate::lut::LutState>,
 }
 
 /// The most [`RelayState::outside_changes`] a relay keeps (shading#46); older ones drop first.
@@ -331,6 +337,7 @@ impl RelayState {
             not_applied_reason: BTreeMap::new(),
             outside_changes: Vec::new(),
             bluetooth: None,
+            lut: None,
         }
     }
 }
@@ -492,6 +499,16 @@ pub struct CameraView {
     /// `#[serde(default)]`: an older service's view reads as `false`.
     #[serde(default)]
     pub shutter_mismatch: bool,
+    /// Whether the display LUT must be on or off, per display (shading#47, additive): the camera's
+    /// `expected_display_lut`, else the venue-wide one; empty without either.
+    /// `#[serde(default)]`: an older service's view reads as empty.
+    #[serde(default)]
+    pub expected_display_lut: BTreeMap<String, bool>,
+    /// A display's read LUT state differs from [`CameraView::expected_display_lut`] (shading#47,
+    /// additive; [`crate::lut::lut_mismatches`]): the panel shows a red alert. False when either is
+    /// unknown. `#[serde(default)]`: an older service's view reads as `false`.
+    #[serde(default)]
+    pub lut_mismatch: bool,
 }
 
 /// Whether a camera's read shutter differs from the expected one (shading#47). Only when BOTH are

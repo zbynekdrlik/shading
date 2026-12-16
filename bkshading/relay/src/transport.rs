@@ -38,6 +38,7 @@ pub mod ble;
 pub mod discover;
 pub mod drift;
 mod lens_memory;
+pub mod lut;
 pub mod offline;
 mod reads;
 pub mod rest;
@@ -277,6 +278,8 @@ pub struct CameraSession {
     /// The baseline of the watched values and the outside changes seen (shading#46). A leaf lock:
     /// never held across camera IO.
     drift: Mutex<DriftTracker>,
+    /// The display LUT reads (shading#47): the display list per link, the last state logged.
+    lut: lut::LutReader,
 }
 
 impl CameraSession {
@@ -301,6 +304,7 @@ impl CameraSession {
             lens: Mutex::new(LensMemory::default()),
             set_queue: Mutex::new(SetQueue::default()),
             drift: Mutex::new(DriftTracker::default()),
+            lut: lut::LutReader::default(),
         }
     }
 
@@ -495,6 +499,7 @@ impl CameraSession {
         *lock(&self.seen_stops) = None;
         lock(&self.lens).clear();
         lock(&self.reported_missing).clear();
+        self.lut.forget();
         if let Some(l) = lock(&self.link).take() {
             tracing::warn!(camera = %l.client.addr, model = %l.model, why, "camera link dropped; it is looked up again on the next read");
         }
@@ -555,6 +560,7 @@ impl CameraSession {
                         not_applied_reason: BTreeMap::new(),
                         outside_changes: Vec::new(),
                         bluetooth: None,
+                        lut: None,
                     },
                     basis: Some(basis),
                 }
@@ -596,6 +602,21 @@ impl CameraSession {
         if let Some(end) = lens.end_position(focal, stop) {
             params.iris_range_pos = Some(end);
         }
+    }
+
+    /// The display LUT state of the linked camera (shading#47): `None` without a link or when no
+    /// LUT endpoint answered. A not-served endpoint is logged once, any other failure every read.
+    fn read_lut(&self) -> Option<bkshading_proto::lut::LutState> {
+        let link = lock(&self.link).clone()?;
+        let (state, misses) = self.lut.read(&link.client);
+        for (path, e) in &misses {
+            if not_served(e) {
+                self.note_missing(path, e);
+            } else {
+                self.note_endpoint_failure(path, e);
+            }
+        }
+        state
     }
 
     /// The focal length the lens memory is keyed by (`GET lens/zoom focalLength`): `Some(None)` =
@@ -676,6 +697,11 @@ impl CameraSession {
         }
         let mut reading = self.read_now();
         self.note_online_transition(&reading.state);
+        // shading#47: the display LUT is read on the plain read only (the read floor's cadence),
+        // never on a write's read-back.
+        if reading.state.online {
+            reading.state.lut = self.read_lut();
+        }
         // shading#46: a read while a write is in flight sees the relay's own half-done write.
         let in_flight = lock(&self.set_queue).in_flight();
         self.note_drift(&mut reading.state, !in_flight);
@@ -730,6 +756,7 @@ impl CameraSession {
             None => {
                 let mut reading = self.read_now();
                 self.note_online_transition(&reading.state);
+                carry_lut(cache.as_ref(), &mut reading.state);
                 // shading#46: this read comes before the drain's first write, so it is compared.
                 self.note_drift(&mut reading.state, true);
                 *cache = Some(CachedRead {
@@ -1346,6 +1373,7 @@ impl CameraSession {
             drift.rebase(&state.params, unsettled);
             state.outside_changes = drift.changes(std::time::Instant::now());
         }
+        carry_lut(cache.as_ref(), &mut state);
         *cache = Some(CachedRead {
             state: state.clone(),
             basis: reading.basis.clone(),
@@ -1357,7 +1385,7 @@ impl CameraSession {
 
 /// Whether an endpoint error means "this firmware does not serve it" (404/501), a fact to log
 /// once, rather than a failure.
-fn not_served(e: &RestError) -> bool {
+pub(crate) fn not_served(e: &RestError) -> bool {
     matches!(
         e,
         RestError::Status {
@@ -1365,6 +1393,14 @@ fn not_served(e: &RestError) -> bool {
             ..
         }
     )
+}
+
+/// shading#47: a read that does not read the LUT (a write's basis or read-back) keeps the cached
+/// read's LUT state while the camera stays online.
+fn carry_lut(cached: Option<&CachedRead>, state: &mut RelayState) {
+    if state.online {
+        state.lut = cached.and_then(|c| c.state.lut.clone());
+    }
 }
 
 /// Merges every present field of `req` into `acc` — a later SET's value wins — so the read-back

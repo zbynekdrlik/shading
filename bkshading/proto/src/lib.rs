@@ -10,6 +10,7 @@
 //!     (shading#45).
 //!   - [`ccp`] — the Blackmagic Camera Control Protocol packet codec (BLE, shading#45).
 //!   - [`control`] — whether the panel can control a camera, and why not (shading#14).
+//!   - [`lut`] — the camera's display LUT state and the check against the venue's (shading#47).
 //!   - [`layout`] — the venue's panel layout: block order and hidden blocks (shading#16).
 //!   - [`mapping`] — pure camera-value conversions (aperture grid, shutter angle, frame rate).
 //!   - [`rest`] — the Blackmagic camera REST API paths and JSON shapes (shading#6).
@@ -23,6 +24,7 @@ pub mod bluetooth;
 pub mod ccp;
 pub mod control;
 pub mod layout;
+pub mod lut;
 pub mod mapping;
 pub mod read;
 pub mod rest;
