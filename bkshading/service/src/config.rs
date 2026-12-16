@@ -208,6 +208,22 @@ impl ServiceConfig {
         Ok(cfg)
     }
 
+    /// shading#47: one problem per camera whose shutter is not checked (no `expected_shutter`, own
+    /// or venue-wide). `GET /api/status` lists them, so an unarmed check is a visible `warn` on
+    /// dcontroller's map instead of silence (12.12.2026: the alert existed, nobody had armed it).
+    pub fn shutter_check_problems(&self) -> Vec<String> {
+        self.cameras
+            .iter()
+            .filter(|c| c.expected_shutter.is_none())
+            .map(|c| {
+                format!(
+                    "shutter check off for {}: no expected_shutter in the service config",
+                    c.id
+                )
+            })
+            .collect()
+    }
+
     /// Issue 1431: a `visiting` camera is listed only once its relay registered, so it must name
     /// that relay by `register:<id>`; a plain address would make it a camera that never appears.
     fn validate(&self) -> anyhow::Result<()> {

@@ -163,7 +163,9 @@ async fn the_status_names_the_machine_and_its_state_54() {
     let dir = tempfile::tempdir().unwrap();
     let hits = Arc::new(Hits::default());
     let relay = stub_relay(hits.clone()).await;
-    let machine = "[machine]\nname = \"strih-snv\"\naddresses = [\"10.77.8.10\"]\n";
+    // shading#47: a healthy service has its shutter check armed (a top-level key, above [machine]).
+    let machine =
+        "expected_shutter = 100\n[machine]\nname = \"strih-snv\"\naddresses = [\"10.77.8.10\"]\n";
     let svc = service(
         config(relay, machine, &dir.path().join("absent.json")),
         ServicePower::open(Some(state_file(dir.path()))),
@@ -617,4 +619,47 @@ fn the_state_file_lives_next_to_the_layout_file_when_one_is_given_54() {
         Some(explicit.to_path_buf())
     );
     assert_eq!(state_path(None, None, None), None);
+}
+
+/// shading#47 (12.12.2026): the shutter alert existed but no venue config armed it, so a wrong
+/// shutter went on air with nothing on any screen. A camera without an expected shutter is now a
+/// problem on `/api/status` (health warn on dcontroller's map) that names the camera.
+#[tokio::test]
+async fn a_camera_without_an_expected_shutter_makes_the_status_warn_47() {
+    let dir = tempfile::tempdir().unwrap();
+    let relay = stub_relay(Arc::new(Hits::default())).await;
+    let machine = "[machine]\nname = \"strih-pp\"\naddresses = [\"10.77.8.202\"]\n";
+    let svc = service(
+        config(relay, machine, &dir.path().join("absent.json")),
+        ServicePower::open(Some(state_file(dir.path()))),
+    )
+    .await;
+    let (_, _, st) = call(svc.addr, reqwest::Method::GET, "/api/status", "").await;
+    assert_eq!(st["health"], "warn", "{st}");
+    let problems: Vec<&str> = st["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.contains("cam1") && p.contains("expected_shutter")),
+        "{st}"
+    );
+
+    // A camera's own key arms it as well as the venue-wide one.
+    let mut c = ServiceConfig::from_toml_str(&format!(
+        "{machine}\n[[camera]]\nid = \"cam1\"\nlabel = \"Cam 1\"\ntransport = \"cambox-relay\"\naddress = \"{relay}\"\nexpected_shutter = 60\n"
+    ))
+    .unwrap();
+    c.machine_file = dir.path().join("absent.json");
+    let svc = service(
+        Arc::new(c),
+        ServicePower::open(Some(state_file(dir.path()))),
+    )
+    .await;
+    let (_, _, st) = call(svc.addr, reqwest::Method::GET, "/api/status", "").await;
+    assert_eq!(st["health"], "ok", "{st}");
 }

@@ -165,7 +165,7 @@ async fn main() -> Result<()> {
     for cam in &config.cameras {
         match cam.expected_shutter {
             Some(s) => tracing::info!(camera = %cam.id, "shutter check: expected 1/{s}"),
-            None => tracing::info!(camera = %cam.id, "shutter check: off (no expected_shutter)"),
+            None => tracing::warn!(camera = %cam.id, "shutter check: off (no expected_shutter)"),
         }
     }
     {

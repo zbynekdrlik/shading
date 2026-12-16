@@ -518,8 +518,12 @@ UseDomains=no
 - **Service config `expected_shutter` (v0.2.19, shading#47, optional, additive).** The shutter a
   camera must run, as a denominator (`100` = 1/100 s): `expected_shutter = 100` in a `[[camera]]`
   block, or top-level (before the first table) as the venue-wide value; a camera's own key wins.
-  Absent everywhere = no check, nothing changes. `0` or a negative value is refused at load
-  (`--check-config` reports it). No value is built in.
+  Absent = that camera is not checked. `0` or a negative value is refused at load
+  (`--check-config` reports it). The binary has no built-in value; the example config
+  (`bkshading.example.toml`) carries `expected_shutter = 100`, the owner's value for both venues
+  (16.12.2026), and a visiting camera takes the venue-wide value too. Since v0.2.30 an unchecked camera is a
+  `GET /api/status` problem (`shutter check off for <id>: no expected_shutter in the service
+  config`, health `warn`) and a WARN line at start, so an unarmed check is never silent.
 - **`CameraView.expectedShutter` + `CameraView.shutterMismatch` (v0.2.19, shading#47, additive,
   `GET /api/cameras` and `/ws`).** `expectedShutter` is the effective `expected_shutter` (`null`
   without one); `shutterMismatch` is `true` when the camera's read `state.params.shutter` differs
