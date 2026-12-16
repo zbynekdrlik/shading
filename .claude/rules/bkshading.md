@@ -545,6 +545,26 @@ Bluetooth app was not connected (owner 16.12.2026) - never offer those as causes
   card is that much taller; it moves nothing between pushes). E2E `alerts.spec.js`; the
   stub relay's `/__state` replaces `params` WHOLE (spread the current params when changing one).
   `e2e-config.toml` sets `expected_shutter = 50` = the stub's shutter.
+- **The display-LUT alert (shading#47 LUT half, v0.2.31; the shutter half above).** No REST
+  endpoint names WHICH LUT is loaded: only `monitoring/{display}/displayLUT {enabled}` per name of
+  `monitoring/display`, plus `presets/active` (shown, never compared: owner, the preset is no
+  proxy). So the check is "LUT on/off per display", `expected_display_lut = { HDMI = true }`.
+  - Relay `transport/lut.rs` (`LutReader`): the display list once per link (a not-served list cached
+    empty, other failures retried), the per-display GETs and the preset on every PLAIN read
+    (`read_state` only). `read_back` and `write_basis` call `carry_lut` instead, so the write path
+    sends no LUT GET (it must answer inside the service's 10 s write client). `RelayState.lut`
+    (additive). BLE: `ble_read::ble_lut` from 1.15 `[selected, enabled]`, display `ble`, on only
+    when both are non-zero.
+  - Service: the camera's own table wins WHOLE (`{}` opts out), names compare without case,
+    `lut_mismatch` needs the display read; NOT a `/api/status` problem (opt-in, unlike the shutter:
+    the venue's LUT state is the owner's to state, the example config carries it commented out).
+    `merge_fresher` copies `lut_mismatch`. `monitor::lut_alert_transitions` = one WARN / one INFO.
+  - Panel: a second red span `data-role="lut-alert"` in the same `.alerts` line, and the read-only
+    `data-role="lut-info"` line in the SYS pane under Auto WB (fixed line box: the pane switch moves
+    nothing). Tests `proto/tests/lut_47.rs`, `relay/tests/lut_47.rs` (the fake camera's
+    `displays`/`display_lut`/`preset`; a display name is percent-encoded), the BLE case in
+    `relay/tests/ble_live_camera_45.rs`, `service/tests/lut_alert_47.rs`, two `alerts.spec.js` tests
+    (the stub STATE carries `lut` HDMI on, `e2e-config.toml` expects it).
 - Tests: `relay/tests/outside_change_46.rs` (fake camera; a 1 ms read floor makes every
   `read_state` real; the fake applies a PUT only AFTER its `put_delay`, so an in-flight read needs
   TWO PUTs -- iso fast, kelvin delayed -- and an unsettled read-back needs `iris_latency`; each
