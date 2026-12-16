@@ -79,10 +79,18 @@ fn garbage_too_many_events_and_a_bad_panel_id_are_refused() {
         Err(LifecycleRefusal::TooMany)
     );
     let exact = &many[..MAX_BATCH_EVENTS];
-    assert!(parse_batch(&format!(r#"{{"panel":"a","events":[{}]}}"#, exact.join(","))).is_ok());
+    assert!(parse_batch(&format!(
+        r#"{{"panel":"a","events":[{}]}}"#,
+        exact.join(",")
+    ))
+    .is_ok());
     for bad in ["", "a b", "a\nevent=forged", &"x".repeat(65)] {
         let body = serde_json::json!({"panel": bad, "events": []}).to_string();
-        assert_eq!(parse_batch(&body), Err(LifecycleRefusal::Invalid), "{bad:?}");
+        assert_eq!(
+            parse_batch(&body),
+            Err(LifecycleRefusal::Invalid),
+            "{bad:?}"
+        );
     }
     assert!(valid_panel_id("0f3a-9c"));
     assert!(valid_panel_id(&"x".repeat(64)));
