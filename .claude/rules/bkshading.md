@@ -532,7 +532,12 @@ writer: body, Bluetooth app, ATEM). Nothing logged it; the panel just "jumped".
   camera at load; must be > 0). `CameraView.expectedShutter` + `shutterMismatch` (pure
   `wire::shutter_mismatch`, both values known), copied in `merge_fresher` (derived from the relay
   state). `monitor::shutter_alert_transitions` = one WARN in, one INFO out. No built-in value: the
-  owner decides it per venue (#47).
+  owner decides it per venue (#47) -- owner 16.12.2026: `expected_shutter = 100` at both venues.
+  LESSON (12.12.2026 event): the alert shipped in v0.2.19 but neither strih config armed it, so
+  the wrong shutter still went on air unseen. An opt-in safety check needs a visible "off" state:
+  since v0.2.30 `ServiceConfig::shutter_check_problems` puts every unchecked camera on
+  `/api/status` (health `warn`) and logs a WARN at start. Arm a new venue's config in the same
+  deploy.
 - **Panel** `behave/alerts.rs` + one ALWAYS-present `.alerts` line above `.foot` (no layout shift):
   red `Uzávierka 1/60 — má byť 1/100`, amber `Zmenené mimo shadingu pred 3 min: ISO 1250 → 1000`
   (every kept change in the tooltip). The line adds 26 units to every card (the approved v4d

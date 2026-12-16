@@ -309,6 +309,7 @@ fn status_now(state: &AppState) -> bkshading_proto::rig::RigStatus {
         &bkshading_proto::rig::process_run_id(),
         &state.config.machine_file,
         state.config.machine.as_ref(),
+        &state.config.shutter_check_problems(),
     )
 }
 

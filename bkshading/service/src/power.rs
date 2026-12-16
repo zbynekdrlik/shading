@@ -155,13 +155,15 @@ impl ServicePower {
     }
 
     /// `GET /api/status`: the machine file is read at every call (mediabox may write it after the
-    /// service started).
+    /// service started). `config_problems` are the config's own (shading#47: an unarmed shutter
+    /// check), listed after the machine and state-file problems.
     pub fn status(
         &self,
         version: &str,
         run_id: &str,
         machine_file: &Path,
         machine_config: Option<&MachineConfig>,
+        config_problems: &[String],
     ) -> RigStatus {
         let path = machine_file.display().to_string();
         let file = bkshading_proto::rig::read_optional(machine_file)
@@ -172,6 +174,7 @@ impl ServicePower {
             "the service config's [machine]",
         );
         problems.extend(self.problem.clone());
+        problems.extend(config_problems.iter().cloned());
         RigStatus {
             app: APP.into(),
             version: version.into(),
