@@ -270,6 +270,7 @@ async fn serve(layout: LayoutStore) -> SocketAddr {
         live_tx: Arc::new(live_tx),
         registry,
         layout,
+        usage: bkshading::usage::UsageStore::memory(),
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

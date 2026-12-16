@@ -732,6 +732,28 @@ the house app stack airuleset#1333); mockup `docs/mockups/arrange-v1.html` appro
   test asserts a fully clean console. A click on a control under the
   ARRANGE cover must go through `page.mouse.click(x, y)` (a locator click fails actionability).
 
+## Per-control usage log (shading#43, v0.2.31, fleet rule airuleset#1450)
+- **A new control needs only its own `data-role`** (on itself or an ancestor that is NOT the card
+  `camera-block`); no recording code. `store/usage_io.rs` = ONE capture-phase `click`+`change`
+  listener on the document; the rules (which event counts, the queue) are `behave/usage.rs`; the
+  wire types, checks and summary are `proto/src/usage.rs`; the store is `service/src/usage.rs`.
+  A form field counts on `change` only (never twice, never its value: the PIN boxes are inputs).
+  A pointer-gesture-only element opts in with `data-usage` (the ARRANGE cover).
+- `usage.spec.js` fails any element of `CONTROL_SELECTOR` without its own `data-role`. The page
+  publishes the selector on `<html data-usage-controls>` and the E2E reads it from there: never
+  copy the selector into JS.
+- **sendBeacon sends `text/plain`**: `POST /api/usage` reads the body as a `String` and parses JSON
+  itself (an axum `Json` extractor would 415 the beacon). Refusals answer 200 `{"error":…}`.
+- Playwright traffic is `navigator.webdriver` = automation: `GET /api/usage` leaves it out,
+  `?include=automation` shows it apart. An E2E that waits for the 5 s flush polls the endpoint;
+  a beacon check does the use AND the hide in ONE `page.evaluate` (else the periodic flush can take
+  the use first) and filters `resourceType() === "ping"`.
+- The file `bkshading-usage.jsonl` sits beside `--layout-file` (`power::service_file_path`, shared
+  with the state file); each E2E instance gets its own `--usage-file`. Bounded: 10 000 rows /
+  64 MiB (`full`), 400-day prune at start and daily.
+- Live window: none recorded (design decision on #43); the card carries `data-tally` if the owner
+  later wants "used while on PGM".
+
 ## Workspace, version and release (shading#1)
 - Root `Cargo.toml` is a pure workspace: `members = ["bkshading/proto","bkshading/relay","bkshading/service","bkshading/panel"]`,
   `resolver = "2"`, camera-box's release profile (lto, codegen-units 1, strip). No root package.

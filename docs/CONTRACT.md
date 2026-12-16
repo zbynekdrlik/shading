@@ -573,6 +573,19 @@ UseDomains=no
     says it in its bar. A switched-off relay keeps `CameraView.control: camera-offline` (no new
     `ControlStatus` value); the panel reads the relay's `offlineReason: relay-off` for its text.
     While off, `previewLive` is `false` for every camera.
+- **The panel's per-control usage log (since v0.2.31, shading#43, additive; the fleet rule
+  airuleset#1450).** Two NEW routes on the service's port; every existing route keeps its shape.
+  - `POST /api/usage` takes the panel's batch `{"events": [{page, control, cam, kind, ts, day,
+    automation}]}` (read as JSON whatever the content type) and answers 200 `{stored, persisted}`,
+    or 200 `{"error": "malformed"|"too-many"|"invalid"|"full"}` for a refused batch (`full`:
+    10 000 distinct controls or a 64 MiB file).
+  - `GET /api/usage` answers `{retentionDays: 400, controls: [{page, control, cam, count, days,
+    first, last}]}`: the operators' uses per control, most used first. `?include=automation`
+    adds `automation: [...]`, the uses of a page under automation (Playwright), kept apart.
+  - The NEW file `bkshading-usage.jsonl` (one event per line) lives next to `--layout-file`, else
+    next to `--config` (`--usage-file` moves it); without any of the three the log is in memory
+    only. Lines older than 400 days are dropped when the service starts and once a day after. For camera-box: the
+    strih unit's state directory gets one more file the service writes; nothing to provision.
 
 ## Not shading's
 

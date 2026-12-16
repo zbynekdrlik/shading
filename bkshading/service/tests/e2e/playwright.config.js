@@ -32,6 +32,8 @@ const BLE_STUB_PORT = 8778;
 const BLE_SVC_PORT = 8779;
 const LAYOUT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "bkshading-e2e-layout-"));
 const layout = (name) => path.join(LAYOUT_DIR, `${name}.json`);
+// shading#43: each instance its own usage log (the default would be ONE file beside every layout).
+const usage = (name) => path.join(LAYOUT_DIR, `${name}-usage.jsonl`);
 const BIN = process.env.BKSHADING_BIN;
 if (!BIN) {
   throw new Error("BKSHADING_BIN must point to the built bkshading service binary");
@@ -63,25 +65,25 @@ module.exports = defineConfig({
       timeout: 20000,
     },
     {
-      command: `${BIN} --config ${config} --layout-file ${layout("main")}`,
+      command: `${BIN} --config ${config} --layout-file ${layout("main")} --usage-file ${usage("main")}`,
       url: `http://127.0.0.1:${SVC_PORT}/api/version`,
       reuseExistingServer: false,
       timeout: 30000,
     },
     {
-      command: `${BIN} --config ${previewConfig} --layout-file ${layout("preview")}`,
+      command: `${BIN} --config ${previewConfig} --layout-file ${layout("preview")} --usage-file ${usage("preview")}`,
       url: `http://127.0.0.1:${PREVIEW_SVC_PORT}/api/version`,
       reuseExistingServer: false,
       timeout: 30000,
     },
     {
-      command: `${BIN} --config ${arrangeConfig} --layout-file ${layout("arrange")}`,
+      command: `${BIN} --config ${arrangeConfig} --layout-file ${layout("arrange")} --usage-file ${usage("arrange")}`,
       url: `http://127.0.0.1:${ARRANGE_SVC_PORT}/api/version`,
       reuseExistingServer: false,
       timeout: 30000,
     },
     {
-      command: `${BIN} --config ${registerNextConfig} --layout-file ${layout("register-next")}`,
+      command: `${BIN} --config ${registerNextConfig} --layout-file ${layout("register-next")} --usage-file ${usage("register-next")}`,
       url: `http://127.0.0.1:${REGISTER_NEXT_SVC_PORT}/api/version`,
       reuseExistingServer: false,
       timeout: 30000,
@@ -93,7 +95,7 @@ module.exports = defineConfig({
       timeout: 20000,
     },
     {
-      command: `${BIN} --config ${freshConfig} --layout-file ${layout("fresh")}`,
+      command: `${BIN} --config ${freshConfig} --layout-file ${layout("fresh")} --usage-file ${usage("fresh")}`,
       url: `http://127.0.0.1:${FRESH_SVC_PORT}/api/version`,
       reuseExistingServer: false,
       timeout: 30000,
@@ -105,7 +107,7 @@ module.exports = defineConfig({
       timeout: 20000,
     },
     {
-      command: `${BIN} --config ${bleConfig} --layout-file ${layout("ble")}`,
+      command: `${BIN} --config ${bleConfig} --layout-file ${layout("ble")} --usage-file ${usage("ble")}`,
       url: `http://127.0.0.1:${BLE_SVC_PORT}/api/version`,
       reuseExistingServer: false,
       timeout: 30000,

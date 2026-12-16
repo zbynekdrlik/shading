@@ -210,6 +210,7 @@ pub fn Cover(id: String, block: NodeRef<html::Section>, ghost: Signal<bool>) -> 
         <div
             class="cover"
             data-role="cover"
+            data-usage=""
             on:pointerdown=on_down
             on:pointermove=on_move
             on:pointerup=move |e| end(e, true)

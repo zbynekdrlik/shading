@@ -15,6 +15,8 @@ pub fn App() -> impl IntoView {
     let store = Store::new(net::now_ms());
     provide_context(store);
     net::start(store);
+    // shading#43: every control's use, recorded generically (fleet rule airuleset#1450).
+    crate::store::usage_io::start();
     crate::components::arrange::end_on_page_hide(store);
 
     // shading#24: the per-device layout and colour mode, read once, put on <html> on every change.
