@@ -9,15 +9,17 @@
 //! log (design on shading#44).
 //!
 //! An event can arrive twice (a send whose answer was lost is sent again; a beacon carries the
-//! batch of a send in flight): an event with a `seq` is stored once per (panel, seq). And the
-//! endpoint is unauthenticated, so each client has a line budget ([`ClientBudget`]).
+//! batch of a send in flight): an event with a `seq` is stored once per (client, panel, seq). The
+//! client is part of the key because the post is unauthenticated and panel ids are listed by the
+//! GET: another LAN host must not silence a live panel by posting its seqs first (a real resend
+//! comes from the same client). And each client has a line budget ([`ClientBudget`]).
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use bkshading_proto::lifecycle::{event_wall_ms, LifecycleBatch, LifecycleList, LifecycleRecord};
 
-use crate::client_budget::{ClientBudget, LINES_PER_CLIENT_PER_WINDOW};
+use crate::client_budget::{ClientBudget, LIFECYCLE_LINES_PER_WINDOW};
 
 /// How many events `GET /api/panel/lifecycle` lists (the oldest go first).
 pub const KEPT_EVENTS: usize = 200;
@@ -52,7 +54,7 @@ struct State {
 }
 
 impl State {
-    /// Whether `seq` of `panel` was stored already.
+    /// Whether `seq` of `panel` (the key `"<client> <panel>"`) was stored already.
     fn seen(&self, panel: &str, seq: u64) -> bool {
         seq != 0 && self.seen.get(panel).is_some_and(|p| p.seqs.contains(&seq))
     }
@@ -89,7 +91,7 @@ pub struct LifecycleLog {
 
 impl Default for LifecycleLog {
     fn default() -> Self {
-        Self::with_budget(LINES_PER_CLIENT_PER_WINDOW)
+        Self::with_budget(LIFECYCLE_LINES_PER_WINDOW)
     }
 }
 
@@ -123,10 +125,11 @@ impl LifecycleLog {
     pub fn record(&self, batch: &LifecycleBatch, client: &str, now_ms: u64) -> Recorded {
         let mut st = self.lock();
         let mut in_batch = BTreeSet::new();
+        let key = format!("{client} {}", batch.panel);
         let fresh: Vec<_> = batch
             .events
             .iter()
-            .filter(|e| !st.seen(&batch.panel, e.seq) && (e.seq == 0 || in_batch.insert(e.seq)))
+            .filter(|e| !st.seen(&key, e.seq) && (e.seq == 0 || in_batch.insert(e.seq)))
             .collect();
         let duplicates = batch.events.len() - fresh.len();
         let admitted = self.budget.admit(client, fresh.len(), now_ms);
@@ -159,7 +162,7 @@ impl LifecycleLog {
                 stalled_ms: e.stalled_ms,
                 wall_gap_ms: e.wall_gap_ms,
             });
-            st.mark(&batch.panel, e.seq, now_ms);
+            st.mark(&key, e.seq, now_ms);
         }
         if duplicates > 0 {
             tracing::debug!(

@@ -79,24 +79,25 @@ fn flush() {
         leptos::logging::log!("[lifecycle] no AbortController, send skipped, events kept");
         return;
     };
+    // Aborted after SEND_TIMEOUT_MS: a hung request must not hold the queue (Err = kept).
+    let abort = ctrl.clone();
+    let Ok(timer) = set_timeout_with_handle(
+        move || abort.abort(),
+        Duration::from_millis(SEND_TIMEOUT_MS),
+    ) else {
+        leptos::logging::log!("[lifecycle] no abort timer, send skipped, events kept");
+        return;
+    };
     let Some(events) = QUEUE.with_borrow_mut(LifecycleQueue::start_send) else {
+        timer.clear();
         return;
     };
     log_drops();
     let text = body(&panel(), age_ms(), events);
     spawn_local(async move {
-        // Aborted after SEND_TIMEOUT_MS: a hung request must not hold the queue (Err = kept).
-        let abort = ctrl.clone();
-        let timer = set_timeout_with_handle(
-            move || abort.abort(),
-            Duration::from_millis(SEND_TIMEOUT_MS),
-        )
-        .ok();
         let signal = ctrl.signal();
         let answer = net::fetch_text("POST", LIFECYCLE_URL, Some(text), Some(&signal)).await;
-        if let Some(t) = timer {
-            t.clear();
-        }
+        timer.clear();
         let kept = match answer {
             Ok(a) if a.status == 200 => {
                 let refusal = serde_json::from_str::<serde_json::Value>(&a.text)

@@ -231,12 +231,18 @@ test("a freeze while a send hangs beacons its events too, the service stores eac
   /** @type {null | (() => void)} */
   let release = null;
   let held = 0;
+  /** @type {any} */
+  let heldAnswer = null;
   await page.route("**/api/panel/lifecycle", async (route) => {
     if (held === 0 && isSend(route.request())) {
       held += 1;
       await new Promise((r) => {
         release = () => r(undefined);
       });
+      // The service's own answer to the late POST: it must name the beaconed events duplicates.
+      const response = await route.fetch();
+      heldAnswer = await response.json();
+      return route.fulfill({ response });
     }
     return route.continue();
   });
@@ -270,7 +276,9 @@ test("a freeze while a send hangs beacons its events too, the service stores eac
       intervals: [100],
     })
     .toBe(true);
-  await page.waitForTimeout(1000); // the held POST's answer and any later send are in
+  // The held POST reached the service after the beacon: its events were skipped as resends.
+  await expect.poll(() => heldAnswer, { timeout: 15000, intervals: [100] }).not.toBeNull();
+  expect(heldAnswer.duplicates, JSON.stringify(heldAnswer)).toBeGreaterThanOrEqual(1);
   const events = await eventsOf(page, id);
   const seqs = events.map((e) => e.seq);
   expect(new Set(seqs).size, `stored twice: ${JSON.stringify(seqs)}`).toBe(seqs.length);

@@ -805,17 +805,22 @@ keeps no log, so hidden vs frozen vs socket-down could not be told apart.
 - **Each event is delivered once (review of #44).** A send whose answer got lost is sent again, and
   a beacon also carries the batch of a POST still in flight (`LifecycleQueue::beacon_events`: a
   freeze or pagehide while a POST hangs must not lose it). So every event has its page's `seq`
-  (from 1) and the service stores a (panel, seq) once (`service/src/lifecycle.rs`, 512 seqs per
-  panel, 256 panels). `seq` 0 (an older panel) is never deduplicated. No AbortController = no send
-  (the events stay queued): a POST is never sent without its 10 s abort.
+  (from 1) and the service stores a (client, panel, seq) once (`service/src/lifecycle.rs`, 512
+  seqs per key, 256 keys; the client is in the key because the GET lists panel ids and another
+  LAN host must not silence a live panel by posting its seqs first). `seq` 0 (an older panel) is
+  never deduplicated. No AbortController or no abort timer = no send (the events stay queued): a
+  POST is never sent without its 10 s abort.
 - **Unauthenticated posts are bounded** (`service/src/client_budget.rs`, both `/api/panel/lifecycle`
   and `/api/usage`): a body over 64 KiB = 200 `{"error":"too-large"}` unread (`http::capped_body`,
   the `Body` extractor + `to_bytes` with a limit, never `DefaultBodyLimit`, whose 413 Chromium logs
-  as a console error); 120 lines per client IP per minute (lifecycle events + refusal WARNs; usage
-  rows). The extra is dropped and counted; the window's end logs ONE WARN with the count, seen at
-  the next post of any client. E2E note: every Playwright page is 127.0.0.1, so a spec that makes
-  more than ~120 lifecycle events a minute against ONE service instance would see drops
-  (`lifecycle.spec.js` 5x in a row stays under it).
+  as a console error); per client per minute, lifecycle 200 lines (events + refusal WARNs) and
+  usage 500 rows = each the largest batch the panel itself sends (`proto::*::MAX_BATCH_EVENTS`), so
+  the panel's own replay after an outage is never cut (a 120 cap would have lost 380 queued uses
+  for good: the panel does not resend `dropped`). The extra is dropped and counted; the window's
+  end logs ONE WARN with the count, seen at the next post of any client. The client
+  (`client_budget::client_of`) is the peer IP, or for a LOOPBACK peer (cloudflared on the strih)
+  the IP in `CF-Connecting-IP`; a LAN peer's header is ignored. Without that every remote panel
+  shared the tunnel's one budget. E2E note: every Playwright page is 127.0.0.1 with no header.
 - `ws-closed` only for a socket that had opened (`behave::lifecycle::socket_event`): a failed
   reconnect attempt every 15 s during an outage would push the events that explain it out of
   the 100-event queue.
@@ -826,6 +831,9 @@ keeps no log, so hidden vs frozen vs socket-down could not be told apart.
   tick more than 10 s late on the monotonic clock on a page that stayed VISIBLE. Both carry
   `stalledMs` (monotonic gap) + `wallGapMs`. A gap with a hidden moment is never a stall: Chrome
   throttles hidden timers to 1/min on purpose and that would flood the 200-event list.
+  UNVERIFIED on Windows: `sleep` needs `performance.now()` to stand still in a suspend (true on
+  Linux/macOS Chrome); if Windows Chrome's clock runs on, a visible notebook's sleep reads `stall`
+  (with `wallGapMs` ~ `stalledMs`) and a hidden one's nothing.
 - A kind word the service does not know (a newer panel) is kept as sent (`LifecycleKind::Other`,
   cleaned to `[a-z0-9-]`, 32 chars: it goes into a journal line), never `unknown`.
 - Not the usage log: `/api/usage` means "a person operated a control" (counted, 400-day file).

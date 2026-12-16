@@ -385,10 +385,10 @@ async fn a_body_over_64_kib_is_refused_with_200_too_large() {
     assert_eq!(v["stored"], 0, "{v}");
 }
 
-/// shading#44 review: one client stores at most 120 uses a minute; the rest are dropped and
-/// counted in the answer.
+/// shading#44 review: one client stores at most 500 uses a minute (the panel's outage queue, so
+/// its own replay always fits); the rest are dropped and counted in the answer.
 #[tokio::test]
-async fn a_client_over_120_uses_a_minute_has_the_rest_dropped() {
+async fn a_client_over_500_uses_a_minute_has_the_rest_dropped() {
     let store = UsageStore::memory();
     let addr = serve(store.clone()).await;
     let http = reqwest::Client::new();
@@ -403,7 +403,7 @@ async fn a_client_over_120_uses_a_minute_has_the_rest_dropped() {
         .unwrap()
     };
     let mut answers = Vec::new();
-    for n in [100, 30] {
+    for n in [480, 30] {
         let v: serde_json::Value = http
             .post(&url)
             .body(batch(n))
@@ -418,10 +418,10 @@ async fn a_client_over_120_uses_a_minute_has_the_rest_dropped() {
     assert_eq!(
         answers,
         [
-            serde_json::json!({"stored": 100, "persisted": false}),
+            serde_json::json!({"stored": 480, "persisted": false}),
             serde_json::json!({"stored": 20, "persisted": false, "dropped": 10}),
         ]
     );
     let s = store.summary(false);
-    assert_eq!(s.controls[0].count, 120, "only the admitted uses count");
+    assert_eq!(s.controls[0].count, 500, "only the admitted uses count");
 }

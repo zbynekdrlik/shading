@@ -22,11 +22,11 @@ use bkshading_proto::usage::{
     MAX_CONTROL_KEYS, USAGE_RETENTION_DAYS,
 };
 
-use crate::client_budget::{ClientBudget, LINES_PER_CLIENT_PER_WINDOW};
+use crate::client_budget::{ClientBudget, USAGE_LINES_PER_WINDOW};
 use crate::layout::atomic_write;
 
 fn usage_budget() -> ClientBudget {
-    ClientBudget::new("usage", LINES_PER_CLIENT_PER_WINDOW)
+    ClientBudget::new("usage", USAGE_LINES_PER_WINDOW)
 }
 
 /// The usage file's name, next to the layout file (else the config file).

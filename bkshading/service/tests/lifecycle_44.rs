@@ -225,7 +225,7 @@ async fn a_garbage_body_is_refused_with_200_and_stores_nothing() {
 
 #[test]
 fn the_list_keeps_the_last_200_events_oldest_first() {
-    // 300 events from one client: past the 120-a-minute budget, so this log has a larger one.
+    // 300 events from one client: past the 200-a-minute budget, so this log has a larger one.
     let log = LifecycleLog::with_budget(1_000);
     let events: Vec<_> = (0..150)
         .map(|i| ev(LifecycleKind::Visible, i, None))
@@ -477,4 +477,51 @@ async fn a_newer_panels_kind_and_a_sleep_reach_the_journal_and_the_list() {
         "{}",
         lines[1]
     );
+}
+
+/// shading#44 review: the dedupe key holds the client. Panel ids are listed by the GET, so
+/// another LAN host posting a live panel's seqs first must not silence that panel's real events.
+#[test]
+fn another_client_posting_a_panels_seqs_does_not_silence_that_panel() {
+    let log = LifecycleLog::new();
+    let spoof = log.record(
+        &batch("p1", vec![seq_ev(LifecycleKind::Stall, 1)]),
+        "10.0.0.66",
+        1_000,
+    );
+    assert_eq!(spoof.stored, 1);
+    let real = log.record(
+        &batch("p1", vec![seq_ev(LifecycleKind::Start, 1)]),
+        "10.0.0.1",
+        2_000,
+    );
+    assert_eq!((real.stored, real.duplicates), (1, 0));
+}
+
+/// shading#44 review: the remote panels come through the Cloudflare tunnel, whose cloudflared
+/// connects over loopback; each counts as the client the tunnel names. A LAN peer's header is
+/// not trusted.
+#[test]
+fn a_tunnel_client_is_the_one_cloudflare_names_only_over_loopback() {
+    use bkshading::client_budget::client_of;
+    let loopback: SocketAddr = "127.0.0.1:40000".parse().unwrap();
+    let lan: SocketAddr = "10.77.9.50:40000".parse().unwrap();
+    assert_eq!(client_of(loopback, Some("203.0.113.7")), "203.0.113.7");
+    assert_eq!(client_of(loopback, Some(" 2001:db8::1 ")), "2001:db8::1");
+    assert_eq!(client_of(loopback, Some("not-an-ip")), "127.0.0.1");
+    assert_eq!(client_of(loopback, None), "127.0.0.1");
+    assert_eq!(client_of(lan, Some("203.0.113.7")), "10.77.9.50");
+}
+
+/// shading#44 review: the default budget is the largest batch the panel sends (a beacon = the
+/// outage queue + the send in flight), so the panel's own replay after an outage is never cut.
+#[test]
+fn the_default_budget_takes_a_whole_beacon_after_an_outage() {
+    let log = LifecycleLog::new();
+    let full: Vec<_> = (1..=bkshading_proto::lifecycle::MAX_BATCH_EVENTS as u64)
+        .map(|i| seq_ev(LifecycleKind::Visible, i))
+        .collect();
+    let n = full.len();
+    let got = log.record(&batch("p1", full), "10.0.0.1", 1_000);
+    assert_eq!((got.stored, got.dropped), (n, 0));
 }

@@ -2,22 +2,35 @@
 //! review): `POST /api/panel/lifecycle` writes one journal line per event and `POST /api/usage`
 //! one file row per use, and anything on the venue LAN can post. A client past its budget in the
 //! current window gets its extra lines dropped and counted; the window's end logs ONE WARN with
-//! the count (seen at the next post of any client, so a flood never floods the journal with its
-//! own warnings).
+//! the count (written at the next post of any client, so a flood never floods the journal with
+//! its own warnings).
+//!
+//! Each budget is the largest batch the panel itself can send (its outage queue), so one replay
+//! after an outage always fits: a lifecycle event or a usage row the panel queued is never
+//! dropped by its own resend.
 
 use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Mutex;
 
 /// The budget's window.
 pub const BUDGET_WINDOW_MS: u64 = 60_000;
 
-/// Lines one client may write per [`BUDGET_WINDOW_MS`] (lifecycle events, usage rows; a refusal
-/// line counts as one).
-pub const LINES_PER_CLIENT_PER_WINDOW: usize = 120;
+/// Journal lines one client may write per [`BUDGET_WINDOW_MS`] on `POST /api/panel/lifecycle`
+/// (events, and a refusal's WARN as one): the most one batch carries (a beacon = the outage queue
+/// plus the batch of a send in flight).
+pub const LIFECYCLE_LINES_PER_WINDOW: usize = bkshading_proto::lifecycle::MAX_BATCH_EVENTS;
+
+/// Rows one client may store per [`BUDGET_WINDOW_MS`] on `POST /api/usage` (and a refusal's
+/// WARN as one): the most one batch carries (the panel's outage queue).
+pub const USAGE_LINES_PER_WINDOW: usize = bkshading_proto::usage::MAX_BATCH_EVENTS;
 
 /// The most bytes one post body may carry (the lifecycle and usage posts). Larger is refused with
 /// 200 `{"error": "too-large"}` before it is parsed.
 pub const MAX_POST_BODY_BYTES: usize = 64 * 1024;
+
+/// The header Cloudflare's tunnel names the real client in.
+pub const CF_CLIENT_HEADER: &str = "cf-connecting-ip";
 
 #[derive(Debug, Clone, Copy)]
 struct Window {
@@ -74,11 +87,23 @@ impl ClientBudget {
         w.dropped += n - admitted;
         admitted
     }
+
+    /// Whether `client` may write one more line (a refusal's WARN) at `now_ms`.
+    pub fn line(&self, client: &str, now_ms: u64) -> bool {
+        self.admit(client, 1, now_ms) == 1
+    }
 }
 
-/// The client key of a peer: its IP address (`ip:port` loses the port; anything else as is).
-pub fn client_key(peer: &str) -> String {
-    peer.parse::<std::net::SocketAddr>()
-        .map(|a| a.ip().to_string())
-        .unwrap_or_else(|_| peer.to_string())
+/// The client a post counts against: the peer's IP, or, when the peer is this host (the
+/// Cloudflare tunnel's `cloudflared` runs on the strih and connects over loopback), the IP the
+/// tunnel names in [`CF_CLIENT_HEADER`]. Only a loopback peer is trusted with the header: a LAN
+/// host that sends it is still counted as itself. Without it every remote panel would share the
+/// tunnel's one budget.
+pub fn client_of(peer: SocketAddr, cf_client: Option<&str>) -> String {
+    if peer.ip().is_loopback() {
+        if let Some(ip) = cf_client.and_then(|h| h.trim().parse::<IpAddr>().ok()) {
+            return ip.to_string();
+        }
+    }
+    peer.ip().to_string()
 }
