@@ -108,15 +108,17 @@ pub fn router(state: AppState) -> Router {
 /// `GET /api/usage` (shading#43): per control (page, control, camera) the count, the distinct
 /// days, the first and the last use; the operators' only, the automation's apart on
 /// `?include=automation`.
-async fn get_usage(
-    State(state): State<AppState>,
-    Query(q): Query<UsageQuery>,
-) -> Json<bkshading_proto::usage::UsageSummary> {
-    Json(
-        state
-            .usage
-            .summary(q.include.as_deref() == Some("automation")),
-    )
+async fn get_usage(State(state): State<AppState>, Query(q): Query<UsageQuery>) -> Response {
+    let include = q.include.as_deref() == Some("automation");
+    // The summary shares a lock with the append (a file write, a daily prune): off the workers.
+    let store = state.usage.clone();
+    match tokio::task::spawn_blocking(move || store.summary(include)).await {
+        Ok(summary) => Json(summary).into_response(),
+        Err(e) => {
+            tracing::error!(error = %e, "usage: the summary task failed");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -151,11 +153,14 @@ async fn post_usage(
 /// The pure decision of `POST /api/usage`: a refused batch is an ANSWER, 200 with its word
 /// (Chromium logs every 4xx as a console error, the panel's console must stay clean).
 pub fn usage_post_response(store: &UsageStore, body: &str, peer: &str) -> Response {
-    match bkshading_proto::usage::parse_batch(body) {
-        Ok(batch) => {
-            let rec = store.record(&batch, peer);
-            Json(serde_json::json!({ "stored": rec.stored, "persisted": rec.persisted }))
-                .into_response()
+    let recorded = bkshading_proto::usage::parse_batch(body)
+        .and_then(|batch| store.record(&batch, peer, crate::usage::now_ms()));
+    match recorded {
+        Ok(rec) => Json(serde_json::json!({ "stored": rec.stored, "persisted": rec.persisted }))
+            .into_response(),
+        // `full` is logged once per streak by the store.
+        Err(refusal @ bkshading_proto::usage::UsageRefusal::Full) => {
+            Json(serde_json::json!({ "error": refusal.text() })).into_response()
         }
         Err(refusal) => {
             tracing::warn!(

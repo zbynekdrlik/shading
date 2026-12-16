@@ -15,7 +15,8 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 
 use crate::behave::usage::{
-    kind_for, local_day, UsageQueue, CARD_SELECTOR, CONTROL_SELECTOR, FLUSH_MS, USAGE_URL,
+    kind_for, local_day, UsageQueue, CARD_SELECTOR, CONTROL_SELECTOR, FLUSH_MS, SELECTOR_ATTR,
+    USAGE_URL,
 };
 
 thread_local! {
@@ -132,6 +133,9 @@ pub fn start() {
         return;
     };
     let Some(doc) = window.document() else { return };
+    if let Some(html) = doc.document_element() {
+        let _ = html.set_attribute(SELECTOR_ATTR, CONTROL_SELECTOR);
+    }
     // Capture phase: a handler that stops the event's propagation never hides a use.
     for event in ["click", "change"] {
         listen(&doc, event, true, Closure::new(record));

@@ -24,6 +24,10 @@ pub const USAGE_RETENTION_MS: u64 = USAGE_RETENTION_DAYS * 24 * 60 * 60 * 1000;
 /// The most events one batch may carry (the panel sends every 5 s; a human does not click 100/s).
 pub const MAX_BATCH_EVENTS: usize = 500;
 
+/// The most distinct (automation, page, control, camera) rows the summary keeps. The panel has
+/// ~100 controls x 8 cameras; a batch that would pass the cap is refused.
+pub const MAX_CONTROL_KEYS: usize = 10_000;
+
 /// The longest page, control or camera id accepted.
 pub const MAX_ID_LEN: usize = 96;
 
@@ -73,6 +77,9 @@ pub enum UsageRefusal {
     TooMany,
     /// An event has an empty / too long / control-character id, a bad day or no time.
     Invalid,
+    /// The log is full ([`MAX_CONTROL_KEYS`] distinct controls, or the file at its size cap):
+    /// a looping or foreign sender cannot fill the service's disk or memory.
+    Full,
 }
 
 impl UsageRefusal {
@@ -82,6 +89,7 @@ impl UsageRefusal {
             UsageRefusal::Malformed => "malformed",
             UsageRefusal::TooMany => "too-many",
             UsageRefusal::Invalid => "invalid",
+            UsageRefusal::Full => "full",
         }
     }
 }
@@ -198,6 +206,32 @@ impl UsageAggregate {
         }
         acc.count += 1;
         acc.days.insert(e.day.clone());
+    }
+
+    /// How many distinct rows the summary holds.
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    /// How many rows the batch would add.
+    pub fn new_keys(&self, events: &[UsageEvent]) -> usize {
+        let mut new = BTreeSet::new();
+        for e in events {
+            let key = (
+                e.automation,
+                e.page.clone(),
+                e.control.clone(),
+                e.cam.clone(),
+            );
+            if !self.rows.contains_key(&key) {
+                new.insert(key);
+            }
+        }
+        new.len()
     }
 
     fn rows(&self, automation: bool) -> Vec<UsageRow> {

@@ -36,6 +36,18 @@ pub fn state_path(
     layout_file: Option<&Path>,
     config: Option<&Path>,
 ) -> Option<PathBuf> {
+    service_file_path(explicit, layout_file, config, DEFAULT_STATE_FILE)
+}
+
+/// Where one of the service's own writable files goes: `explicit` when given, else `name` in the
+/// layout file's directory, else in the config file's, else `None`. The state file (shading#54)
+/// and the usage log (shading#43) follow it.
+pub fn service_file_path(
+    explicit: Option<&Path>,
+    layout_file: Option<&Path>,
+    config: Option<&Path>,
+    name: &str,
+) -> Option<PathBuf> {
     if let Some(p) = explicit {
         return Some(p.to_path_buf());
     }
@@ -43,7 +55,7 @@ pub fn state_path(
     // a root-owned config and `--layout-file` in its StateDirectory (live strih-pp 15.12.2026).
     let beside = layout_file.or(config)?;
     let dir = beside.parent().unwrap_or_else(|| Path::new(""));
-    Some(dir.join(DEFAULT_STATE_FILE))
+    Some(dir.join(name))
 }
 
 /// The optional `[machine]` table (shading#54): the machine's rig name and its IPv4 addresses

@@ -12,8 +12,11 @@ use bkshading::http::{router, AppState};
 use bkshading::layout::LayoutStore;
 use bkshading::preview::store::PreviewStore;
 use bkshading::registry::RelayRegistry;
-use bkshading::usage::{load_events, usage_path, UsageStore, DEFAULT_USAGE_FILE};
-use bkshading_proto::usage::{UsageBatch, UsageEvent, UsageKind, USAGE_RETENTION_MS};
+use bkshading::usage::{load_events, usage_path, UsageStore, DEFAULT_USAGE_FILE, PRUNE_EVERY_MS};
+use bkshading_proto::usage::{
+    UsageBatch, UsageEvent, UsageKind, UsageRefusal, MAX_BATCH_EVENTS, MAX_CONTROL_KEYS,
+    USAGE_RETENTION_MS,
+};
 use bkshading_proto::wire::Aggregate;
 
 const NOW: u64 = 1_800_000_000_000;
@@ -84,16 +87,19 @@ fn a_batch_is_appended_and_survives_a_restart_while_old_lines_are_pruned() {
     );
     assert!(store.summary(true).controls.is_empty());
 
-    let rec = store.record(
-        &UsageBatch {
-            events: vec![
-                ev("iso-inc", Some("cam1"), NOW, false),
-                ev("iso-inc", Some("cam1"), NOW + 10, false),
-                ev("pane-sys", Some("cam1"), NOW + 20, true),
-            ],
-        },
-        "test",
-    );
+    let rec = store
+        .record(
+            &UsageBatch {
+                events: vec![
+                    ev("iso-inc", Some("cam1"), NOW, false),
+                    ev("iso-inc", Some("cam1"), NOW + 10, false),
+                    ev("pane-sys", Some("cam1"), NOW + 20, true),
+                ],
+            },
+            "test",
+            NOW,
+        )
+        .unwrap();
     assert_eq!((rec.stored, rec.persisted), (3, true));
     assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), 3);
 
@@ -116,14 +122,91 @@ fn a_batch_is_appended_and_survives_a_restart_while_old_lines_are_pruned() {
 fn a_store_without_a_file_counts_in_memory() {
     let store = UsageStore::open(None, NOW);
     assert_eq!(store.path(), None);
-    let rec = store.record(
-        &UsageBatch {
-            events: vec![ev("x", None, NOW, false)],
-        },
-        "t",
-    );
+    let rec = store
+        .record(
+            &UsageBatch {
+                events: vec![ev("x", None, NOW, false)],
+            },
+            "t",
+            NOW,
+        )
+        .unwrap();
     assert_eq!((rec.stored, rec.persisted), (1, false));
     assert_eq!(store.summary(false).controls[0].count, 1);
+}
+
+#[test]
+fn a_last_line_without_newline_never_glues_onto_the_next_append() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(DEFAULT_USAGE_FILE);
+    let first = ev("iso-inc", Some("cam1"), NOW, false);
+    std::fs::write(&path, line(&first).trim_end()).unwrap();
+    let store = UsageStore::open(Some(path.clone()), NOW);
+    store
+        .record(
+            &UsageBatch {
+                events: vec![ev("iso-dec", Some("cam1"), NOW + 1, false)],
+            },
+            "t",
+            NOW + 1,
+        )
+        .unwrap();
+    let again = UsageStore::open(Some(path.clone()), NOW + 2);
+    assert_eq!(
+        again.summary(false).controls.len(),
+        2,
+        "both lines read back"
+    );
+}
+
+#[test]
+fn a_running_service_prunes_once_a_day() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(DEFAULT_USAGE_FILE);
+    let store = UsageStore::open(Some(path.clone()), NOW);
+    let batch = |control: &str, ts| UsageBatch {
+        events: vec![ev(control, None, ts, false)],
+    };
+    store.record(&batch("old", NOW), "t", NOW).unwrap();
+    // 400 days and 2 later, past the daily prune: the old use leaves the summary and the file.
+    let later = NOW + USAGE_RETENTION_MS + 2 * PRUNE_EVERY_MS;
+    store.record(&batch("new", later), "t", later).unwrap();
+    let rows = store.summary(false).controls;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].control, "new");
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(!text.contains("\"old\""), "{text}");
+}
+
+#[test]
+fn the_log_refuses_a_batch_past_its_row_cap() {
+    let store = UsageStore::memory();
+    let many: Vec<UsageEvent> = (0..MAX_CONTROL_KEYS)
+        .map(|i| ev(&format!("c{i}"), None, NOW, false))
+        .collect();
+    for chunk in many.chunks(MAX_BATCH_EVENTS) {
+        store
+            .record(
+                &UsageBatch {
+                    events: chunk.to_vec(),
+                },
+                "t",
+                NOW,
+            )
+            .unwrap();
+    }
+    let known = UsageBatch {
+        events: vec![ev("c0", None, NOW + 1, false)],
+    };
+    assert!(
+        store.record(&known, "t", NOW).is_ok(),
+        "a known row still counts"
+    );
+    let fresh = UsageBatch {
+        events: vec![ev("one-more", None, NOW, false)],
+    };
+    assert_eq!(store.record(&fresh, "t", NOW), Err(UsageRefusal::Full));
+    assert_eq!(UsageRefusal::Full.text(), "full");
 }
 
 async fn serve(usage: UsageStore) -> SocketAddr {

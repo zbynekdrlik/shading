@@ -9,10 +9,15 @@
 use bkshading_proto::usage::{UsageBatch, UsageEvent, UsageKind, MAX_BATCH_EVENTS};
 
 /// The elements a person operates. A click or change inside one is a use of the control whose
-/// `data-role` is on it or its nearest ancestor.
+/// `data-role` is on it or its nearest ancestor. `[data-usage]` opts in an element that is
+/// operated by pointer gestures only (the ARRANGE drag cover: the click after its drag counts).
+/// The page publishes it on `<html data-usage-controls>` so the E2E checks the same set.
 pub const CONTROL_SELECTOR: &str = "button, input, select, textarea, a[href], summary, \
      [role=button], [role=tab], [role=radio], [role=checkbox], [role=switch], [role=menuitem], \
-     [role=option]";
+     [role=option], [data-usage]";
+
+/// The `<html>` attribute carrying [`CONTROL_SELECTOR`].
+pub const SELECTOR_ATTR: &str = "data-usage-controls";
 
 /// The camera card: a control inside it is recorded with the card's camera (`data-id`).
 pub const CARD_SELECTOR: &str = "[data-role=\"camera-block\"]";

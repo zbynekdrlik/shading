@@ -5,8 +5,9 @@
 //! (`--usage-file` overrides), the same place as the layout and the on/off state: the service's own
 //! writable files live together. One event per line, append-only, so a crash or a power cut loses at
 //! most the line being written; a torn or foreign line is skipped (and counted) at load. Lines older
-//! than [`USAGE_RETENTION_DAYS`] are dropped when the file loads (the file is rewritten atomically
-//! then). The summary is kept in memory ([`UsageAggregate`]), built at load and updated per batch.
+//! than [`USAGE_RETENTION_DAYS`] are dropped when the file loads and once a day after (the file is
+//! rewritten atomically then). The log is bounded: [`MAX_CONTROL_KEYS`] rows and [`MAX_FILE_BYTES`].
+//! The summary is kept in memory ([`UsageAggregate`]), built at load and updated per batch.
 //! The rules (checks, retention, the summary) are `bkshading_proto::usage`.
 //!
 //! The usage log is telemetry about the panel, not rig state: it stays shading-local (not in the
@@ -17,8 +18,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use bkshading_proto::usage::{
-    is_expired, valid_event, UsageAggregate, UsageBatch, UsageEvent, UsageSummary,
-    USAGE_RETENTION_DAYS,
+    is_expired, valid_event, UsageAggregate, UsageBatch, UsageEvent, UsageRefusal, UsageSummary,
+    MAX_CONTROL_KEYS, USAGE_RETENTION_DAYS,
 };
 
 use crate::layout::atomic_write;
@@ -33,13 +34,16 @@ pub fn usage_path(
     layout_file: Option<&Path>,
     config: Option<&Path>,
 ) -> Option<PathBuf> {
-    if let Some(p) = explicit {
-        return Some(p.to_path_buf());
-    }
-    let beside = layout_file.or(config)?;
-    let dir = beside.parent().unwrap_or_else(|| Path::new(""));
-    Some(dir.join(DEFAULT_USAGE_FILE))
+    crate::power::service_file_path(explicit, layout_file, config, DEFAULT_USAGE_FILE)
 }
+
+/// The file's size cap: a batch that would pass it is refused (`full`). ~100 bytes an event, so
+/// ~600 000 uses, far above a venue's 400 days.
+pub const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// How often a running service drops the uses past the retention (file and summary), besides at
+/// start: a service may run for months.
+pub const PRUNE_EVERY_MS: u64 = 24 * 60 * 60 * 1000;
 
 /// Wall-clock ms since the epoch (the retention cut at load).
 pub fn now_ms() -> u64 {
@@ -95,8 +99,86 @@ pub struct UsageStore {
 
 struct Inner {
     path: Option<PathBuf>,
-    /// Held across the append and the summary update, so the two never disagree.
-    agg: Mutex<UsageAggregate>,
+    state: Mutex<State>,
+}
+
+#[derive(Default)]
+struct State {
+    agg: UsageAggregate,
+    /// The file's size as last known (the cap).
+    file_bytes: u64,
+    /// The file does not end in a newline (a torn line a failed prune left): the next append
+    /// starts with one, so it never glues onto the torn line.
+    needs_newline: bool,
+    /// When the next retention prune runs (ms).
+    next_prune_ms: u64,
+    /// The append is failing: logged once per streak.
+    append_failing: bool,
+    /// The log is full: logged once per streak.
+    full: bool,
+}
+
+/// The file's events and the state built from them, pruned at `now_ms`. `None` = not readable.
+fn load_state(path: &Path, now_ms: u64) -> Option<State> {
+    let text = match std::fs::read(path) {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            tracing::info!(file = %path.display(), "usage: no file yet, starting empty");
+            String::new()
+        }
+        Err(e) => {
+            tracing::error!(
+                file = %path.display(),
+                error = %e,
+                "usage: file not readable; the usage log lives in memory only so the file is \
+                 never overwritten (fix its permissions and restart)"
+            );
+            return None;
+        }
+    };
+    let loaded = load_events(&text, now_ms);
+    let mut state = State {
+        file_bytes: text.len() as u64,
+        needs_newline: !text.is_empty() && !text.ends_with('\n'),
+        next_prune_ms: now_ms.saturating_add(PRUNE_EVERY_MS),
+        ..State::default()
+    };
+    for e in &loaded.kept {
+        state.agg.add(e);
+    }
+    if loaded.expired > 0 || loaded.broken > 0 {
+        // Rewrite with the kept lines only: the retention holds and a torn line is gone.
+        let rewrite = lines_of(&loaded.kept)
+            .and_then(|text| atomic_write(path, &text).map(|()| text.len() as u64));
+        match rewrite {
+            Ok(bytes) => {
+                state.file_bytes = bytes;
+                state.needs_newline = false;
+                tracing::info!(
+                    file = %path.display(),
+                    expired = loaded.expired,
+                    broken = loaded.broken,
+                    retention_days = USAGE_RETENTION_DAYS,
+                    "usage: pruned"
+                );
+            }
+            Err(e) => tracing::error!(
+                file = %path.display(),
+                error = %e,
+                expired = loaded.expired,
+                broken = loaded.broken,
+                "usage: prune rewrite failed, the file keeps its old lines"
+            ),
+        }
+    }
+    tracing::info!(
+        file = %path.display(),
+        events = loaded.kept.len(),
+        rows = state.agg.len(),
+        bytes = state.file_bytes,
+        "usage: loaded"
+    );
+    Some(state)
 }
 
 impl UsageStore {
@@ -110,57 +192,14 @@ impl UsageStore {
             );
             return Self::memory();
         };
-        let text = match std::fs::read(&path) {
-            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                tracing::info!(file = %path.display(), "usage: no file yet, starting empty");
-                String::new()
-            }
-            Err(e) => {
-                tracing::error!(
-                    file = %path.display(),
-                    error = %e,
-                    "usage: file not readable; the usage log lives in memory only so the file is \
-                     never overwritten (fix its permissions and restart)"
-                );
-                return Self::memory();
-            }
-        };
-        let loaded = load_events(&text, now_ms);
-        let mut agg = UsageAggregate::new();
-        for e in &loaded.kept {
-            agg.add(e);
-        }
-        if loaded.expired > 0 || loaded.broken > 0 {
-            // Rewrite with the kept lines only: the retention holds and a torn line does not
-            // glue onto the next append.
-            match lines_of(&loaded.kept).and_then(|text| atomic_write(&path, &text)) {
-                Ok(()) => tracing::info!(
-                    file = %path.display(),
-                    expired = loaded.expired,
-                    broken = loaded.broken,
-                    retention_days = USAGE_RETENTION_DAYS,
-                    "usage: pruned"
-                ),
-                Err(e) => tracing::error!(
-                    file = %path.display(),
-                    error = %e,
-                    expired = loaded.expired,
-                    broken = loaded.broken,
-                    "usage: prune rewrite failed, the file keeps its old lines"
-                ),
-            }
-        }
-        tracing::info!(
-            file = %path.display(),
-            events = loaded.kept.len(),
-            "usage: loaded"
-        );
-        UsageStore {
-            inner: Arc::new(Inner {
-                path: Some(path),
-                agg: Mutex::new(agg),
-            }),
+        match load_state(&path, now_ms) {
+            Some(state) => UsageStore {
+                inner: Arc::new(Inner {
+                    path: Some(path),
+                    state: Mutex::new(state),
+                }),
+            },
+            None => Self::memory(),
         }
     }
 
@@ -169,7 +208,10 @@ impl UsageStore {
         UsageStore {
             inner: Arc::new(Inner {
                 path: None,
-                agg: Mutex::new(UsageAggregate::new()),
+                state: Mutex::new(State {
+                    next_prune_ms: u64::MAX,
+                    ..State::default()
+                }),
             }),
         }
     }
@@ -179,35 +221,86 @@ impl UsageStore {
         self.inner.path.as_deref()
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, UsageAggregate> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         // A poisoned lock means a panic elsewhere while holding it; the summary is only ever
-        // added to, so it stays usable.
-        self.inner.agg.lock().unwrap_or_else(|p| p.into_inner())
+        // added to or rebuilt whole, so it stays usable.
+        self.inner.state.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Appends a checked batch to the file and the summary. A failed append is logged and the
-    /// events still count in memory (the panel's flush is fire-and-forget).
-    pub fn record(&self, batch: &UsageBatch, peer: &str) -> Recorded {
-        let mut agg = self.lock();
-        let persisted = match &self.inner.path {
-            Some(path) if !batch.events.is_empty() => match append(path, &batch.events) {
-                Ok(()) => true,
-                Err(e) => {
-                    tracing::warn!(
-                        peer,
-                        file = %path.display(),
-                        error = %e,
-                        events = batch.events.len(),
-                        "usage: append failed, the events count in memory only"
-                    );
-                    false
+    /// Appends a checked batch to the file and the summary at `now_ms`, or refuses it when the
+    /// log is full. A failed append is logged (once per streak) and the events still count in
+    /// memory (the panel's flush is fire-and-forget). Runs the daily prune when it is due.
+    pub fn record(
+        &self,
+        batch: &UsageBatch,
+        peer: &str,
+        now_ms: u64,
+    ) -> Result<Recorded, UsageRefusal> {
+        let mut st = self.lock();
+        if now_ms >= st.next_prune_ms {
+            if let Some(path) = &self.inner.path {
+                match load_state(path, now_ms) {
+                    Some(fresh) => *st = fresh,
+                    None => st.next_prune_ms = now_ms.saturating_add(PRUNE_EVERY_MS),
                 }
-            },
+            }
+        }
+        let text = lines_of(&batch.events).map_err(|_| UsageRefusal::Malformed)?;
+        let new_keys = st.agg.new_keys(&batch.events);
+        let over_keys = st.agg.len() + new_keys > MAX_CONTROL_KEYS;
+        let over_bytes =
+            self.inner.path.is_some() && st.file_bytes + text.len() as u64 + 1 > MAX_FILE_BYTES;
+        if over_keys || over_bytes {
+            if !st.full {
+                tracing::warn!(
+                    peer,
+                    rows = st.agg.len(),
+                    new_keys,
+                    file_bytes = st.file_bytes,
+                    "usage: log full, batches refused until it has room (logged once)"
+                );
+                st.full = true;
+            }
+            return Err(UsageRefusal::Full);
+        }
+        if st.full {
+            tracing::info!(peer, "usage: log has room again");
+            st.full = false;
+        }
+        let persisted = match &self.inner.path {
+            Some(path) if !batch.events.is_empty() => {
+                let lead = if st.needs_newline { "\n" } else { "" };
+                match append(path, lead, &text) {
+                    Ok(()) => {
+                        st.file_bytes += (lead.len() + text.len()) as u64;
+                        st.needs_newline = false;
+                        if st.append_failing {
+                            tracing::info!(peer, file = %path.display(), "usage: append works again");
+                            st.append_failing = false;
+                        }
+                        true
+                    }
+                    Err(e) => {
+                        if !st.append_failing {
+                            tracing::warn!(
+                                peer,
+                                file = %path.display(),
+                                error = %e,
+                                events = batch.events.len(),
+                                "usage: append failed, the events count in memory only (logged \
+                                 once until it works again)"
+                            );
+                            st.append_failing = true;
+                        }
+                        false
+                    }
+                }
+            }
             Some(_) => true,
             None => false,
         };
         for e in &batch.events {
-            agg.add(e);
+            st.agg.add(e);
         }
         tracing::debug!(
             peer,
@@ -215,15 +308,15 @@ impl UsageStore {
             persisted,
             "usage: batch recorded"
         );
-        Recorded {
+        Ok(Recorded {
             stored: batch.events.len(),
             persisted,
-        }
+        })
     }
 
     /// The per-control summary; the automation rows only when asked.
     pub fn summary(&self, include_automation: bool) -> UsageSummary {
-        self.lock().summary(include_automation)
+        self.lock().agg.summary(include_automation)
     }
 }
 
@@ -236,13 +329,12 @@ fn lines_of(events: &[UsageEvent]) -> std::io::Result<String> {
     Ok(text)
 }
 
-/// One write of every line of the batch (append mode: each write lands at the end).
-fn append(path: &Path, events: &[UsageEvent]) -> std::io::Result<()> {
-    let text = lines_of(events)?;
+/// One write of the batch's lines (append mode: each write lands at the end).
+fn append(path: &Path, lead: &str, text: &str) -> std::io::Result<()> {
     let mut file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(path)?;
-    file.write_all(text.as_bytes())?;
+    file.write_all(format!("{lead}{text}").as_bytes())?;
     file.flush()
 }

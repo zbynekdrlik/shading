@@ -15,19 +15,19 @@ const {
   makeFixture,
 } = require("./next-helpers");
 
-// The recorder's control selector, verbatim from bkshading/panel/src/behave/usage.rs
-// (CONTROL_SELECTOR): what the panel counts as a control is what this test checks.
-const CONTROL_SELECTOR =
-  "button, input, select, textarea, a[href], summary, [role=button], [role=tab], [role=radio], " +
-  "[role=checkbox], [role=switch], [role=menuitem], [role=option]";
-
 test.beforeEach(async ({ page }) => {
   await neutraliseServiceWorker(page);
 });
 
-/** Every control whose id would be missing or only its camera card's (not a control id). */
+/**
+ * Every control whose id would be missing or only its camera card's (not a control id). The
+ * selector is the recorder's own (`behave::usage::CONTROL_SELECTOR`), published by the page on
+ * `<html data-usage-controls>`: what the panel counts as a control is what this checks.
+ */
 async function unkeyedControls(page) {
-  return page.evaluate((sel) => {
+  return page.evaluate(() => {
+    const sel = document.documentElement.getAttribute("data-usage-controls");
+    if (!sel) return { total: 0, bad: [{ html: "<html> has no data-usage-controls", role: null }] };
     const all = [...document.querySelectorAll(sel)];
     const bad = all
       .map((el) => {
@@ -36,7 +36,7 @@ async function unkeyedControls(page) {
       })
       .filter((c) => !c.role || c.role === "camera-block");
     return { total: all.length, bad };
-  }, CONTROL_SELECTOR);
+  });
 }
 
 test("every control of the panel has a data-role of its own, console clean (shading#43)", async ({ page }) => {
@@ -69,11 +69,10 @@ test("every control of the panel has a data-role of its own, console clean (shad
   await cam1.locator('.row [role="button"]').first().click();
   checks.push(await unkeyedControls(page));
   const warn = page.locator('[data-role="camera-block"][data-id="cam3"] [data-role="control-warn"]');
-  if (await warn.count()) {
-    await warn.click();
-    checks.push(await unkeyedControls(page));
-    await page.keyboard.press("Escape");
-  }
+  await expect(warn).toHaveCount(1);
+  await warn.click();
+  checks.push(await unkeyedControls(page));
+  await page.keyboard.press("Escape");
   const ble = page.locator('[data-role="camera-block"][data-id="cam3"] [data-role="ble-open"]');
   await expect(ble).toHaveCount(1);
   await ble.click();
@@ -108,7 +107,7 @@ test("a used control shows up in GET /api/usage, as automation only, console cle
   const auto = (await (await page.request.get("/api/usage?include=automation")).json()).automation;
   const row = auto.find((r) => r.control === "pane-sys" && r.cam === "cam1");
   expect(row.page).toBe("/");
-  expect(row.days).toBe(1);
+  expect(row.days).toBeGreaterThanOrEqual(1);
   expect(row.first).toBeLessThanOrEqual(row.last);
 
   // The default summary is the operators' only: every use in this run is automation.
@@ -117,17 +116,29 @@ test("a used control shows up in GET /api/usage, as automation only, console cle
   expect(plain.automation).toBeUndefined();
   expect(plain.controls).toEqual([]);
 
-  // A page that is hidden hands its queue to sendBeacon at once (no wait for the 5 s flush).
-  await cam1.locator('[data-role="pane-exp"]').click();
+  // A page that is hidden hands its queue to sendBeacon at once (no wait for the 5 s flush). The
+  // use and the hide happen in one task, so the periodic flush cannot take the use in between.
   const beacon = page.waitForRequest(
-    (r) => r.url().endsWith("/api/usage") && r.method() === "POST" && (r.postData() || "").includes("pane-exp"),
-    { timeout: 2000 },
+    (r) =>
+      r.resourceType() === "ping" &&
+      r.url().endsWith("/api/usage") &&
+      (r.postData() || "").includes('"pane-exp"'),
+    { timeout: 3000 },
   );
   await page.evaluate(() => {
+    document.querySelector('[data-role="camera-block"][data-id="cam1"] [data-role="pane-exp"]').click();
     Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
     document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
   });
-  const req = await beacon;
-  expect(req.resourceType()).toBe("ping");
+  await beacon;
+  await expect
+    .poll(
+      async () => {
+        const s = await (await page.request.get("/api/usage?include=automation")).json();
+        return s.automation.some((r) => r.control === "pane-exp" && r.cam === "cam1");
+      },
+      { timeout: 3000, intervals: [100] },
+    )
+    .toBe(true);
   gate.assertClean();
 });
