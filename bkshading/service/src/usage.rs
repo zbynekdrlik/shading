@@ -22,7 +22,12 @@ use bkshading_proto::usage::{
     MAX_CONTROL_KEYS, USAGE_RETENTION_DAYS,
 };
 
+use crate::client_budget::{ClientBudget, USAGE_LINES_PER_WINDOW};
 use crate::layout::atomic_write;
+
+fn usage_budget() -> ClientBudget {
+    ClientBudget::new("usage", USAGE_LINES_PER_WINDOW)
+}
 
 /// The usage file's name, next to the layout file (else the config file).
 pub const DEFAULT_USAGE_FILE: &str = "bkshading-usage.jsonl";
@@ -100,6 +105,8 @@ pub struct UsageStore {
 struct Inner {
     path: Option<PathBuf>,
     state: Mutex<State>,
+    /// Rows per client per minute (the post is unauthenticated, shading#44 review).
+    budget: ClientBudget,
 }
 
 #[derive(Default)]
@@ -197,6 +204,7 @@ impl UsageStore {
                 inner: Arc::new(Inner {
                     path: Some(path),
                     state: Mutex::new(state),
+                    budget: usage_budget(),
                 }),
             },
             None => Self::memory(),
@@ -212,8 +220,14 @@ impl UsageStore {
                     next_prune_ms: u64::MAX,
                     ..State::default()
                 }),
+                budget: usage_budget(),
             }),
         }
+    }
+
+    /// The per-client row budget (`POST /api/usage` admits a batch's events through it).
+    pub fn budget(&self) -> &ClientBudget {
+        &self.inner.budget
     }
 
     /// The file the events are appended to, if any.

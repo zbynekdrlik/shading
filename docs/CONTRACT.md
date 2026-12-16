@@ -622,6 +622,12 @@ UseDomains=no
     automation}]}` (read as JSON whatever the content type) and answers 200 `{stored, persisted}`,
     or 200 `{"error": "malformed"|"too-many"|"invalid"|"full"}` for a refused batch (`full`:
     10 000 distinct controls or a 64 MiB file).
+  - Since v0.2.33 (shading#44 review): a body over 64 KiB is refused with 200
+    `{"error": "too-large"}` unread, and one client stores at most 500 uses a minute (the panel's
+    own outage queue, so its replay always fits); the rest of a batch is dropped and counted
+    (`{stored, persisted, dropped}`), with ONE WARN per minute that dropped any (written at the
+    next post of any client). A client is the peer's IP, or, for a peer on the service's own host
+    (the Cloudflare tunnel's `cloudflared`), the IP in its `CF-Connecting-IP` header.
   - `GET /api/usage` answers `{retentionDays: 400, controls: [{page, control, cam, count, days,
     first, last}]}`: the operators' uses per control, most used first. `?include=automation`
     adds `automation: [...]`, the uses of a page under automation (Playwright), kept apart.
@@ -629,6 +635,33 @@ UseDomains=no
     next to `--config` (`--usage-file` moves it); without any of the three the log is in memory
     only. Lines older than 400 days are dropped when the service starts and once a day after. For camera-box: the
     strih unit's state directory gets one more file the service writes; nothing to provision.
+- **The panel's page-lifecycle log (since v0.2.33, shading#44, additive).** Two NEW routes on the
+  service's port; every existing route keeps its shape. No file, nothing for camera-box to provision.
+  - `POST /api/panel/lifecycle` takes `{"panel": <random page id>, "ageMs": <page age at send>,
+    "events": [{kind, ageMs, seq?, stalledMs?, wallGapMs?}]}` (read as JSON whatever the content
+    type; `kind` one of `start`, `visible`, `hidden`, `ws-open`, `ws-closed`, `freeze`, `resume`,
+    `pagehide`, `stall`, `sleep`; a word the service does not know is kept as sent, only
+    `[a-z0-9-]`, at most 32 characters). `seq` is the event's number on its page (from 1); an
+    event whose (client, panel, seq) the service already stored is skipped (a resend), `seq`
+    absent or 0 is never skipped. `stalledMs` / `wallGapMs` are a `stall`'s or `sleep`'s gap between two clock
+    ticks on the page's monotonic clock and on the wall clock (`sleep` = the wall clock moved
+    more than 10 s further than the monotonic one: the machine was suspended, or its clock set).
+  - It answers 200 `{stored}` (+ `duplicates`, `dropped` when any), or 200
+    `{"error": "malformed"|"too-many"|"invalid"|"too-large"}`. No authentication, like
+    `POST /api/usage` (the venue LAN is the trust boundary): a body over 64 KiB is `too-large`
+    unread, and one client (as for `/api/usage`) gets at most 200 journal lines a minute
+    (events and refusals; 200 = the largest batch the panel sends); the rest is dropped and
+    counted (`dropped`), with ONE WARN per minute that dropped any (written at the next post).
+    `sleep` relies on the browser's monotonic clock standing still in a suspend: true for Chrome
+    on Linux and macOS, UNVERIFIED on Windows (there a suspend may read as `stall`, or nothing
+    for a hidden page).
+  - The service writes ONE INFO line per event to its log (journal on strih): `panel lifecycle
+    panel=<id> client=<ip> event=<kind> seq=<n> age_ms=<n> [stalled_ms=<n> wall_gap_ms=<n>]
+    ago_ms=<n>`.
+  - `GET /api/panel/lifecycle` answers `{kept: 200, events: [{atMs, receivedMs, panel, client,
+    kind, ageMs, seq?, stalledMs?, wallGapMs?}]}`, the last 200 events in memory, in arrival
+    order (gone at restart; a beacon can overtake a send in flight, `atMs` is the event's own
+    time).
 
 ## Not shading's
 

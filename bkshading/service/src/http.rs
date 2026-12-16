@@ -30,8 +30,10 @@ use rust_embed::RustEmbed;
 use tokio::sync::watch;
 
 use crate::aggregator::{aggregate_with_camera_update, Aggregator, ForwardError};
+use crate::client_budget::{client_of, ClientBudget, CF_CLIENT_HEADER, MAX_POST_BODY_BYTES};
 use crate::config::{CameraConfig, ServiceConfig};
 use crate::layout::{LayoutStore, SaveError};
+use crate::lifecycle::LifecycleLog;
 use crate::preview::store::{wall_clock_ms, PreviewStore};
 use crate::registry::{announced_address, valid_relay_id, Registration, RelayRegistry};
 use crate::usage::UsageStore;
@@ -58,6 +60,8 @@ pub struct AppState {
     pub layout: LayoutStore,
     /// The panel's per-control usage log (shading#43): `POST`/`GET /api/usage`.
     pub usage: UsageStore,
+    /// The panels' page-lifecycle log (shading#44): `POST`/`GET /api/panel/lifecycle`.
+    pub lifecycle: LifecycleLog,
 }
 
 /// The operator panel (shading#16, Leptos CSR): Trunk's `bkshading/panel/dist/`, embedded at build
@@ -95,6 +99,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/relays/register", post(register_relay))
         .route("/api/layout", get(get_layout).put(put_layout))
         .route("/api/usage", get(get_usage).post(post_usage))
+        .route(
+            bkshading_proto::lifecycle::LIFECYCLE_URL,
+            get(get_lifecycle).post(post_lifecycle),
+        )
         .route("/ws", get(ws_upgrade))
         // shading#16's switch: the panel moved from /next/ to /.
         .route("/next", get(to_panel))
@@ -126,17 +134,57 @@ struct UsageQuery {
     include: Option<String>,
 }
 
+/// The client a panel post counts against (`client_budget::client_of`: the peer's IP, or the
+/// Cloudflare tunnel's named client when the peer is loopback).
+fn post_client(peer: std::net::SocketAddr, headers: &axum::http::HeaderMap) -> String {
+    client_of(
+        peer,
+        headers.get(CF_CLIENT_HEADER).and_then(|v| v.to_str().ok()),
+    )
+}
+
+/// The body of an unauthenticated panel post, at most [`MAX_POST_BODY_BYTES`] (shading#44
+/// review): a larger or unreadable body is the refusal `too-large`, a body that is not UTF-8
+/// `malformed`. Both are answers (200 `{error}`), never a 4xx (Chromium logs every 4xx as a
+/// console error). The refusal's WARN line counts against the client's line `budget`. `Err` is
+/// the answer to send.
+pub async fn capped_body(
+    body: axum::body::Body,
+    budget: &ClientBudget,
+    client: &str,
+    what: &str,
+) -> Result<String, Box<Response>> {
+    let refuse = |word: &'static str| {
+        if budget.line(client, wall_clock_ms()) {
+            tracing::warn!(client, refusal = word, "{what}: post refused");
+        }
+        Box::new(Json(serde_json::json!({ "error": word })).into_response())
+    };
+    let bytes = axum::body::to_bytes(body, MAX_POST_BODY_BYTES)
+        .await
+        .map_err(|_| refuse("too-large"))?;
+    String::from_utf8(bytes.to_vec()).map_err(|_| refuse("malformed"))
+}
+
 /// `POST /api/usage` (shading#43): a batch of the panel's control uses. The body is read as JSON
 /// whatever its content type: the panel's `sendBeacon` on page hide sends `text/plain`.
 async fn post_usage(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
-    body: String,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Body,
 ) -> Response {
+    let client = post_client(peer, &headers);
+    let body = match capped_body(body, state.usage.budget(), &client, "usage").await {
+        Ok(text) => text,
+        Err(refusal) => return *refusal,
+    };
     // The append writes a file: off the async workers.
     let store = state.usage.clone();
-    match tokio::task::spawn_blocking(move || usage_post_response(&store, &body, &peer.to_string()))
-        .await
+    match tokio::task::spawn_blocking(move || {
+        usage_post_response(&store, &body, &peer.to_string(), &client)
+    })
+    .await
     {
         Ok(resp) => resp,
         Err(e) => {
@@ -151,24 +199,93 @@ async fn post_usage(
 }
 
 /// The pure decision of `POST /api/usage`: a refused batch is an ANSWER, 200 with its word
-/// (Chromium logs every 4xx as a console error, the panel's console must stay clean).
-pub fn usage_post_response(store: &UsageStore, body: &str, peer: &str) -> Response {
-    let recorded = bkshading_proto::usage::parse_batch(body)
-        .and_then(|batch| store.record(&batch, peer, crate::usage::now_ms()));
+/// (Chromium logs every 4xx as a console error, the panel's console must stay clean). A client
+/// over its row budget has its extra events dropped (`dropped` in the answer, one WARN per
+/// window).
+pub fn usage_post_response(store: &UsageStore, body: &str, peer: &str, client: &str) -> Response {
+    let now = crate::usage::now_ms();
+    let mut dropped = 0;
+    let recorded = bkshading_proto::usage::parse_batch(body).and_then(|mut batch| {
+        let admitted = store.budget().admit(client, batch.events.len(), now);
+        dropped = batch.events.len() - admitted;
+        batch.events.truncate(admitted);
+        store.record(&batch, peer, now)
+    });
     match recorded {
-        Ok(rec) => Json(serde_json::json!({ "stored": rec.stored, "persisted": rec.persisted }))
-            .into_response(),
+        Ok(rec) => {
+            let mut answer =
+                serde_json::json!({ "stored": rec.stored, "persisted": rec.persisted });
+            if dropped > 0 {
+                answer["dropped"] = dropped.into();
+            }
+            Json(answer).into_response()
+        }
         // `full` is logged once per streak by the store.
         Err(refusal @ bkshading_proto::usage::UsageRefusal::Full) => {
             Json(serde_json::json!({ "error": refusal.text() })).into_response()
         }
         Err(refusal) => {
-            tracing::warn!(
-                peer,
-                refusal = refusal.text(),
-                bytes = body.len(),
-                "usage: batch refused"
-            );
+            if store.budget().line(client, now) {
+                tracing::warn!(
+                    peer,
+                    refusal = refusal.text(),
+                    bytes = body.len(),
+                    "usage: batch refused"
+                );
+            }
+            Json(serde_json::json!({ "error": refusal.text() })).into_response()
+        }
+    }
+}
+
+/// `GET /api/panel/lifecycle` (shading#44): the last panel lifecycle events, oldest first.
+async fn get_lifecycle(State(state): State<AppState>) -> Response {
+    Json(state.lifecycle.list()).into_response()
+}
+
+/// `POST /api/panel/lifecycle` (shading#44): a batch of a panel's page transitions. The body is
+/// read as JSON whatever its content type: the panel's `sendBeacon` on hide/freeze sends
+/// `text/plain`.
+async fn post_lifecycle(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Body,
+) -> Response {
+    let client = post_client(peer, &headers);
+    match capped_body(body, state.lifecycle.budget(), &client, "panel lifecycle").await {
+        Ok(text) => lifecycle_post_response(&state.lifecycle, &text, &client),
+        Err(refusal) => *refusal,
+    }
+}
+
+/// The pure decision of `POST /api/panel/lifecycle`: a refused batch is an ANSWER, 200 with its
+/// word (Chromium logs every 4xx as a console error, the panel's console must stay clean). The
+/// answer is `{stored}`, with `duplicates` (already stored, by panel + seq) and `dropped` (over
+/// the client's line budget) when there are any.
+pub fn lifecycle_post_response(log: &LifecycleLog, body: &str, client: &str) -> Response {
+    let now = wall_clock_ms();
+    match bkshading_proto::lifecycle::parse_batch(body) {
+        Ok(batch) => {
+            let rec = log.record(&batch, client, now);
+            let mut answer = serde_json::json!({ "stored": rec.stored });
+            if rec.duplicates > 0 {
+                answer["duplicates"] = rec.duplicates.into();
+            }
+            if rec.dropped > 0 {
+                answer["dropped"] = rec.dropped.into();
+            }
+            Json(answer).into_response()
+        }
+        Err(refusal) => {
+            if log.budget().line(client, now) {
+                tracing::warn!(
+                    client,
+                    refusal = refusal.text(),
+                    bytes = body.len(),
+                    "panel lifecycle: batch refused"
+                );
+            }
             Json(serde_json::json!({ "error": refusal.text() })).into_response()
         }
     }

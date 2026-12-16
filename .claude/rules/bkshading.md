@@ -787,6 +787,70 @@ the house app stack airuleset#1333); mockup `docs/mockups/arrange-v1.html` appro
 - Live window: none recorded (design decision on #43); the card carries `data-tally` if the owner
   later wants "used while on PGM".
 
+## Panel page-lifecycle log (shading#44, v0.2.33)
+Why: 12.12.2026 the grading notebook's panel went silent at 17:09:35 (no request at all) and Chrome
+keeps no log, so hidden vs frozen vs socket-down could not be told apart.
+- Wire `proto/src/lifecycle.rs`, rules `panel/src/behave/lifecycle.rs` (queue, `StallWatch`, page
+  id), glue `panel/src/store/lifecycle_io.rs` (started in `app.rs` BEFORE `net::start`; `net.rs`
+  calls `lifecycle_io::socket(open)` from the socket's open/close), service `service/src/lifecycle.rs`.
+- Read it: `journalctl -u bkshading-service | grep "panel lifecycle"` (one INFO line per event,
+  `ago_ms` = how long before the receive it happened) or `GET /api/panel/lifecycle` (last 200,
+  memory only). The page's id is on `<html data-panel-id>`; random per page load.
+- A queued event is placed on the service clock by the batch's `ageMs` (page age at send):
+  `atMs = received - (batch.ageMs - event.ageMs)`. Events made while the service is unreachable
+  are kept (100, newest win) and sent with the next send (retry every 5 s, one send at a time,
+  aborted after 10 s so a half-open link cannot hold the queue); hidden / freeze / pagehide go by
+  `sendBeacon` (text/plain, read as a String like `/api/usage`). GET lists in ARRIVAL order (a
+  beacon can overtake a send in flight); `atMs` is the event's own time.
+- **Each event is delivered once (review of #44).** A send whose answer got lost is sent again, and
+  a beacon also carries the batch of a POST still in flight (`LifecycleQueue::beacon_events`: a
+  freeze or pagehide while a POST hangs must not lose it). So every event has its page's `seq`
+  (from 1) and the service stores a (client, panel, seq) once (`service/src/lifecycle.rs`, 512
+  seqs per key, 256 keys; the client is in the key because the GET lists panel ids and another
+  LAN host must not silence a live panel by posting its seqs first). `seq` 0 (an older panel) is
+  never deduplicated. No AbortController or no abort timer = no send (the events stay queued): a
+  POST is never sent without its 10 s abort.
+- **Unauthenticated posts are bounded** (`service/src/client_budget.rs`, both `/api/panel/lifecycle`
+  and `/api/usage`): a body over 64 KiB = 200 `{"error":"too-large"}` unread (`http::capped_body`,
+  the `Body` extractor + `to_bytes` with a limit, never `DefaultBodyLimit`, whose 413 Chromium logs
+  as a console error); per client per minute, lifecycle 200 lines (events + refusal WARNs) and
+  usage 500 rows = each the largest batch the panel itself sends (`proto::*::MAX_BATCH_EVENTS`), so
+  the panel's own replay after an outage is never cut (a 120 cap would have lost 380 queued uses
+  for good: the panel does not resend `dropped`). The extra is dropped and counted; the window's
+  end logs ONE WARN with the count, seen at the next post of any client. The client
+  (`client_budget::client_of`) is the peer IP, or for a LOOPBACK peer (cloudflared on the strih)
+  the IP in `CF-Connecting-IP`; a LAN peer's header is ignored. Without that every remote panel
+  shared the tunnel's one budget. E2E note: every Playwright page is 127.0.0.1 with no header.
+- `ws-closed` only for a socket that had opened (`behave::lifecycle::socket_event`): a failed
+  reconnect attempt every 15 s during an outage would push the events that explain it out of
+  the 100-event queue.
+- The tick (`conn::TICK_MS`) gap is measured on BOTH clocks (`StallWatch::tick(perf_now,
+  Date.now)`) and reported as observed, never a guessed cause: `sleep` = the wall clock moved more
+  than 10 s further than the monotonic one (the monotonic clock stops while the machine is
+  suspended; also a wall clock set forward), reported whatever the visibility; else `stall` = a
+  tick more than 10 s late on the monotonic clock on a page that stayed VISIBLE. Both carry
+  `stalledMs` (monotonic gap) + `wallGapMs`. A gap with a hidden moment is never a stall: Chrome
+  throttles hidden timers to 1/min on purpose and that would flood the 200-event list.
+  UNVERIFIED on Windows: `sleep` needs `performance.now()` to stand still in a suspend (true on
+  Linux/macOS Chrome); if Windows Chrome's clock runs on, a visible notebook's sleep reads `stall`
+  (with `wallGapMs` ~ `stalledMs`) and a hidden one's nothing.
+- A kind word the service does not know (a newer panel) is kept as sent (`LifecycleKind::Other`,
+  cleaned to `[a-z0-9-]`, 32 chars: it goes into a journal line), never `unknown`.
+- Not the usage log: `/api/usage` means "a person operated a control" (counted, 400-day file).
+- E2E `lifecycle.spec.js`: `page.routeWebSocket(/\/ws$/, ws => ws.connectToServer())` keeps the
+  real service and lets the test `close()` the page side = a socket drop; the panel reconnects
+  after 1 s. Freeze/resume are synthetic `Event("freeze")`/`Event("resume")` on `document`: CDP
+  `Page.setWebLifecycleState {state: "frozen"}` does nothing to a visible page (headless Chromium
+  is always visible; probed 16.12.2026).
+  - Stall / sleep: an init script adds a test-set offset to `Performance.prototype.now` and
+    `Date.now` (wasm-bindgen reads both at call time); +20 s on both = stall, +1 h on the wall
+    clock only = sleep. Wait until `performance.now() > 1500` first (the watch needs two ticks).
+    NOT `page.clock`: with it installed the page's time did not flow between the test's own polls
+    (probed 16.12.2026), so no tick ran.
+  - The outage: `route.abort("aborted")` on the normal POSTs (`resourceType() === "fetch"`);
+    Chromium logs nothing for it, while a 503 or `abort("failed")` logs "Failed to load resource"
+    (probed 16.12.2026), which the console gate would rightly fail.
+
 ## Workspace, version and release (shading#1)
 - Root `Cargo.toml` is a pure workspace: `members = ["bkshading/proto","bkshading/relay","bkshading/service","bkshading/panel"]`,
   `resolver = "2"`, camera-box's release profile (lto, codegen-units 1, strip). No root package.
@@ -2303,3 +2367,15 @@ cert info, token file, TlsState, start), acme.rs (+ acme/double.rs, acme/tests.r
 - Tests: `relay/tests/rig_status_54.rs` (fake camera `seen()` count proves no read while off),
   `service/tests/rig_status_54.rs` (counting stub relay + tally), panel E2E `theme.spec.js`
   "switched off in dcontroller".
+
+## The PP grading notebook `win-grading-pp` (shading#44)
+- OBS there runs with `SaveProjectors=false`: the operator opens the projectors by hand. After any
+  OBS restart (driver install, a TDR re-test) reopen BOTH: Program fullscreen on the BenQ PD2500Q
+  (right-click the Program view, "Otvoriť programový projektor", the BenQ entry) and a windowed
+  Program projector top-middle. Close OBS gracefully with WM_CLOSE on its main window (it sits
+  minimised off-frame; `CloseMainWindow` hits a projector). A forced kill restarts cleanly with
+  `--disable-shutdown-check` (no safe-mode prompt).
+- `MoveWindow` from the fleet Shell takes unscaled pixels: the display scale is 125 %, so
+  divide the snapshot's screen coordinates by 1.25.
+- The collection's NDI sources come in PP/SNV pairs (each scene holds both venues' variant), so at
+  one venue the other's receivers search. They are not dead: never delete them.

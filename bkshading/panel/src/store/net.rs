@@ -261,6 +261,7 @@ fn connect(store: Store) {
         store.ws_open.set(true);
         store.contact(now_ms());
         leptos::logging::log!("[ws] open");
+        super::lifecycle_io::socket(true);
     });
     let on_message = Closure::<dyn FnMut(_)>::new(move |ev: web_sys::MessageEvent| {
         if let Some(text) = ev.data().as_string() {
@@ -270,6 +271,7 @@ fn connect(store: Store) {
     let on_close = Closure::<dyn FnMut()>::new(move || {
         store.ws_open.set(false);
         leptos::logging::log!("[ws] closed");
+        super::lifecycle_io::socket(false);
         schedule_reconnect(store);
     });
     // An error is always followed by close, which reconnects. No console warning: a socket error

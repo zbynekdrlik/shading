@@ -12,6 +12,7 @@
 //!   - [`control`] — whether the panel can control a camera, and why not (shading#14).
 //!   - [`lut`] — the camera's display LUT state and the check against the venue's (shading#47).
 //!   - [`layout`] — the venue's panel layout: block order and hidden blocks (shading#16).
+//!   - [`lifecycle`] — the panel's page-lifecycle log: why a panel went silent (shading#44).
 //!   - [`mapping`] — pure camera-value conversions (aperture grid, shutter angle, frame rate).
 //!   - [`rest`] — the Blackmagic camera REST API paths and JSON shapes (shading#6).
 //!   - [`rig`] — the rig-service contract v2: `GET /api/status`, `PUT /api/state` (shading#54).
@@ -24,6 +25,7 @@ pub mod bluetooth;
 pub mod ccp;
 pub mod control;
 pub mod layout;
+pub mod lifecycle;
 pub mod lut;
 pub mod mapping;
 pub mod read;

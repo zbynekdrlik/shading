@@ -227,6 +227,7 @@ async fn serve(usage: UsageStore) -> SocketAddr {
         registry,
         layout: LayoutStore::with_doc(None, Default::default()),
         usage,
+        lifecycle: bkshading::lifecycle::LifecycleLog::new(),
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -350,4 +351,77 @@ fn the_daily_prune_keeps_uses_the_file_could_not_take_43() {
         .collect();
     controls.sort();
     assert_eq!(controls, ["later", "unwritten", "written"]);
+}
+
+/// shading#44 review: the post is unauthenticated, so a body is capped at 64 KiB (a larger one is
+/// the 200 refusal `too-large`, nothing parsed or stored).
+#[tokio::test]
+async fn a_body_over_64_kib_is_refused_with_200_too_large() {
+    let addr = serve(UsageStore::memory()).await;
+    let http = reqwest::Client::new();
+    let url = format!("http://{addr}/api/usage");
+    let big = format!(
+        r#"{{"events":[],"pad":"{}"}}"#,
+        "x".repeat(bkshading::client_budget::MAX_POST_BODY_BYTES)
+    );
+    let resp = http.post(&url).body(big).send().await.unwrap();
+    assert_eq!(resp.status(), 200);
+    let v: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(v, serde_json::json!({ "error": "too-large" }));
+    // A body just under the cap is read and parsed (an empty batch: nothing stored).
+    let fits = format!(
+        r#"{{"events":[],"pad":"{}"}}"#,
+        "x".repeat(bkshading::client_budget::MAX_POST_BODY_BYTES - 100)
+    );
+    let v: serde_json::Value = http
+        .post(&url)
+        .body(fits)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["stored"], 0, "{v}");
+}
+
+/// shading#44 review: one client stores at most 500 uses a minute (the panel's outage queue, so
+/// its own replay always fits); the rest are dropped and counted in the answer.
+#[tokio::test]
+async fn a_client_over_500_uses_a_minute_has_the_rest_dropped() {
+    let store = UsageStore::memory();
+    let addr = serve(store.clone()).await;
+    let http = reqwest::Client::new();
+    let url = format!("http://{addr}/api/usage");
+    let now = bkshading::usage::now_ms();
+    let batch = |n: u64| {
+        serde_json::to_string(&UsageBatch {
+            events: (0..n)
+                .map(|i| ev("iso-inc", None, now + i, false))
+                .collect(),
+        })
+        .unwrap()
+    };
+    let mut answers = Vec::new();
+    for n in [480, 30] {
+        let v: serde_json::Value = http
+            .post(&url)
+            .body(batch(n))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        answers.push(v);
+    }
+    assert_eq!(
+        answers,
+        [
+            serde_json::json!({"stored": 480, "persisted": false}),
+            serde_json::json!({"stored": 20, "persisted": false, "dropped": 10}),
+        ]
+    );
+    let s = store.summary(false);
+    assert_eq!(s.controls[0].count, 500, "only the admitted uses count");
 }

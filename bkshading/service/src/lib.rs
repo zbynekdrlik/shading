@@ -3,10 +3,12 @@
 //! assembly are reachable from integration tests (`tests/service.rs`).
 
 pub mod aggregator;
+pub mod client_budget;
 pub mod config;
 pub mod http;
 pub mod https;
 pub mod layout;
+pub mod lifecycle;
 pub mod monitor;
 pub mod power;
 pub mod preview;

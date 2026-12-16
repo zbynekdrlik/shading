@@ -14,6 +14,9 @@ use crate::store::{conn, look_io, net, Store};
 pub fn App() -> impl IntoView {
     let store = Store::new(net::now_ms());
     provide_context(store);
+    // shading#44: the page's lifecycle (hidden, frozen, socket) reaches the service's journal;
+    // started first, so the socket's first open is recorded.
+    crate::store::lifecycle_io::start();
     net::start(store);
     // shading#43: every control's use, recorded generically (fleet rule airuleset#1450).
     crate::store::usage_io::start();
