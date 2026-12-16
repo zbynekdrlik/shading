@@ -26,9 +26,8 @@ pub const MAX_PANEL_ID_LEN: usize = 64;
 /// The service's endpoint.
 pub const LIFECYCLE_URL: &str = "/api/panel/lifecycle";
 
-/// What happened to the page.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+/// What happened to the page. On the wire the kebab-case word ([`LifecycleKind::text`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LifecycleKind {
     /// The panel started (page load).
     Start,
@@ -46,17 +45,41 @@ pub enum LifecycleKind {
     Resume,
     /// The page is being left or put into the back/forward cache.
     Pagehide,
-    /// The clock tick of a visible page came more than [`STALL_MS`] late: the page was frozen or
-    /// throttled; `stalledMs` says for how long.
+    /// The clock tick of a visible page came more than [`STALL_MS`] late on the page's monotonic
+    /// clock: `stalledMs` is the monotonic gap between the two ticks, `wallGapMs` the wall-clock
+    /// gap. The page ran no timer for that long; the event does not say why.
     Stall,
-    /// A kind this build does not know (a newer panel): kept, never a refused batch.
-    #[serde(other)]
-    Unknown,
+    /// Between two clock ticks the wall clock moved more than [`STALL_MS`] further than the
+    /// page's monotonic clock: the machine was suspended (the monotonic clock stops in a sleep) or
+    /// the wall clock was set. `stalledMs` / `wallGapMs` as for [`LifecycleKind::Stall`].
+    Sleep,
+    /// A word this build does not know (a newer panel), kept as sent (cleaned by
+    /// [`clean_kind_word`]) so the journal and the list still show it. Never a refused batch.
+    Other(String),
+}
+
+/// The longest kind word kept from a newer panel.
+pub const MAX_KIND_LEN: usize = 32;
+
+/// A kind word this build does not know, made safe for a journal line: only `[a-z0-9-]` kept
+/// (upper case lowered), at most [`MAX_KIND_LEN`] characters; nothing left = `unknown`.
+pub fn clean_kind_word(raw: &str) -> String {
+    let word: String = raw
+        .chars()
+        .map(|c| c.to_ascii_lowercase())
+        .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-')
+        .take(MAX_KIND_LEN)
+        .collect();
+    if word.is_empty() {
+        "unknown".to_string()
+    } else {
+        word
+    }
 }
 
 impl LifecycleKind {
     /// The wire word (the journal line's `event=`).
-    pub fn text(self) -> &'static str {
+    pub fn text(&self) -> &str {
         match self {
             LifecycleKind::Start => "start",
             LifecycleKind::Visible => "visible",
@@ -67,8 +90,39 @@ impl LifecycleKind {
             LifecycleKind::Resume => "resume",
             LifecycleKind::Pagehide => "pagehide",
             LifecycleKind::Stall => "stall",
-            LifecycleKind::Unknown => "unknown",
+            LifecycleKind::Sleep => "sleep",
+            LifecycleKind::Other(word) => word,
         }
+    }
+
+    /// The kind of a wire word: a known one, else [`LifecycleKind::Other`] with the cleaned word.
+    pub fn from_word(word: &str) -> Self {
+        match word {
+            "start" => LifecycleKind::Start,
+            "visible" => LifecycleKind::Visible,
+            "hidden" => LifecycleKind::Hidden,
+            "ws-open" => LifecycleKind::WsOpen,
+            "ws-closed" => LifecycleKind::WsClosed,
+            "freeze" => LifecycleKind::Freeze,
+            "resume" => LifecycleKind::Resume,
+            "pagehide" => LifecycleKind::Pagehide,
+            "stall" => LifecycleKind::Stall,
+            "sleep" => LifecycleKind::Sleep,
+            other => LifecycleKind::Other(clean_kind_word(other)),
+        }
+    }
+}
+
+impl Serialize for LifecycleKind {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.text())
+    }
+}
+
+impl<'de> Deserialize<'de> for LifecycleKind {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let word = String::deserialize(d)?;
+        Ok(LifecycleKind::from_word(&word))
     }
 }
 
@@ -76,15 +130,27 @@ impl LifecycleKind {
 pub const STALL_MS: u64 = 10_000;
 
 /// One transition of the page.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LifecycleEvent {
     pub kind: LifecycleKind,
     /// The page's monotonic age at the event (`performance.now()`, ms since the page loaded).
     pub age_ms: u64,
-    /// A stall's length: the time between the two clock ticks.
+    /// The event's number on its page, from 1, never reused (since v0.2.33). A send whose answer
+    /// was lost is sent again, and a beacon also carries the events of a send in flight: the
+    /// service stores a (panel, seq) once. 0 = no number (not deduplicated).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub seq: u64,
+    /// A stall's or sleep's gap on the page's monotonic clock: the time between the two ticks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stalled_ms: Option<u64>,
+    /// The same gap on the wall clock (`Date.now()`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wall_gap_ms: Option<u64>,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 /// One `POST /api/panel/lifecycle` body.
@@ -165,8 +231,12 @@ pub struct LifecycleRecord {
     pub client: String,
     pub kind: LifecycleKind,
     pub age_ms: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub seq: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stalled_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wall_gap_ms: Option<u64>,
 }
 
 /// `GET /api/panel/lifecycle`: the last events, oldest first.

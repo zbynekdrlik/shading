@@ -89,7 +89,24 @@ fn ev(kind: LifecycleKind, age_ms: u64, stalled_ms: Option<u64>) -> LifecycleEve
     LifecycleEvent {
         kind,
         age_ms,
+        seq: 0,
         stalled_ms,
+        wall_gap_ms: None,
+    }
+}
+
+fn seq_ev(kind: LifecycleKind, seq: u64) -> LifecycleEvent {
+    LifecycleEvent {
+        seq,
+        ..ev(kind, seq * 100, None)
+    }
+}
+
+fn batch(panel: &str, events: Vec<LifecycleEvent>) -> LifecycleBatch {
+    LifecycleBatch {
+        panel: panel.into(),
+        age_ms: None,
+        events,
     }
 }
 
@@ -108,7 +125,10 @@ async fn a_beacon_batch_is_logged_per_event_and_listed() {
         age_ms: Some(60_000),
         events: vec![
             ev(LifecycleKind::Hidden, 20_000, None),
-            ev(LifecycleKind::Stall, 50_000, Some(25_000)),
+            LifecycleEvent {
+                wall_gap_ms: Some(25_004),
+                ..ev(LifecycleKind::Stall, 50_000, Some(25_000))
+            },
             ev(LifecycleKind::WsClosed, 59_000, None),
         ],
     })
@@ -127,7 +147,7 @@ async fn a_beacon_batch_is_logged_per_event_and_listed() {
 
     let list: LifecycleList = http.get(&url).send().await.unwrap().json().await.unwrap();
     assert_eq!(list.kept, KEPT_EVENTS);
-    let kinds: Vec<_> = list.events.iter().map(|e| e.kind).collect();
+    let kinds: Vec<_> = list.events.iter().map(|e| e.kind.clone()).collect();
     assert_eq!(
         kinds,
         [
@@ -163,10 +183,13 @@ async fn a_beacon_batch_is_logged_per_event_and_listed() {
         lines[0]
     );
     assert!(
-        lines[1].contains("event=stall ") && lines[1].contains("stalled_ms=25000"),
+        lines[1].contains("event=stall ")
+            && lines[1].contains("stalled_ms=25000")
+            && lines[1].contains("wall_gap_ms=25004"),
         "{}",
         lines[1]
     );
+    assert!(!lines[0].contains("wall_gap_ms"), "{}", lines[0]);
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -202,7 +225,8 @@ async fn a_garbage_body_is_refused_with_200_and_stores_nothing() {
 
 #[test]
 fn the_list_keeps_the_last_200_events_oldest_first() {
-    let log = LifecycleLog::new();
+    // 300 events from one client: past the 120-a-minute budget, so this log has a larger one.
+    let log = LifecycleLog::with_budget(1_000);
     let events: Vec<_> = (0..150)
         .map(|i| ev(LifecycleKind::Visible, i, None))
         .collect();
@@ -224,5 +248,233 @@ fn the_list_keeps_the_last_200_events_oldest_first() {
     assert!(
         list.iter().all(|e| e.at_ms == 1_000),
         "no batch age: the receive time"
+    );
+}
+
+#[test]
+fn an_event_sent_twice_is_stored_once_by_panel_and_seq() {
+    let log = LifecycleLog::new();
+    let first = log.record(
+        &batch(
+            "p1",
+            vec![
+                seq_ev(LifecycleKind::Start, 1),
+                seq_ev(LifecycleKind::WsOpen, 2),
+            ],
+        ),
+        "10.0.0.1",
+        1_000,
+    );
+    assert_eq!((first.stored, first.duplicates), (2, 0));
+    // The answer was lost: the same two again, with a newer one (a beacon plus the queue).
+    let again = log.record(
+        &batch(
+            "p1",
+            vec![
+                seq_ev(LifecycleKind::Start, 1),
+                seq_ev(LifecycleKind::WsOpen, 2),
+                seq_ev(LifecycleKind::Hidden, 3),
+                seq_ev(LifecycleKind::Hidden, 3),
+            ],
+        ),
+        "10.0.0.1",
+        2_000,
+    );
+    assert_eq!((again.stored, again.duplicates), (1, 3));
+    // Another page's seq 1 is its own; an older panel's seq 0 is never deduplicated.
+    let other = log.record(
+        &batch("p2", vec![seq_ev(LifecycleKind::Start, 1)]),
+        "10.0.0.1",
+        3_000,
+    );
+    assert_eq!(other.stored, 1);
+    for _ in 0..2 {
+        let old = log.record(
+            &batch("p3", vec![ev(LifecycleKind::Visible, 5, None)]),
+            "10.0.0.1",
+            4_000,
+        );
+        assert_eq!(old.stored, 1);
+    }
+    let kinds: Vec<_> = log
+        .list()
+        .events
+        .iter()
+        .map(|e| (e.panel.clone(), e.seq))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            ("p1".into(), 1),
+            ("p1".into(), 2),
+            ("p1".into(), 3),
+            ("p2".into(), 1),
+            ("p3".into(), 0),
+            ("p3".into(), 0)
+        ]
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_resent_batch_through_the_router_answers_its_duplicates() {
+    let addr = serve(LifecycleLog::new()).await;
+    let http = reqwest::Client::new();
+    let url = format!("http://{addr}{LIFECYCLE_URL}");
+    let body = serde_json::to_string(&batch(
+        "ab12",
+        vec![
+            seq_ev(LifecycleKind::Freeze, 4),
+            seq_ev(LifecycleKind::Resume, 5),
+        ],
+    ))
+    .unwrap();
+    let mut answers = Vec::new();
+    for _ in 0..2 {
+        let v: serde_json::Value = http
+            .post(&url)
+            .body(body.clone())
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        answers.push(v);
+    }
+    assert_eq!(
+        answers,
+        [
+            serde_json::json!({"stored": 2}),
+            serde_json::json!({"stored": 0, "duplicates": 2})
+        ]
+    );
+    let list: LifecycleList = http.get(&url).send().await.unwrap().json().await.unwrap();
+    assert_eq!(list.events.len(), 2);
+    assert_eq!(list.events[1].seq, 5);
+}
+
+#[test]
+fn a_client_past_its_line_budget_has_the_rest_dropped_and_one_warn_per_window() {
+    let cap = Captured::default();
+    let _guard = cap.install();
+    let log = LifecycleLog::with_budget(5);
+    let events = |from: u64, n: u64| {
+        (from..from + n)
+            .map(|i| seq_ev(LifecycleKind::Visible, i))
+            .collect()
+    };
+    let a = log.record(&batch("p1", events(1, 4)), "10.0.0.9", 1_000);
+    let b = log.record(&batch("p1", events(5, 4)), "10.0.0.9", 2_000);
+    let c = log.record(&batch("p1", events(9, 3)), "10.0.0.9", 3_000);
+    assert_eq!((a.stored, a.dropped), (4, 0));
+    assert_eq!((b.stored, b.dropped), (1, 3));
+    assert_eq!((c.stored, c.dropped), (0, 3));
+    // Another client has its own budget.
+    let other = log.record(&batch("p2", events(1, 5)), "10.0.0.10", 3_000);
+    assert_eq!(other.stored, 5);
+    let warns = |cap: &Captured| {
+        cap.lines()
+            .into_iter()
+            .filter(|l| l.contains("over its line budget"))
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        warns(&cap).is_empty(),
+        "the count is logged when the window ends"
+    );
+    // The minute is over: ONE WARN with the window's whole count, and a fresh budget.
+    let d = log.record(&batch("p1", events(20, 2)), "10.0.0.9", 61_000);
+    assert_eq!(d.stored, 2);
+    let w = warns(&cap);
+    assert_eq!(w.len(), 1, "{w:#?}");
+    assert!(
+        w[0].contains(" WARN ")
+            && w[0].contains("client=10.0.0.9")
+            && w[0].contains("dropped=6")
+            && w[0].contains("panel lifecycle"),
+        "{}",
+        w[0]
+    );
+    // The dropped ones were never stored, nor logged as events.
+    assert_eq!(log.list().events.len(), 4 + 1 + 5 + 2);
+    assert_eq!(
+        cap.lines()
+            .iter()
+            .filter(|l| l.contains("panel lifecycle panel="))
+            .count(),
+        12
+    );
+    // A window without drops ends quietly.
+    log.record(&batch("p1", events(30, 1)), "10.0.0.9", 200_000);
+    assert_eq!(warns(&cap).len(), 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_body_over_64_kib_is_refused_with_200_too_large() {
+    let log = LifecycleLog::new();
+    let addr = serve(log.clone()).await;
+    let http = reqwest::Client::new();
+    let url = format!("http://{addr}{LIFECYCLE_URL}");
+    let big = format!(
+        r#"{{"panel":"ab12","events":[],"pad":"{}"}}"#,
+        "x".repeat(bkshading::client_budget::MAX_POST_BODY_BYTES)
+    );
+    let resp = http.post(&url).body(big).send().await.unwrap();
+    assert_eq!(resp.status(), 200, "a refusal is an answer, never a 4xx");
+    let v: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(v, serde_json::json!({ "error": "too-large" }));
+    // A body at the cap's size minus a little is read and stored.
+    let ok_body =
+        serde_json::to_string(&batch("ab12", vec![seq_ev(LifecycleKind::Hidden, 1)])).unwrap();
+    let pad = bkshading::client_budget::MAX_POST_BODY_BYTES - ok_body.len() - 20;
+    let fits = ok_body.replacen('{', &format!(r#"{{"pad":"{}","#, "x".repeat(pad)), 1);
+    assert!(fits.len() < bkshading::client_budget::MAX_POST_BODY_BYTES);
+    let v: serde_json::Value = http
+        .post(&url)
+        .body(fits)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v, serde_json::json!({ "stored": 1 }));
+    assert_eq!(log.list().events.len(), 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_newer_panels_kind_and_a_sleep_reach_the_journal_and_the_list() {
+    let cap = Captured::default();
+    let _guard = cap.install();
+    let addr = serve(LifecycleLog::new()).await;
+    let http = reqwest::Client::new();
+    let url = format!("http://{addr}{LIFECYCLE_URL}");
+    let body = r#"{"panel":"ab12","events":[{"kind":"prerender","ageMs":5,"seq":1},{"kind":"sleep","ageMs":9,"seq":2,"stalledMs":600,"wallGapMs":3600600}]}"#;
+    let v: serde_json::Value = http
+        .post(&url)
+        .body(body)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v, serde_json::json!({ "stored": 2 }));
+    let raw: serde_json::Value = http.get(&url).send().await.unwrap().json().await.unwrap();
+    assert_eq!(raw["events"][0]["kind"], "prerender");
+    assert_eq!(raw["events"][1]["kind"], "sleep");
+    assert_eq!(raw["events"][1]["wallGapMs"], 3_600_600);
+    let lines: Vec<String> = cap
+        .lines()
+        .into_iter()
+        .filter(|l| l.contains("panel lifecycle panel="))
+        .collect();
+    assert!(lines[0].contains("event=prerender "), "{}", lines[0]);
+    assert!(
+        lines[1].contains("event=sleep ")
+            && lines[1].contains("stalled_ms=600")
+            && lines[1].contains("wall_gap_ms=3600600"),
+        "{}",
+        lines[1]
     );
 }

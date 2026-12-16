@@ -2,8 +2,8 @@
 //! panel's kind, the batch checks and the wall-clock placement of a queued event.
 
 use bkshading_proto::lifecycle::{
-    event_wall_ms, parse_batch, valid_panel_id, LifecycleBatch, LifecycleEvent, LifecycleKind,
-    LifecycleRefusal, MAX_BATCH_EVENTS,
+    clean_kind_word, event_wall_ms, parse_batch, valid_panel_id, LifecycleBatch, LifecycleEvent,
+    LifecycleKind, LifecycleRefusal, MAX_BATCH_EVENTS, MAX_KIND_LEN,
 };
 
 #[test]
@@ -18,6 +18,7 @@ fn every_kind_round_trips_as_its_kebab_word() {
         LifecycleKind::Resume,
         LifecycleKind::Pagehide,
         LifecycleKind::Stall,
+        LifecycleKind::Sleep,
     ] {
         let json = serde_json::to_string(&kind).unwrap();
         assert_eq!(json, format!("\"{}\"", kind.text()));
@@ -27,14 +28,31 @@ fn every_kind_round_trips_as_its_kebab_word() {
 }
 
 #[test]
-fn a_kind_from_a_newer_panel_is_unknown_never_a_refused_batch() {
+fn a_kind_from_a_newer_panel_keeps_its_word_never_a_refused_batch() {
     let b = parse_batch(
         r#"{"panel":"ab12","events":[{"kind":"prerender","ageMs":5},{"kind":"hidden","ageMs":9}]}"#,
     )
     .unwrap();
-    assert_eq!(b.events[0].kind, LifecycleKind::Unknown);
+    assert_eq!(b.events[0].kind, LifecycleKind::Other("prerender".into()));
+    assert_eq!(b.events[0].kind.text(), "prerender");
     assert_eq!(b.events[1].kind, LifecycleKind::Hidden);
     assert_eq!(b.age_ms, None);
+    // It goes back out (the list) as the same word.
+    assert_eq!(
+        serde_json::to_string(&b.events[0].kind).unwrap(),
+        r#""prerender""#
+    );
+}
+
+#[test]
+fn an_unknown_word_is_cleaned_for_a_journal_line() {
+    assert_eq!(clean_kind_word("Back-Forward 2"), "back-forward2");
+    assert_eq!(clean_kind_word("x\nevent=forged"), "xeventforged");
+    assert_eq!(clean_kind_word("\u{1F600} ="), "unknown");
+    assert_eq!(clean_kind_word(""), "unknown");
+    assert_eq!(clean_kind_word(&"a".repeat(80)).len(), MAX_KIND_LEN);
+    let b = parse_batch(r#"{"panel":"ab12","events":[{"kind":"a b\nc","ageMs":5}]}"#).unwrap();
+    assert_eq!(b.events[0].kind.text(), "abc");
 }
 
 #[test]
@@ -46,21 +64,29 @@ fn the_batch_shape_is_camel_case_and_stalled_ms_only_when_set() {
             LifecycleEvent {
                 kind: LifecycleKind::Stall,
                 age_ms: 29_000,
+                seq: 7,
                 stalled_ms: Some(12_500),
+                wall_gap_ms: Some(12_510),
             },
             LifecycleEvent {
                 kind: LifecycleKind::WsOpen,
                 age_ms: 29_100,
+                seq: 8,
                 stalled_ms: None,
+                wall_gap_ms: None,
             },
         ],
     };
     let json = serde_json::to_string(&batch).unwrap();
     assert_eq!(
         json,
-        r#"{"panel":"a1","ageMs":30000,"events":[{"kind":"stall","ageMs":29000,"stalledMs":12500},{"kind":"ws-open","ageMs":29100}]}"#
+        r#"{"panel":"a1","ageMs":30000,"events":[{"kind":"stall","ageMs":29000,"seq":7,"stalledMs":12500,"wallGapMs":12510},{"kind":"ws-open","ageMs":29100,"seq":8}]}"#
     );
     assert_eq!(parse_batch(&json).unwrap(), batch);
+    // An older panel's event has no seq: 0, never a refused batch.
+    let old = parse_batch(r#"{"panel":"a1","events":[{"kind":"hidden","ageMs":4}]}"#).unwrap();
+    assert_eq!(old.events[0].seq, 0);
+    assert_eq!(old.events[0].wall_gap_ms, None);
 }
 
 #[test]

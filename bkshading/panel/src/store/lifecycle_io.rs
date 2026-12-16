@@ -1,10 +1,11 @@
 //! The browser side of the page-lifecycle log (shading#44; the rules are `behave::lifecycle`):
 //! the listeners for `visibilitychange`, `freeze`, `resume` and `pagehide`, the socket hook
-//! [`socket`] called from `net`, and the stall check on its own [`conn::TICK_MS`] tick. Every
-//! transition is queued with the page's monotonic age and sent at once
+//! [`socket`] called from `net`, and the gap check (stall / sleep) on its own [`conn::TICK_MS`]
+//! tick. Every transition is queued with the page's monotonic age and its `seq`, and sent at once
 //! (`POST /api/panel/lifecycle`); a send that does not reach the service puts its events back and
 //! is retried every [`RETRY_MS`](crate::behave::lifecycle::RETRY_MS). When the page is hidden,
-//! frozen or left, the queue goes by `sendBeacon` (it outlives the page).
+//! frozen or left, the queue AND the batch of a send still in flight go by `sendBeacon` (it
+//! outlives the page); the service stores an event sent twice once (by panel + seq).
 //!
 //! The page's random id is on `<html data-panel-id>`, so its events can be found in
 //! `GET /api/panel/lifecycle` (and in the service journal: `panel lifecycle panel=<id>`).
@@ -20,7 +21,7 @@ use wasm_bindgen::JsCast;
 
 use super::{conn, net};
 use crate::behave::lifecycle::{
-    body, panel_id, socket_event, LifecycleQueue, StallWatch, RETRY_MS, SEND_TIMEOUT_MS,
+    body, panel_id, socket_event, LifecycleQueue, StallWatch, TickGap, RETRY_MS, SEND_TIMEOUT_MS,
 };
 
 /// The `<html>` attribute carrying the page's id.
@@ -30,7 +31,6 @@ thread_local! {
     static PANEL: String = panel_id(js_sys::Math::random(), js_sys::Math::random());
     static QUEUE: RefCell<LifecycleQueue> = RefCell::new(LifecycleQueue::default());
     static WATCH: RefCell<StallWatch> = RefCell::new(StallWatch::default());
-    static IN_FLIGHT: Cell<bool> = const { Cell::new(false) };
     static SOCKET_OPEN: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -44,46 +44,56 @@ fn panel() -> String {
 }
 
 /// Queues one transition (and logs it in the console).
-fn push(kind: LifecycleKind, stalled_ms: Option<u64>) {
+fn push(kind: LifecycleKind, gap: Option<(u64, u64)>) {
     let age = age_ms();
-    match stalled_ms {
-        Some(s) => {
-            leptos::logging::log!("[lifecycle] {} at {age} ms (stalled {s} ms)", kind.text())
-        }
+    match gap {
+        Some((mono, wall)) => leptos::logging::log!(
+            "[lifecycle] {} at {age} ms (no tick for {mono} ms monotonic, {wall} ms wall clock)",
+            kind.text()
+        ),
         None => leptos::logging::log!("[lifecycle] {} at {age} ms", kind.text()),
     }
-    QUEUE.with_borrow_mut(|q| q.push(kind, age, stalled_ms));
+    QUEUE.with_borrow_mut(|q| q.push(kind, age, gap));
 }
 
-/// Takes the queue, logging the drops since the last send.
-fn take() -> Vec<bkshading_proto::lifecycle::LifecycleEvent> {
+/// Logs the drops since the last send.
+fn log_drops() {
     QUEUE.with_borrow_mut(|q| {
         if q.dropped > 0 {
             leptos::logging::log!("[lifecycle] queue full, {} events dropped", q.dropped);
             q.dropped = 0;
         }
-        q.take()
-    })
+    });
 }
 
 /// Sends the queue with a normal POST (one at a time). A send that never got an answer gives its
 /// events back; an answer is final (a refusal is logged, never retried: the same body would be
 /// refused again).
 fn flush() {
-    if IN_FLIGHT.get() || QUEUE.with_borrow(LifecycleQueue::is_empty) {
+    if QUEUE.with_borrow(|q| q.in_flight() || q.is_empty()) {
         return;
     }
-    let events = take();
-    let text = body(&panel(), age_ms(), events.clone());
-    IN_FLIGHT.set(true);
+    // No send without its abort: a POST that may hang for minutes would hold the queue. Without
+    // an AbortController the events stay queued for the next try.
+    let Ok(ctrl) = web_sys::AbortController::new() else {
+        leptos::logging::log!("[lifecycle] no AbortController, send skipped, events kept");
+        return;
+    };
+    let Some(events) = QUEUE.with_borrow_mut(LifecycleQueue::start_send) else {
+        return;
+    };
+    log_drops();
+    let text = body(&panel(), age_ms(), events);
     spawn_local(async move {
         // Aborted after SEND_TIMEOUT_MS: a hung request must not hold the queue (Err = kept).
-        let ctrl = web_sys::AbortController::new().ok();
-        let timer = ctrl.clone().and_then(|c| {
-            set_timeout_with_handle(move || c.abort(), Duration::from_millis(SEND_TIMEOUT_MS)).ok()
-        });
-        let signal = ctrl.as_ref().map(web_sys::AbortController::signal);
-        let answer = net::fetch_text("POST", LIFECYCLE_URL, Some(text), signal.as_ref()).await;
+        let abort = ctrl.clone();
+        let timer = set_timeout_with_handle(
+            move || abort.abort(),
+            Duration::from_millis(SEND_TIMEOUT_MS),
+        )
+        .ok();
+        let signal = ctrl.signal();
+        let answer = net::fetch_text("POST", LIFECYCLE_URL, Some(text), Some(&signal)).await;
         if let Some(t) = timer {
             t.clear();
         }
@@ -111,30 +121,34 @@ fn flush() {
                 true
             }
         };
-        IN_FLIGHT.set(false);
+        QUEUE.with_borrow_mut(|q| q.end_send(kept));
         if kept {
-            QUEUE.with_borrow_mut(|q| q.restore(events));
             return;
         }
         flush(); // anything queued meanwhile
     });
 }
 
-/// Hands the queue to `sendBeacon` (the page is being hidden, frozen or left). A beacon the
-/// browser refuses keeps its events for the next send.
+/// Hands the queue to `sendBeacon` (the page is being hidden, frozen or left), with the batch of
+/// a send still in flight: a page frozen while its POST hangs would otherwise lose those (the
+/// service stores an event it gets twice once). A beacon the browser refuses keeps the queued
+/// events for the next send (the in-flight ones stay with their POST).
 fn beacon() {
-    let events = take();
-    if events.is_empty() {
+    let (in_flight, queued) = QUEUE.with_borrow_mut(LifecycleQueue::beacon_events);
+    if in_flight.is_empty() && queued.is_empty() {
         return;
     }
-    let text = body(&panel(), age_ms(), events.clone());
+    log_drops();
+    let mut events = in_flight;
+    events.extend(queued.iter().cloned());
+    let text = body(&panel(), age_ms(), events);
     let sent = web_sys::window()
         .map(|w| w.navigator())
         .and_then(|n| n.send_beacon_with_opt_str(LIFECYCLE_URL, Some(&text)).ok())
         .unwrap_or(false);
     if !sent {
         leptos::logging::log!("[lifecycle] sendBeacon refused, kept for the next send");
-        QUEUE.with_borrow_mut(|q| q.restore(events));
+        QUEUE.with_borrow_mut(|q| q.restore(queued));
     }
 }
 
@@ -160,9 +174,15 @@ fn on_visibility() {
 
 fn tick() {
     let visible = net::page_visible();
-    let stalled = WATCH.with_borrow_mut(|w| w.tick(net::perf_now(), visible, conn::TICK_MS));
-    if let Some(ms) = stalled {
-        push(LifecycleKind::Stall, Some(ms));
+    let gap =
+        WATCH.with_borrow_mut(|w| w.tick(net::perf_now(), net::now_ms(), visible, conn::TICK_MS));
+    if let Some(TickGap {
+        kind,
+        mono_ms,
+        wall_ms,
+    }) = gap
+    {
+        push(kind, Some((mono_ms, wall_ms)));
         flush();
     }
 }
