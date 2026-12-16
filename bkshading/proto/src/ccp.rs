@@ -93,6 +93,9 @@ pub mod params {
     pub const GAIN_DB: Param = Param::new(1, 13);
     /// 1.14 ISO, int32.
     pub const ISO: Param = Param::new(1, 14);
+    /// 1.15 Display LUT, int8 `[selected 0 none / 1 custom / 2 film to video / 3 film to
+    /// extended video, enabled 0/1]` (shading#47). Read only.
+    pub const DISPLAY_LUT: Param = Param::new(1, 15);
     /// 1.16 ND filter stop, fixed16 `[stop 0.0..15.0, display mode]`.
     pub const ND_FILTER: Param = Param::new(1, 16);
 }

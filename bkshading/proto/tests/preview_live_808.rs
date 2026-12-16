@@ -26,6 +26,8 @@ fn view(preview_live: bool) -> CameraView {
         control: Default::default(),
         expected_shutter: None,
         shutter_mismatch: false,
+        expected_display_lut: Default::default(),
+        lut_mismatch: false,
     }
 }
 

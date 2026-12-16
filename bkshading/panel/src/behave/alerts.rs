@@ -1,7 +1,9 @@
 //! The card's alert line (shading#46, shading#47), in Slovak: a red alert when the camera's shutter
-//! is not the one the service config expects, and the LAST camera value changed outside shading
-//! (the camera body, a Bluetooth app, ATEM camera control), so a value never just "jumps".
+//! or display LUT is not the one the service config expects, and the LAST camera value changed
+//! outside shading (the camera body, a Bluetooth app, ATEM camera control), so a value never just
+//! "jumps". Also the SYS pane's read-only LUT line (shading#47).
 
+use bkshading_proto::lut::{lut_mismatches, LutState, BLE_DISPLAY};
 use bkshading_proto::wire::{CameraView, OutsideChange};
 
 /// The red shutter alert (shading#47): `Uzávierka 1/60 — má byť 1/100`, `None` without a mismatch.
@@ -12,6 +14,83 @@ pub fn shutter_alert(cam: &CameraView) -> Option<String> {
     let read = cam.state.as_ref().and_then(|s| s.params.shutter)?;
     let expected = cam.expected_shutter?;
     Some(format!("Uzávierka 1/{read} — má byť 1/{expected}"))
+}
+
+fn on_off(on: bool) -> &'static str {
+    if on {
+        "zapnutá"
+    } else {
+        "vypnutá"
+    }
+}
+
+/// `LUT na HDMI` for a named display, plain `LUT` for the Bluetooth handheld (no display names).
+fn lut_where(display: &str) -> String {
+    if display.eq_ignore_ascii_case(BLE_DISPLAY) {
+        "LUT".to_string()
+    } else {
+        format!("LUT na {display}")
+    }
+}
+
+/// The red LUT alert (shading#47): `LUT na HDMI vypnutá — má byť zapnutá`, one part per display
+/// that differs (` · ` between), `None` without a mismatch.
+pub fn lut_alert(cam: &CameraView) -> Option<String> {
+    if !cam.lut_mismatch {
+        return None;
+    }
+    let lut = cam.state.as_ref().and_then(|s| s.lut.as_ref());
+    let parts: Vec<String> = lut_mismatches(&cam.expected_display_lut, lut)
+        .iter()
+        .map(|m| {
+            format!(
+                "{} {} — má byť {}",
+                lut_where(&m.display),
+                on_off(m.enabled),
+                on_off(m.expected)
+            )
+        })
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+/// The Bluetooth 1.15 selected LUT, in Slovak.
+fn selected_text(selected: i64) -> String {
+    match selected {
+        0 => "žiadna".to_string(),
+        1 => "vlastná".to_string(),
+        2 => "film → video".to_string(),
+        3 => "film → rozšírené video".to_string(),
+        n => format!("č. {n}"),
+    }
+}
+
+/// The SYS pane's read-only LUT line (shading#47): `LUT: HDMI zapnutá, LCD vypnutá · preset
+/// default`; Bluetooth `LUT: vlastná, zapnutá`. `None` when the camera told nothing.
+pub fn lut_info(lut: Option<&LutState>) -> Option<String> {
+    let lut = lut.filter(|l| !l.is_empty())?;
+    let mut parts: Vec<String> = Vec::new();
+    let displays: Vec<String> = lut
+        .displays
+        .iter()
+        .map(|(d, on)| {
+            if d.eq_ignore_ascii_case(BLE_DISPLAY) {
+                match lut.selected {
+                    Some(sel) => format!("{}, {}", selected_text(sel), on_off(*on)),
+                    None => on_off(*on).to_string(),
+                }
+            } else {
+                format!("{d} {}", on_off(*on))
+            }
+        })
+        .collect();
+    if !displays.is_empty() {
+        parts.push(format!("LUT: {}", displays.join(", ")));
+    }
+    if let Some(p) = &lut.preset {
+        parts.push(format!("preset {p}"));
+    }
+    Some(parts.join(" · "))
 }
 
 /// The newest outside change the camera's relay reported (shading#46).
@@ -111,7 +190,95 @@ mod tests {
             control: Default::default(),
             expected_shutter: expected,
             shutter_mismatch: mismatch,
+            expected_display_lut: Default::default(),
+            lut_mismatch: false,
         }
+    }
+
+    fn lut(displays: &[(&str, bool)], preset: Option<&str>, selected: Option<i64>) -> LutState {
+        LutState {
+            displays: displays
+                .iter()
+                .map(|(d, on)| (d.to_string(), *on))
+                .collect(),
+            preset: preset.map(str::to_string),
+            selected,
+            unread: Vec::new(),
+        }
+    }
+
+    fn lut_view(read: LutState, expected: &[(&str, bool)], mismatch: bool) -> CameraView {
+        let mut cam = view(Some(100), Some(100), false);
+        cam.state.as_mut().unwrap().lut = Some(read);
+        cam.expected_display_lut = expected
+            .iter()
+            .map(|(d, on)| (d.to_string(), *on))
+            .collect();
+        cam.lut_mismatch = mismatch;
+        cam
+    }
+
+    #[test]
+    fn the_lut_alert_names_the_display_and_both_states_47() {
+        let cam = lut_view(
+            lut(&[("HDMI", false), ("LCD", true)], Some("default"), None),
+            &[("HDMI", true)],
+            true,
+        );
+        assert_eq!(
+            lut_alert(&cam).as_deref(),
+            Some("LUT na HDMI vypnutá — má byť zapnutá")
+        );
+        let cam = lut_view(
+            lut(&[("HDMI", true), ("LCD", true)], None, None),
+            &[("HDMI", false), ("LCD", false)],
+            true,
+        );
+        assert_eq!(
+            lut_alert(&cam).as_deref(),
+            Some("LUT na HDMI zapnutá — má byť vypnutá · LUT na LCD zapnutá — má byť vypnutá")
+        );
+        let cam = lut_view(
+            lut(&[("ble", false)], None, Some(0)),
+            &[("ble", true)],
+            true,
+        );
+        assert_eq!(
+            lut_alert(&cam).as_deref(),
+            Some("LUT vypnutá — má byť zapnutá")
+        );
+    }
+
+    #[test]
+    fn no_lut_alert_without_the_services_mismatch_47() {
+        let cam = lut_view(lut(&[("HDMI", true)], None, None), &[("HDMI", true)], false);
+        assert_eq!(lut_alert(&cam), None);
+        // The service's flag decides; a flag with nothing to name shows nothing.
+        let cam = lut_view(lut(&[("HDMI", true)], None, None), &[("HDMI", true)], true);
+        assert_eq!(lut_alert(&cam), None);
+    }
+
+    #[test]
+    fn the_sys_lut_line_shows_what_the_camera_reads_47() {
+        assert_eq!(
+            lut_info(Some(&lut(
+                &[("HDMI", true), ("LCD", false)],
+                Some("default"),
+                None
+            )))
+            .as_deref(),
+            Some("LUT: HDMI zapnutá, LCD vypnutá · preset default")
+        );
+        assert_eq!(
+            lut_info(Some(&lut(&[("ble", true)], None, Some(1)))).as_deref(),
+            Some("LUT: vlastná, zapnutá")
+        );
+        assert_eq!(
+            lut_info(Some(&lut(&[], Some("Default OK.cset"), None))).as_deref(),
+            Some("preset Default OK.cset")
+        );
+        assert_eq!(lut_info(Some(&lut(&[], None, None))), None);
+        assert_eq!(lut_info(None), None);
     }
 
     fn change(key: &str, from: f64, to: f64) -> OutsideChange {

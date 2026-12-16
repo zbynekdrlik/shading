@@ -87,6 +87,26 @@ pub const FORMAT: &str = "/system/format";
 /// `GET` `{supportedFormats: [{codecs, frameRates, recordResolution, ...}]}`.
 pub const SUPPORTED_FORMATS: &str = "/system/supportedFormats";
 
+/// `GET` `{displays: [name]}` — the camera's monitoring outputs (`HDMI`, `LCD`, ...; shading#47).
+/// Not part of [`READ_ENDPOINTS`]: the relay reads the LUT state on its own, once per link.
+pub const MONITORING_DISPLAYS: &str = "/monitoring/display";
+/// `GET` `{preset}` — the active preset (`<name>.cset` or `default`; shading#47).
+pub const PRESETS_ACTIVE: &str = "/presets/active";
+
+/// `GET` `{enabled}` — whether the display LUT is applied on `display` (shading#47):
+/// `/monitoring/{display}/displayLUT`, the name percent-encoded (it comes from the camera).
+pub fn display_lut_path(display: &str) -> String {
+    let mut enc = String::new();
+    for b in display.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            enc.push(b as char);
+        } else {
+            enc.push_str(&format!("%{b:02X}"));
+        }
+    }
+    format!("/monitoring/{enc}/displayLUT")
+}
+
 /// What one read cycle GETs after [`PRODUCT`] confirmed the camera, in this order.
 pub const READ_ENDPOINTS: [&str; 12] = [
     ISO,
@@ -286,4 +306,22 @@ pub struct RestRead {
     pub focus: Option<Focus>,
     pub format: Option<Format>,
     pub supported_formats: Option<SupportedFormats>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct MonitoringDisplays {
+    pub displays: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct DisplayLut {
+    pub enabled: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ActivePreset {
+    pub preset: Option<String>,
 }

@@ -53,6 +53,7 @@ pub(crate) fn cam() -> CameraView {
             not_applied_reason: Default::default(),
             outside_changes: Vec::new(),
             bluetooth: None,
+            lut: None,
         }),
         registration: None,
         address: None,
@@ -60,6 +61,8 @@ pub(crate) fn cam() -> CameraView {
         control: ControlStatus::Ok,
         expected_shutter: None,
         shutter_mismatch: false,
+        expected_display_lut: Default::default(),
+        lut_mismatch: false,
     }
 }
 

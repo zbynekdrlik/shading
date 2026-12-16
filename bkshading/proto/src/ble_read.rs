@@ -191,6 +191,15 @@ pub fn ble_params_and_caps(model: &BleModel, grid: &[f64]) -> (ShadingParams, Ca
     (params, caps)
 }
 
+/// The 1.15 Display LUT the camera reported, as a [`crate::lut::LutState`] (shading#47). `None`
+/// until the camera reported it.
+pub fn ble_lut(model: &BleModel) -> Option<crate::lut::LutState> {
+    crate::lut::ble_lut_state(
+        model.int_at(params::DISPLAY_LUT, 0),
+        model.int_at(params::DISPLAY_LUT, 1),
+    )
+}
+
 /// Whether the model holds a shading value (aperture, ISO, shutter or white balance), shading#45:
 /// the camera sends its 9.x battery packets even on a link that brought no state dump, so a
 /// non-empty model is not yet a camera the panel can show.

@@ -71,6 +71,15 @@ pub struct Cam {
     /// A pause before answering a GET on this path (a camera that stops answering).
     pub get_delay: HashMap<String, Duration>,
     pub auto_wb_kelvin: i64,
+    /// shading#47: `monitoring/display` names; `None` = the firmware serves no LUT endpoints (404).
+    pub displays: Option<Vec<String>>,
+    /// shading#47: `monitoring/{display}/displayLUT` `enabled` per display (a listed display
+    /// missing here answers 404).
+    pub display_lut: HashMap<String, bool>,
+    /// shading#47: `presets/active` `preset`; `None` = 404.
+    pub preset: Option<String>,
+    /// Every request answers 503 (a camera whose REST went away mid-session).
+    pub down: bool,
 }
 
 impl Default for Cam {
@@ -113,6 +122,10 @@ impl Default for Cam {
             get_delay: HashMap::new(),
             get_override: HashMap::new(),
             auto_wb_kelvin: 4800,
+            displays: None,
+            display_lut: HashMap::new(),
+            preset: None,
+            down: false,
         }
     }
 }
@@ -329,6 +342,25 @@ fn ok(v: Value) -> Response {
         .into_response()
 }
 
+/// `%XX` decoding of one path segment (the relay percent-encodes a display name).
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 async fn handle(State(sh): State<Arc<Shared>>, method: Method, uri: Uri, body: Bytes) -> Response {
     let full = uri.path().to_string();
     let Some(path) = full.strip_prefix("/control/api/v1") else {
@@ -345,6 +377,9 @@ async fn handle(State(sh): State<Arc<Shared>>, method: Method, uri: Uri, body: B
         path: path.clone(),
         body: parsed.clone(),
     });
+    if sh.cam.lock().unwrap().down {
+        return (StatusCode::SERVICE_UNAVAILABLE, "down").into_response();
+    }
     if method == Method::PUT {
         let delay = sh.cam.lock().unwrap().put_delay.get(&path).copied();
         if let Some(d) = delay {
@@ -379,7 +414,25 @@ async fn handle(State(sh): State<Arc<Shared>>, method: Method, uri: Uri, body: B
     if cam.not_found.contains(&path) {
         return (StatusCode::NOT_FOUND, "Not Found").into_response();
     }
+    if let Some(display) = path
+        .strip_prefix("/monitoring/")
+        .and_then(|r| r.strip_suffix("/displayLUT"))
+    {
+        let display = percent_decode(display);
+        return match cam.display_lut.get(&display) {
+            Some(on) if cam.displays.is_some() => ok(json!({ "enabled": on })),
+            _ => StatusCode::NOT_FOUND.into_response(),
+        };
+    }
     match path.as_str() {
+        "/monitoring/display" => match &cam.displays {
+            Some(d) => ok(json!({ "displays": d })),
+            None => StatusCode::NOT_FOUND.into_response(),
+        },
+        "/presets/active" => match &cam.preset {
+            Some(p) => ok(json!({ "preset": p })),
+            None => StatusCode::NOT_FOUND.into_response(),
+        },
         "/system" => StatusCode::NO_CONTENT.into_response(),
         "/system/product" => ok(cam.product.clone()),
         "/video/iso" => ok(json!({ "iso": cam.iso })),

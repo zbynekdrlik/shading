@@ -42,6 +42,7 @@ fn online() -> RelayState {
         not_applied_reason: Default::default(),
         outside_changes: Vec::new(),
         bluetooth: None,
+        lut: None,
     }
 }
 

@@ -13,6 +13,7 @@ use tokio::sync::watch;
 
 use bkshading_proto::bluetooth::{BleActionAnswer, BleRefusal};
 use bkshading_proto::control::control_status;
+use bkshading_proto::lut::lut_mismatches;
 use bkshading_proto::mapping::fps_settable;
 use bkshading_proto::wire::{
     resolve_grab, shutter_mismatch, summarize_set_request, Aggregate, CameraView, FpsSync,
@@ -72,6 +73,13 @@ pub fn camera_view(
     // shading#47: the camera's read shutter against the one the config expects.
     let read_shutter = state.as_ref().and_then(|s| s.params.shutter);
     let shutter_mismatch = shutter_mismatch(cam.expected_shutter, read_shutter);
+    // shading#47: the camera's display LUT state against the one the config expects.
+    let expected_display_lut = cam.expected_display_lut.clone().unwrap_or_default();
+    let lut_mismatch = !lut_mismatches(
+        &expected_display_lut,
+        state.as_ref().and_then(|s| s.lut.as_ref()),
+    )
+    .is_empty();
     CameraView {
         id: cam.id.clone(),
         label: cam.label.clone(),
@@ -91,6 +99,8 @@ pub fn camera_view(
         control,
         expected_shutter: cam.expected_shutter,
         shutter_mismatch,
+        expected_display_lut,
+        lut_mismatch,
     }
 }
 
@@ -199,6 +209,7 @@ pub fn merge_fresher(
             view.control = fresher.control;
             // shading#47: derived from the relay's shutter, so it follows the kept state.
             view.shutter_mismatch = fresher.shutter_mismatch;
+            view.lut_mismatch = fresher.lut_mismatch;
         }
     }
     merged
