@@ -179,6 +179,7 @@ test("the real service raises the LUT alert from its config when the relay reads
     expect(cams.cameras[0].lutMismatch).toBe(false);
 
     await page.request.post(`${STUB}/__state`, {
+      // `preset` as a 0.2.31 relay sent it: ignored, a preset is not a LUT (owner 16.12.2026).
       data: { lut: { displays: { HDMI: false, LCD: true }, preset: "default", selected: null } },
     });
     await expect(lut).toHaveText("LUT na HDMI vypnutá — má byť zapnutá", { timeout: 15000 });
