@@ -43,6 +43,9 @@ struct Body {
     gone_after: Option<usize>,
     /// How long one GATT write takes.
     write_delay: Duration,
+    /// Writes accepted before every later one waits for [`FakeCam::release_writes`] (None = none
+    /// waits). Holds a SET mid-write deterministically, never by a guessed delay.
+    hold_after: Option<usize>,
     /// An iris write first leaves the iris halfway (in AV), landing `travel` later.
     travel: Option<Duration>,
     /// Auto WB moves the white balance only `settle` after the write.
@@ -56,6 +59,8 @@ struct FakeCam {
     dumps: AtomicUsize,
     /// Dumps whose last packet went out.
     done: Arc<AtomicUsize>,
+    /// Set by [`FakeCam::release_writes`]: the writes held by `hold_after` go on.
+    released: (Mutex<bool>, std::sync::Condvar),
 }
 
 fn av(f: f64) -> f64 {
@@ -173,6 +178,13 @@ impl Body {
 }
 
 impl FakeCam {
+    /// Lets the writes held by `hold_after` go on.
+    fn release_writes(&self) {
+        let (lock, cv) = &self.released;
+        *lock.lock().unwrap() = true;
+        cv.notify_all();
+    }
+
     fn new(sink: BleSink) -> Arc<Self> {
         let ladder = vec![4.4, 5.2, 5.6, 6.2, 6.7, 7.3, 8.0]; // the live cam5 ladder at 108 mm
         let av0 = av(ladder[2]);
@@ -195,12 +207,14 @@ impl FakeCam {
                 fail_after: None,
                 gone_after: None,
                 write_delay: Duration::ZERO,
+                hold_after: None,
                 travel: None,
                 wb_settle: None,
             })),
             written: Mutex::new(Vec::new()),
             dumps: AtomicUsize::new(0),
             done: Arc::new(AtomicUsize::new(0)),
+            released: (Mutex::new(false), std::sync::Condvar::new()),
         })
     }
 
@@ -251,7 +265,17 @@ impl BleLink for FakeCam {
                 return Err(BleLinkError::Write("GATT write refused".into()));
             }
         }
-        let delay = self.body.lock().unwrap().write_delay;
+        let (delay, hold_after) = {
+            let b = self.body.lock().unwrap();
+            (b.write_delay, b.hold_after)
+        };
+        if hold_after.is_some_and(|n| self.written.lock().unwrap().len() >= n) {
+            let (lock, cv) = &self.released;
+            let mut go = lock.lock().unwrap();
+            while !*go {
+                go = cv.wait(go).unwrap();
+            }
+        }
         std::thread::sleep(delay);
         self.written.lock().unwrap().push(packet.to_vec());
         for c in decode_all(packet) {
@@ -757,7 +781,9 @@ fn the_http_api_serves_a_ble_camera_like_a_rest_one_45() {
 fn a_read_during_the_relays_own_write_is_not_compared_45() {
     let (s, cam) = online();
     s.read_state(); // the baseline
-    cam.body.lock().unwrap().write_delay = Duration::from_millis(80);
+                    // The shutter write (the second) is held until the read below has run: on a loaded runner
+                    // an 80 ms delay let it finish first (the read then saw two writes).
+    cam.body.lock().unwrap().hold_after = Some(1);
     let s2 = s.clone();
     let w = std::thread::spawn(move || {
         s2.submit(&SetRequest {
@@ -778,6 +804,7 @@ fn a_read_during_the_relays_own_write_is_not_compared_45() {
     );
     assert_eq!(mid.params.iso, Some(800), "the write's ISO already landed");
     assert!(mid.outside_changes.is_empty(), "{:?}", mid.outside_changes);
+    cam.release_writes();
     w.join().unwrap();
     assert!(s.read_state().outside_changes.is_empty());
 }
