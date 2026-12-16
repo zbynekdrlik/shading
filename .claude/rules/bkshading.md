@@ -2303,3 +2303,15 @@ cert info, token file, TlsState, start), acme.rs (+ acme/double.rs, acme/tests.r
 - Tests: `relay/tests/rig_status_54.rs` (fake camera `seen()` count proves no read while off),
   `service/tests/rig_status_54.rs` (counting stub relay + tally), panel E2E `theme.spec.js`
   "switched off in dcontroller".
+
+## The PP grading notebook `win-grading-pp` (shading#44)
+- OBS there runs with `SaveProjectors=false`: the operator opens the projectors by hand. After any
+  OBS restart (driver install, a TDR re-test) reopen BOTH: Program fullscreen on the BenQ PD2500Q
+  (right-click the Program view, "Otvoriť programový projektor", the BenQ entry) and a windowed
+  Program projector top-middle. Close OBS gracefully with WM_CLOSE on its main window (it sits
+  minimised off-frame; `CloseMainWindow` hits a projector). A forced kill restarts cleanly with
+  `--disable-shutdown-check` (no safe-mode prompt).
+- `MoveWindow` from the fleet Shell takes unscaled pixels: the display scale is 125 %, so
+  divide the snapshot's screen coordinates by 1.25.
+- The collection's NDI sources come in PP/SNV pairs (each scene holds both venues' variant), so at
+  one venue the other's receivers search. They are not dead: never delete them.
