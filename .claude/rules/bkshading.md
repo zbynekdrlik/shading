@@ -511,7 +511,8 @@ USB-C, so that ONE handheld's Orange Pi relay talks to the camera over Bluetooth
 
 ## Values changed outside shading + the expected-shutter alert (shading#46, shading#47, v0.2.19)
 12.12.2026 SNV cam6: iris f/4.0 -> f/3.7 and ISO 1250 -> 1000 with ZERO relay PUTs (a camera-side
-writer: body, Bluetooth app, ATEM). Nothing logged it; the panel just "jumped".
+writer, unknown). Nothing logged it; the panel just "jumped". The rig has NO ATEM and the
+Bluetooth app was not connected (owner 16.12.2026) - never offer those as causes again.
 - **Relay** `transport/drift.rs` (pure `DriftTracker`, a leaf `Mutex` in `CameraSession`): a PLAIN
   read is compared with the baseline (`observe`), a write's `read_back` only re-bases (`rebase`),
   a `read_state` read while `SetQueue::in_flight()` is NOT compared (the relay's own half-done
