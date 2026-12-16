@@ -1099,6 +1099,32 @@ fn both_strih_seeds_load_in_the_service_1431() {
 }
 
 #[test]
+fn pp_seed_puts_the_visiting_cam3_on_its_orange_39() {
+    // Owner 26.11.2026 (shading#37): SNV cam3 is the Orange `cam3-shading`, cam2 and cam5 stay on
+    // their cambox relays. A strih-pp seed naming `register:cam3` never lists cam3 at a joint
+    // event on strih-pp: the Orange registers as its hostname (the 30.11. cam1 bug, shading#39).
+    let seed = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/strih-pp-seed.toml"),
+    )
+    .expect("read the strih-pp seed fixture");
+    let cfg: toml::Value = toml::from_str(&seed).expect("the seed is TOML");
+    let cameras = cfg["camera"].as_array().expect("camera blocks");
+    for (id, transport, address) in [
+        ("cam2", "cambox-relay", "register:cam2"),
+        ("cam3", "sbc-relay", "register:cam3-shading"),
+        ("cam5", "cambox-relay", "register:cam5"),
+    ] {
+        let cam = cameras
+            .iter()
+            .find(|c| c["id"].as_str() == Some(id))
+            .unwrap_or_else(|| panic!("{id} is in the seed"));
+        assert_eq!(cam["transport"].as_str(), Some(transport), "{id}");
+        assert_eq!(cam["address"].as_str(), Some(address), "{id}");
+        assert_eq!(cam["visiting"].as_bool(), Some(true), "{id}");
+    }
+}
+
+#[test]
 fn snv_seed_puts_the_visiting_cam1_and_cam4_on_their_oranges_39() {
     // Owner 30.11.2026 (shading#39): at a joint event cam1 and cam4 are driven by their Oranges,
     // whose relay ids are their hostnames, not `camN`. cam6 and cam7 stay on their cambox relays.
