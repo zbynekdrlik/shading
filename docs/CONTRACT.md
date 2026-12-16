@@ -629,6 +629,17 @@ UseDomains=no
     next to `--config` (`--usage-file` moves it); without any of the three the log is in memory
     only. Lines older than 400 days are dropped when the service starts and once a day after. For camera-box: the
     strih unit's state directory gets one more file the service writes; nothing to provision.
+- **The panel's page-lifecycle log (since v0.2.33, shading#44, additive).** Two NEW routes on the
+  service's port; every existing route keeps its shape. No file, nothing for camera-box to provision.
+  - `POST /api/panel/lifecycle` takes `{"panel": <random page id>, "ageMs": <page age at send>,
+    "events": [{kind, ageMs, stalledMs?}]}` (read as JSON whatever the content type; `kind` one of
+    `start`, `visible`, `hidden`, `ws-open`, `ws-closed`, `freeze`, `resume`, `pagehide`, `stall`)
+    and answers 200 `{stored}`, or 200 `{"error": "malformed"|"too-many"|"invalid"}`. No
+    authentication, like `POST /api/usage` (the venue LAN is the trust boundary).
+  - The service writes ONE INFO line per event to its log (journal on strih): `panel lifecycle
+    panel=<id> client=<ip> event=<kind> age_ms=<n> [stalled_ms=<n>] ago_ms=<n>`.
+  - `GET /api/panel/lifecycle` answers `{kept: 200, events: [{atMs, receivedMs, panel, client,
+    kind, ageMs, stalledMs?}]}`, the last 200 events in memory, oldest first (gone at restart).
 
 ## Not shading's
 

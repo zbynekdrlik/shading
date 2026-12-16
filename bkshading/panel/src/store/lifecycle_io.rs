@@ -1,0 +1,198 @@
+//! The browser side of the page-lifecycle log (shading#44; the rules are `behave::lifecycle`):
+//! the listeners for `visibilitychange`, `freeze`, `resume` and `pagehide`, the socket hook
+//! [`socket`] called from `net`, and the stall check on its own [`conn::TICK_MS`] tick. Every
+//! transition is queued with the page's monotonic age and sent at once
+//! (`POST /api/panel/lifecycle`); a send that does not reach the service puts its events back and
+//! is retried every [`RETRY_MS`](crate::behave::lifecycle::RETRY_MS). When the page is hidden,
+//! frozen or left, the queue goes by `sendBeacon` (it outlives the page).
+//!
+//! The page's random id is on `<html data-panel-id>`, so its events can be found in
+//! `GET /api/panel/lifecycle` (and in the service journal: `panel lifecycle panel=<id>`).
+
+use std::cell::{Cell, RefCell};
+use std::time::Duration;
+
+use bkshading_proto::lifecycle::{LifecycleKind, LIFECYCLE_URL};
+use leptos::prelude::*;
+use leptos::task::spawn_local;
+use wasm_bindgen::prelude::*;
+use wasm_bindgen::JsCast;
+
+use super::{conn, net};
+use crate::behave::lifecycle::{body, panel_id, LifecycleQueue, StallWatch, RETRY_MS};
+
+/// The `<html>` attribute carrying the page's id.
+pub const PANEL_ID_ATTR: &str = "data-panel-id";
+
+thread_local! {
+    static PANEL: String = panel_id(js_sys::Math::random(), js_sys::Math::random());
+    static QUEUE: RefCell<LifecycleQueue> = RefCell::new(LifecycleQueue::default());
+    static WATCH: RefCell<StallWatch> = RefCell::new(StallWatch::default());
+    static IN_FLIGHT: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The page's monotonic age, ms.
+fn age_ms() -> u64 {
+    net::perf_now().max(0.0) as u64
+}
+
+fn panel() -> String {
+    PANEL.with(Clone::clone)
+}
+
+/// Queues one transition (and logs it in the console).
+fn push(kind: LifecycleKind, stalled_ms: Option<u64>) {
+    let age = age_ms();
+    match stalled_ms {
+        Some(s) => {
+            leptos::logging::log!("[lifecycle] {} at {age} ms (stalled {s} ms)", kind.text())
+        }
+        None => leptos::logging::log!("[lifecycle] {} at {age} ms", kind.text()),
+    }
+    QUEUE.with_borrow_mut(|q| q.push(kind, age, stalled_ms));
+}
+
+/// Takes the queue, logging the drops since the last send.
+fn take() -> Vec<bkshading_proto::lifecycle::LifecycleEvent> {
+    QUEUE.with_borrow_mut(|q| {
+        if q.dropped > 0 {
+            leptos::logging::log!("[lifecycle] queue full, {} events dropped", q.dropped);
+            q.dropped = 0;
+        }
+        q.take()
+    })
+}
+
+/// Sends the queue with a normal POST (one at a time). A send that never got an answer gives its
+/// events back; an answer is final (a refusal is logged, never retried: the same body would be
+/// refused again).
+fn flush() {
+    if IN_FLIGHT.get() || QUEUE.with_borrow(LifecycleQueue::is_empty) {
+        return;
+    }
+    let events = take();
+    let text = body(&panel(), age_ms(), events.clone());
+    IN_FLIGHT.set(true);
+    spawn_local(async move {
+        let answer = net::fetch_text("POST", LIFECYCLE_URL, Some(text), None).await;
+        let kept = match answer {
+            Ok(a) if a.status == 200 => {
+                let refusal = serde_json::from_str::<serde_json::Value>(&a.text)
+                    .ok()
+                    .and_then(|v| v.get("error").cloned());
+                if let Some(word) = refusal {
+                    leptos::logging::log!("[lifecycle] the service refused the batch: {word}");
+                }
+                false
+            }
+            // A proxy in front of an unreachable service (the Cloudflare remote) answers 5xx.
+            Ok(a) if a.status >= 500 => {
+                leptos::logging::log!("[lifecycle] send answered {}, kept", a.status);
+                true
+            }
+            Ok(a) => {
+                leptos::logging::log!("[lifecycle] send answered {}, dropped", a.status);
+                false
+            }
+            Err(e) => {
+                leptos::logging::log!("[lifecycle] send failed, kept for the next one: {e}");
+                true
+            }
+        };
+        IN_FLIGHT.set(false);
+        if kept {
+            QUEUE.with_borrow_mut(|q| q.restore(events));
+            return;
+        }
+        flush(); // anything queued meanwhile
+    });
+}
+
+/// Hands the queue to `sendBeacon` (the page is being hidden, frozen or left). A beacon the
+/// browser refuses keeps its events for the next send.
+fn beacon() {
+    let events = take();
+    if events.is_empty() {
+        return;
+    }
+    let text = body(&panel(), age_ms(), events.clone());
+    let sent = web_sys::window()
+        .map(|w| w.navigator())
+        .and_then(|n| n.send_beacon_with_opt_str(LIFECYCLE_URL, Some(&text)).ok())
+        .unwrap_or(false);
+    if !sent {
+        leptos::logging::log!("[lifecycle] sendBeacon refused, kept for the next send");
+        QUEUE.with_borrow_mut(|q| q.restore(events));
+    }
+}
+
+/// The push socket opened or closed (called from `net`).
+pub fn socket(open: bool) {
+    push(
+        if open {
+            LifecycleKind::WsOpen
+        } else {
+            LifecycleKind::WsClosed
+        },
+        None,
+    );
+    flush();
+}
+
+fn on_visibility() {
+    if net::page_visible() {
+        push(LifecycleKind::Visible, None);
+        flush();
+    } else {
+        WATCH.with_borrow_mut(StallWatch::hidden);
+        push(LifecycleKind::Hidden, None);
+        beacon();
+    }
+}
+
+fn tick() {
+    let visible = net::page_visible();
+    let stalled = WATCH.with_borrow_mut(|w| w.tick(net::perf_now(), visible, conn::TICK_MS));
+    if let Some(ms) = stalled {
+        push(LifecycleKind::Stall, Some(ms));
+        flush();
+    }
+}
+
+fn listen(target: &web_sys::EventTarget, event: &str, f: fn()) {
+    let cb = Closure::<dyn Fn()>::new(f);
+    let _ = target.add_event_listener_with_callback(event, cb.as_ref().unchecked_ref());
+    cb.forget(); // one per page, lives as long as the page
+}
+
+/// Starts the log (once per page, before the socket opens).
+pub fn start() {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let Some(doc) = window.document() else { return };
+    if let Some(html) = doc.document_element() {
+        let _ = html.set_attribute(PANEL_ID_ATTR, &panel());
+    }
+    push(LifecycleKind::Start, None);
+    if !net::page_visible() {
+        WATCH.with_borrow_mut(StallWatch::hidden);
+        push(LifecycleKind::Hidden, None);
+    }
+    listen(&doc, "visibilitychange", on_visibility);
+    listen(&doc, "freeze", || {
+        push(LifecycleKind::Freeze, None);
+        beacon();
+    });
+    listen(&doc, "resume", || {
+        push(LifecycleKind::Resume, None);
+        flush();
+    });
+    listen(&window, "pagehide", || {
+        push(LifecycleKind::Pagehide, None);
+        beacon();
+    });
+    set_interval(tick, Duration::from_millis(u64::from(conn::TICK_MS)));
+    set_interval(flush, Duration::from_millis(u64::from(RETRY_MS)));
+    flush();
+}

@@ -787,6 +787,27 @@ the house app stack airuleset#1333); mockup `docs/mockups/arrange-v1.html` appro
 - Live window: none recorded (design decision on #43); the card carries `data-tally` if the owner
   later wants "used while on PGM".
 
+## Panel page-lifecycle log (shading#44, v0.2.33)
+Why: 12.12.2026 the grading notebook's panel went silent at 17:09:35 (no request at all) and Chrome
+keeps no log, so hidden vs frozen vs socket-down could not be told apart.
+- Wire `proto/src/lifecycle.rs`, rules `panel/src/behave/lifecycle.rs` (queue, `StallWatch`, page
+  id), glue `panel/src/store/lifecycle_io.rs` (started in `app.rs` BEFORE `net::start`; `net.rs`
+  calls `lifecycle_io::socket(open)` from the socket's open/close), service `service/src/lifecycle.rs`.
+- Read it: `journalctl -u bkshading-service | grep "panel lifecycle"` (one INFO line per event,
+  `ago_ms` = how long before the receive it happened) or `GET /api/panel/lifecycle` (last 200,
+  memory only). The page's id is on `<html data-panel-id>`; random per page load.
+- A queued event is placed on the service clock by the batch's `ageMs` (page age at send):
+  `atMs = received - (batch.ageMs - event.ageMs)`. Events made while the service is unreachable
+  are kept (100, newest win) and sent with the next send (retry every 5 s); hidden / freeze /
+  pagehide go by `sendBeacon` (text/plain, read as a String like `/api/usage`).
+- `stall` = a tick (`conn::TICK_MS`) more than 10 s late on a page that stayed VISIBLE. A gap with
+  a hidden moment is never a stall: Chrome throttles hidden timers to 1/min on purpose and that
+  would flood the 200-event list.
+- Not the usage log: `/api/usage` means "a person operated a control" (counted, 400-day file).
+- E2E `lifecycle.spec.js`: `page.routeWebSocket(/\/ws$/, ws => ws.connectToServer())` keeps the
+  real service and lets the test `close()` the page side = a socket drop; the panel reconnects
+  after 1 s.
+
 ## Workspace, version and release (shading#1)
 - Root `Cargo.toml` is a pure workspace: `members = ["bkshading/proto","bkshading/relay","bkshading/service","bkshading/panel"]`,
   `resolver = "2"`, camera-box's release profile (lto, codegen-units 1, strip). No root package.
