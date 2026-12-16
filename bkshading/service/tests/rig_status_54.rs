@@ -163,7 +163,9 @@ async fn the_status_names_the_machine_and_its_state_54() {
     let dir = tempfile::tempdir().unwrap();
     let hits = Arc::new(Hits::default());
     let relay = stub_relay(hits.clone()).await;
-    let machine = "[machine]\nname = \"strih-snv\"\naddresses = [\"10.77.8.10\"]\n";
+    // shading#47: a healthy service has its shutter check armed (a top-level key, above [machine]).
+    let machine =
+        "expected_shutter = 100\n[machine]\nname = \"strih-snv\"\naddresses = [\"10.77.8.10\"]\n";
     let svc = service(
         config(relay, machine, &dir.path().join("absent.json")),
         ServicePower::open(Some(state_file(dir.path()))),
