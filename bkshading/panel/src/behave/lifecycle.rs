@@ -16,6 +16,23 @@ use bkshading_proto::lifecycle::{
 /// How often a queue the service did not take is sent again.
 pub const RETRY_MS: u32 = 5_000;
 
+/// How long one send may take before it counts as not having reached the service (its events go
+/// back into the queue). A half-open link can otherwise hang a request for minutes, and while it
+/// hangs nothing else is sent.
+pub const SEND_TIMEOUT_MS: u64 = 10_000;
+
+/// The event a socket open (`open`) or close makes, given whether the socket was open before.
+/// A close of a connect attempt that never opened is no event: during an outage the panel retries
+/// every 15 s, and one `ws-closed` per attempt would push the events that explain the outage out
+/// of the bounded queue.
+pub fn socket_event(was_open: bool, open: bool) -> Option<LifecycleKind> {
+    match (was_open, open) {
+        (_, true) => Some(LifecycleKind::WsOpen),
+        (true, false) => Some(LifecycleKind::WsClosed),
+        (false, false) => None,
+    }
+}
+
 /// The transitions waiting for the service, oldest first. Bounded to [`MAX_QUEUED_EVENTS`]: a
 /// long outage keeps the newest (they say how it ended), the oldest are dropped and counted.
 #[derive(Debug, Default)]
@@ -173,6 +190,17 @@ mod tests {
         assert_eq!(q.len(), MAX_QUEUED_EVENTS);
         assert_eq!(q.dropped, 6);
         assert_eq!(q.take().last().unwrap().kind, LifecycleKind::Visible);
+    }
+
+    #[test]
+    fn only_a_socket_that_was_open_makes_a_closed_event() {
+        assert_eq!(socket_event(false, true), Some(LifecycleKind::WsOpen));
+        assert_eq!(socket_event(true, false), Some(LifecycleKind::WsClosed));
+        assert_eq!(
+            socket_event(false, false),
+            None,
+            "a failed reconnect attempt"
+        );
     }
 
     #[test]

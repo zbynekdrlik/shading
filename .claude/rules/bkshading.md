@@ -798,15 +798,23 @@ keeps no log, so hidden vs frozen vs socket-down could not be told apart.
   memory only). The page's id is on `<html data-panel-id>`; random per page load.
 - A queued event is placed on the service clock by the batch's `ageMs` (page age at send):
   `atMs = received - (batch.ageMs - event.ageMs)`. Events made while the service is unreachable
-  are kept (100, newest win) and sent with the next send (retry every 5 s); hidden / freeze /
-  pagehide go by `sendBeacon` (text/plain, read as a String like `/api/usage`).
+  are kept (100, newest win) and sent with the next send (retry every 5 s, one send at a time,
+  aborted after 10 s so a half-open link cannot hold the queue); hidden / freeze / pagehide go by
+  `sendBeacon` (text/plain, read as a String like `/api/usage`). A send whose answer got lost is
+  sent again: the service can list such events twice. GET lists in ARRIVAL order (a beacon can
+  overtake a send in flight); `atMs` is the event's own time.
+- `ws-closed` only for a socket that had opened (`behave::lifecycle::socket_event`): a failed
+  reconnect attempt every 15 s during an outage would push the events that explain it out of
+  the 100-event queue.
 - `stall` = a tick (`conn::TICK_MS`) more than 10 s late on a page that stayed VISIBLE. A gap with
   a hidden moment is never a stall: Chrome throttles hidden timers to 1/min on purpose and that
   would flood the 200-event list.
 - Not the usage log: `/api/usage` means "a person operated a control" (counted, 400-day file).
 - E2E `lifecycle.spec.js`: `page.routeWebSocket(/\/ws$/, ws => ws.connectToServer())` keeps the
   real service and lets the test `close()` the page side = a socket drop; the panel reconnects
-  after 1 s.
+  after 1 s. Freeze/resume are synthetic `Event("freeze")`/`Event("resume")` on `document`: CDP
+  `Page.setWebLifecycleState {state: "frozen"}` does nothing to a visible page (headless Chromium
+  is always visible; probed 16.12.2026).
 
 ## Workspace, version and release (shading#1)
 - Root `Cargo.toml` is a pure workspace: `members = ["bkshading/proto","bkshading/relay","bkshading/service","bkshading/panel"]`,

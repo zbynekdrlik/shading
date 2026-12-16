@@ -68,6 +68,23 @@ test("hidden/visible and a socket drop reach GET /api/panel/lifecycle, console c
     .poll(() => kindsOf(page, id), { timeout: 10000, intervals: [100] })
     .toEqual(["start", "ws-open", "hidden", "visible", "ws-closed", "ws-open"]);
 
+  // Chrome freezes the page (Page Lifecycle) and resumes it: the freeze goes by sendBeacon, both
+  // reach the service. Synthetic events: CDP Page.setWebLifecycleState refuses to freeze a
+  // visible page (headless Chromium is always visible).
+  const frozen = page.waitForRequest(
+    (r) =>
+      r.resourceType() === "ping" &&
+      r.url().endsWith("/api/panel/lifecycle") &&
+      (r.postData() || "").includes('"freeze"'),
+    { timeout: 3000 },
+  );
+  await page.evaluate(() => document.dispatchEvent(new Event("freeze")));
+  await frozen;
+  await page.evaluate(() => document.dispatchEvent(new Event("resume")));
+  await expect
+    .poll(() => kindsOf(page, id), { timeout: 10000, intervals: [100] })
+    .toEqual(["start", "ws-open", "hidden", "visible", "ws-closed", "ws-open", "freeze", "resume"]);
+
   // Each event carries its page age, in the page's order, placed on the service's clock.
   const events = (await (await page.request.get("/api/panel/lifecycle")).json()).events.filter(
     (e) => e.panel === id,

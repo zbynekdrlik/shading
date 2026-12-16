@@ -633,13 +633,15 @@ UseDomains=no
   service's port; every existing route keeps its shape. No file, nothing for camera-box to provision.
   - `POST /api/panel/lifecycle` takes `{"panel": <random page id>, "ageMs": <page age at send>,
     "events": [{kind, ageMs, stalledMs?}]}` (read as JSON whatever the content type; `kind` one of
-    `start`, `visible`, `hidden`, `ws-open`, `ws-closed`, `freeze`, `resume`, `pagehide`, `stall`)
+    `start`, `visible`, `hidden`, `ws-open`, `ws-closed`, `freeze`, `resume`, `pagehide`, `stall`;
+    a kind the service does not know is kept as `unknown`)
     and answers 200 `{stored}`, or 200 `{"error": "malformed"|"too-many"|"invalid"}`. No
     authentication, like `POST /api/usage` (the venue LAN is the trust boundary).
   - The service writes ONE INFO line per event to its log (journal on strih): `panel lifecycle
     panel=<id> client=<ip> event=<kind> age_ms=<n> [stalled_ms=<n>] ago_ms=<n>`.
   - `GET /api/panel/lifecycle` answers `{kept: 200, events: [{atMs, receivedMs, panel, client,
-    kind, ageMs, stalledMs?}]}`, the last 200 events in memory, oldest first (gone at restart).
+    kind, ageMs, stalledMs?}]}`, the last 200 events in memory, in arrival order (gone at restart; a beacon can overtake
+    a send in flight, `atMs` is the event's own time).
 
 ## Not shading's
 

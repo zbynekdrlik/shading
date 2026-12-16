@@ -19,7 +19,9 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 
 use super::{conn, net};
-use crate::behave::lifecycle::{body, panel_id, LifecycleQueue, StallWatch, RETRY_MS};
+use crate::behave::lifecycle::{
+    body, panel_id, socket_event, LifecycleQueue, StallWatch, RETRY_MS, SEND_TIMEOUT_MS,
+};
 
 /// The `<html>` attribute carrying the page's id.
 pub const PANEL_ID_ATTR: &str = "data-panel-id";
@@ -29,6 +31,7 @@ thread_local! {
     static QUEUE: RefCell<LifecycleQueue> = RefCell::new(LifecycleQueue::default());
     static WATCH: RefCell<StallWatch> = RefCell::new(StallWatch::default());
     static IN_FLIGHT: Cell<bool> = const { Cell::new(false) };
+    static SOCKET_OPEN: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The page's monotonic age, ms.
@@ -74,7 +77,16 @@ fn flush() {
     let text = body(&panel(), age_ms(), events.clone());
     IN_FLIGHT.set(true);
     spawn_local(async move {
-        let answer = net::fetch_text("POST", LIFECYCLE_URL, Some(text), None).await;
+        // Aborted after SEND_TIMEOUT_MS: a hung request must not hold the queue (Err = kept).
+        let ctrl = web_sys::AbortController::new().ok();
+        let timer = ctrl.clone().and_then(|c| {
+            set_timeout_with_handle(move || c.abort(), Duration::from_millis(SEND_TIMEOUT_MS)).ok()
+        });
+        let signal = ctrl.as_ref().map(web_sys::AbortController::signal);
+        let answer = net::fetch_text("POST", LIFECYCLE_URL, Some(text), signal.as_ref()).await;
+        if let Some(t) = timer {
+            t.clear();
+        }
         let kept = match answer {
             Ok(a) if a.status == 200 => {
                 let refusal = serde_json::from_str::<serde_json::Value>(&a.text)
@@ -128,15 +140,11 @@ fn beacon() {
 
 /// The push socket opened or closed (called from `net`).
 pub fn socket(open: bool) {
-    push(
-        if open {
-            LifecycleKind::WsOpen
-        } else {
-            LifecycleKind::WsClosed
-        },
-        None,
-    );
-    flush();
+    let was_open = SOCKET_OPEN.replace(open);
+    if let Some(kind) = socket_event(was_open, open) {
+        push(kind, None);
+        flush();
+    }
 }
 
 fn on_visibility() {
