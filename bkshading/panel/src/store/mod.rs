@@ -1,10 +1,12 @@
 //! The panel's live state (fohmixer-ui's `store`): the cameras and the venue layout as the service
 //! pushes them, the connection, ARRANGE and its note. One [`Store`] per page, provided as context.
-//! `conn` holds the connection's pure rules, `net` the browser IO that feeds the store.
+//! `conn` holds the connection's pure rules, `net` the browser IO that feeds the store, `usage_io`
+//! the per-control usage recorder (shading#43).
 
 pub mod conn;
 pub mod look_io;
 pub mod net;
+pub mod usage_io;
 
 use std::time::Duration;
 
