@@ -547,15 +547,16 @@ Bluetooth app was not connected (owner 16.12.2026) - never offer those as causes
   `e2e-config.toml` sets `expected_shutter = 50` = the stub's shutter.
 - **The display-LUT alert (shading#47 LUT half, v0.2.31; the shutter half above).** No REST
   endpoint names WHICH LUT is loaded: only `monitoring/{display}/displayLUT {enabled}` per name of
-  `monitoring/display`, plus `presets/active` (shown, never compared: owner, the preset is no
-  proxy). So the check is "LUT on/off per display", `expected_display_lut = { HDMI = true }`.
+  `monitoring/display`. **A preset (`presets/active`, a `.cset`) is NOT a LUT: never read, shown or
+  described as one** (owner 13.12. and again, angry, 16.12.2026; v0.2.31 shipped it in the LUT state
+  and the SYS line, v0.2.32 removed it). So the check is "LUT on/off per display", `expected_display_lut = { HDMI = true }`.
   - Relay `transport/lut.rs` (`LutReader`): the display list once per link (a not-served list cached
-    empty, other failures retried), the per-display GETs and the preset on every PLAIN read
+    empty, other failures retried), the per-display GETs on every PLAIN read
     (`read_state` only). `read_back` and `write_basis` call `carry_lut` instead (the reader's
     `last` state of THIS link; `forget` clears it and bumps a generation, so a read that started on
     the old link stores nothing), so the write path sends no LUT GET. The LUT read runs while
     `read_state` holds the read cache a write waits on: a `RestError::Transport` ends it at once
-    (one 1 s timeout, never one per display + preset). A failed display is `unread`, never
+    (one 1 s timeout, never one per display). A failed display is `unread`, never
     missing. `read_lut`/`carry_lut` live in `transport/lut.rs` (an `impl CameraSession` in the
     child module): `transport.rs` is over budget. `RelayState.lut` (additive). BLE:
     `ble_read::ble_lut` from 1.15 `[selected, enabled]`, display `ble`, on only when both are
@@ -573,7 +574,7 @@ Bluetooth app was not connected (owner 16.12.2026) - never offer those as causes
   - Panel: a second red span `data-role="lut-alert"` in the same `.alerts` line, and the read-only
     `data-role="lut-info"` line in the SYS pane under Auto WB (fixed line box: the pane switch moves
     nothing). Tests `proto/tests/lut_47.rs`, `relay/tests/lut_47.rs` (the fake camera's
-    `displays`/`display_lut`/`preset`, and `down` = every request 503, a camera gone mid-session on
+    `displays`/`display_lut`/`preset` (served to prove the relay never asks for it), and `down` = every request 503, a camera gone mid-session on
     the SAME session; a display name is percent-encoded), the BLE case in
     `relay/tests/ble_live_camera_45.rs`, `service/tests/lut_alert_47.rs`, two `alerts.spec.js` tests
     (the stub STATE carries `lut` HDMI on, `e2e-config.toml` expects it).

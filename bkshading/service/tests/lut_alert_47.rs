@@ -46,7 +46,6 @@ fn online(lut: Option<&[(&str, bool)]>) -> RelayState {
     st.online = true;
     st.lut = lut.map(|d| LutState {
         displays: table(d),
-        preset: Some("default".into()),
         selected: None,
         unread: Vec::new(),
     });

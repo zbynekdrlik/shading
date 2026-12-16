@@ -27,7 +27,6 @@ fn the_cam5_dump_reads_as_a_custom_lut_enabled_47() {
     let lut = ble_lut(&m).unwrap();
     assert_eq!(display_enabled(&lut, BLE_DISPLAY), Some(true));
     assert_eq!(lut.selected, Some(1));
-    assert_eq!(lut.preset, None);
 }
 
 #[test]

@@ -97,7 +97,7 @@ STATE = {
     "captureFps": None,
     "version": "1.7.0-dev.e2e",
     # shading#47: the display LUT on on HDMI, as e2e-config.toml expects; alerts.spec.js turns it off.
-    "lut": {"displays": {"HDMI": True, "LCD": True}, "preset": "default", "selected": None},
+    "lut": {"displays": {"HDMI": True, "LCD": True}, "selected": None},
 }
 
 _recorded = []

@@ -4,8 +4,7 @@
 //! uses. What a camera tells about its LUT:
 //! - REST: `GET monitoring/display` names its displays (`HDMI`, `LCD`, ...) and
 //!   `GET monitoring/{display}/displayLUT` says whether the display LUT is applied on that output
-//!   (`{enabled}`); `GET presets/active` names the active preset. No REST path names WHICH LUT
-//!   is loaded (Blackmagic "REST API for Blackmagic Cameras" developer manual).
+//!   (`{enabled}`). No REST path names WHICH LUT is loaded (Blackmagic "REST API for Blackmagic Cameras" developer manual).
 //! - Bluetooth (the gimbal handheld only): 1.15 Display LUT `[selected, enabled]`, the selected
 //!   LUT as a kind (none / custom / film to video / film to extended video), no name.
 //!
@@ -29,10 +28,6 @@ pub struct LutState {
     /// missing, never `false`.
     #[serde(default)]
     pub displays: BTreeMap<String, bool>,
-    /// The active preset (`presets/active`: a `.cset` file name, or `default`). Shown, never
-    /// compared: the owner ruled it no proxy for the LUT (13.12.2026).
-    #[serde(default)]
-    pub preset: Option<String>,
     /// The Bluetooth 1.15 selected LUT: 0 none, 1 custom, 2 film to video, 3 film to extended
     /// video. `None` from a REST relay.
     #[serde(default)]
@@ -47,10 +42,7 @@ pub struct LutState {
 impl LutState {
     /// Nothing read at all (the relay then reports no `lut`).
     pub fn is_empty(&self) -> bool {
-        self.displays.is_empty()
-            && self.preset.is_none()
-            && self.selected.is_none()
-            && self.unread.is_empty()
+        self.displays.is_empty() && self.selected.is_none() && self.unread.is_empty()
     }
 }
 
@@ -130,7 +122,6 @@ pub fn ble_lut_state(selected: Option<i64>, enabled: Option<i64>) -> Option<LutS
     let (selected, enabled) = (selected?, enabled?);
     Some(LutState {
         displays: BTreeMap::from([(BLE_DISPLAY.to_string(), enabled != 0 && selected != 0)]),
-        preset: None,
         selected: Some(selected),
         unread: Vec::new(),
     })
@@ -146,7 +137,6 @@ mod tests {
                 .iter()
                 .map(|(d, on)| (d.to_string(), *on))
                 .collect(),
-            preset: Some("default".into()),
             selected: None,
             unread: Vec::new(),
         }
@@ -219,7 +209,7 @@ mod tests {
         let json = serde_json::to_value(&s).unwrap();
         assert_eq!(
             json,
-            serde_json::json!({"displays": {"HDMI": true}, "preset": "default", "selected": null})
+            serde_json::json!({"displays": {"HDMI": true}, "selected": null})
         );
         let back: LutState = serde_json::from_str("{}").unwrap();
         assert!(back.is_empty());
