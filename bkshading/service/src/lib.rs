@@ -13,3 +13,4 @@ pub mod preview;
 pub mod registry;
 pub mod tally;
 pub mod tls;
+pub mod usage;
