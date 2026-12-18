@@ -105,68 +105,105 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_new_receiver_is_connected_and_captures() {
+    fn a_new_gate_has_no_receiver_and_creates_at_its_first_tick() {
         let mut g = SnapshotGate::new(3.0, 0);
-        assert_eq!(g.next(0, 1000), SnapStep::Capture);
+        assert_eq!(g.next(0, 1000), SnapStep::Connect);
+        assert_eq!(g.next(5, 1000), SnapStep::Capture, "created now");
     }
 
     #[test]
-    fn a_kept_frame_disconnects_until_the_next_tick() {
+    fn a_kept_frame_ends_the_receiver_until_the_next_tick() {
         let mut g = SnapshotGate::new(3.0, 0); // a 333 ms period
-        assert_eq!(g.kept(40), Some(40), "connected 40 ms before the frame");
+        assert_eq!(g.next(0, 1000), SnapStep::Connect);
+        assert_eq!(g.kept(40), Some(40), "created 40 ms before the frame");
         assert_eq!(g.next(50, 1000), SnapStep::Wait(283));
         assert_eq!(g.next(333, 1000), SnapStep::Connect);
-        assert_eq!(g.next(340, 1000), SnapStep::Capture, "connected now");
+        assert_eq!(g.next(340, 1000), SnapStep::Capture);
         assert_eq!(g.kept(380), Some(47));
-        assert_eq!(
-            g.next(390, 1000),
-            SnapStep::Wait(276),
-            "from the connect at 333"
-        );
+        assert_eq!(g.next(390, 1000), SnapStep::Wait(276), "the tick at 666");
+    }
+
+    #[test]
+    fn ticks_sit_on_the_phase_of_the_shared_clock() {
+        let mut g = SnapshotGate::new(1.0, 250); // 1 s period, phase 250 ms
+        assert_eq!(g.next(4100, 5000), SnapStep::Wait(150), "the tick at 4250");
+        assert_eq!(g.next(4250, 5000), SnapStep::Connect);
+        g.kept(4300);
+        assert_eq!(g.next(4300, 5000), SnapStep::Wait(950), "the tick at 5250");
     }
 
     #[test]
     fn the_wait_is_bounded_so_the_worker_still_checks_its_viewer() {
         let mut g = SnapshotGate::new(0.2, 0); // a 5 s period
+        assert_eq!(g.next(0, 1000), SnapStep::Connect);
         g.kept(10);
         assert_eq!(g.next(20, 1000), SnapStep::Wait(1000));
     }
 
     #[test]
-    fn a_connect_slower_than_the_period_reconnects_right_after_its_frame() {
+    fn a_frame_slower_than_the_period_creates_the_next_receiver_at_once() {
         let mut g = SnapshotGate::new(3.0, 0);
+        assert_eq!(g.next(0, 1000), SnapStep::Connect);
         assert_eq!(g.kept(900), Some(900), "a slow first frame");
+        assert_eq!(g.next(900, 1000), SnapStep::Connect, "no backlog of ticks");
+        g.kept(950);
         assert_eq!(
-            g.next(900, 1000),
-            SnapStep::Connect,
-            "the tick has passed: no pile-up"
+            g.next(960, 1000),
+            SnapStep::Wait(39),
+            "back on the grid at 999"
         );
     }
 
     #[test]
-    fn a_frame_that_is_not_kept_leaves_the_receiver_connected() {
+    fn a_receiver_with_no_kept_frame_stalls_after_the_limit() {
         let mut g = SnapshotGate::new(3.0, 0);
-        assert_eq!(g.next(10, 1000), SnapStep::Capture);
-        assert_eq!(g.next(30, 1000), SnapStep::Capture);
-    }
-
-    #[test]
-    fn a_connection_with_no_kept_frame_stalls_after_the_limit() {
-        let mut g = SnapshotGate::new(3.0, 0);
+        assert!(!g.stalled(0, 3000), "no receiver yet");
+        assert_eq!(g.next(0, 1000), SnapStep::Connect);
         assert!(!g.stalled(2999, 3000));
         assert!(g.stalled(3000, 3000));
         g.kept(100);
-        assert!(!g.stalled(9000, 3000), "disconnected: nothing to stall");
+        assert!(!g.stalled(9000, 3000), "no receiver: nothing to stall");
+        assert!(!g.reconnected(), "one receiver so far");
         assert_eq!(g.next(9000, 1000), SnapStep::Connect);
         assert!(g.reconnected());
-        assert!(!g.stalled(11_999, 3000));
         assert!(g.stalled(12_000, 3000));
     }
 
     #[test]
-    fn a_kept_frame_while_disconnected_is_not_a_snapshot() {
+    fn a_kept_frame_with_no_receiver_is_not_a_snapshot() {
         let mut g = SnapshotGate::new(3.0, 0);
-        g.kept(40);
-        assert_eq!(g.kept(50), None);
+        assert_eq!(g.kept(40), None);
+    }
+
+    #[test]
+    fn continuous_creates_one_receiver_and_keeps_it() {
+        let mut g = SnapshotGate::continuous();
+        assert!(!g.enabled());
+        assert_eq!(g.next(0, 1000), SnapStep::Connect);
+        assert_eq!(g.kept(10), None, "a kept frame never ends it");
+        assert_eq!(g.next(20, 1000), SnapStep::Capture);
+    }
+
+    #[test]
+    fn stagger_phases_spread_the_sources_over_the_period() {
+        let phases: Vec<u64> = (0..4).map(|k| stagger_phase(k, 1000)).collect();
+        assert_eq!(phases, vec![0, 618, 236, 854]);
+        assert!((0..50).all(|k| stagger_phase(k, 333) < 333));
+        assert_eq!(stagger_phase(3, 0), 0);
+    }
+
+    #[test]
+    fn the_minute_report_comes_once_a_minute_and_restarts() {
+        let mut m = MinuteStats::default();
+        assert_eq!(m.tick(0), None, "starts the minute");
+        m.created();
+        m.kept();
+        m.created();
+        assert_eq!(m.tick(59_999), None);
+        assert_eq!(m.tick(60_000), Some((2, 1)));
+        assert_eq!(m.last_report(), Some((2, 1)));
+        m.created();
+        assert_eq!(m.tick(119_999), None);
+        assert_eq!(m.tick(120_000), Some((1, 0)));
     }
 }

@@ -18,11 +18,20 @@ struct FakeRecv {
     log: Vec<&'static str>,
     waits: u32,
     waited: Vec<Duration>,
+    /// A receiver exists (between `open` and `close`).
+    open: bool,
+    /// The next `open` fails (`NDIlib_recv_create_v3` returned null).
+    fail_open: bool,
+    /// A capture ran with no receiver (the SDK would get a null instance).
+    captured_closed: u32,
 }
 
 impl NdiRecv for FakeRecv {
     fn capture(&mut self, vf: &mut NDIlibVideoFrameV2RecvT, _timeout_ms: u32) -> c_int {
         self.log.push("capture");
+        if !self.open {
+            self.captured_closed += 1;
+        }
         let (kind, frame) = self.script.pop_front().unwrap_or((FRAME_TYPE_NONE, None));
         if let Some((fourcc, w, h, stride, mut data)) = frame {
             vf.fourcc = fourcc;
@@ -53,8 +62,20 @@ impl NdiRecv for FakeRecv {
         self.waited.push(d);
     }
 
-    fn connect(&mut self, on: bool) {
-        self.log.push(if on { "connect" } else { "disconnect" });
+    fn open(&mut self) -> Result<()> {
+        if std::mem::take(&mut self.fail_open) {
+            anyhow::bail!("NDIlib_recv_create_v3 returned null");
+        }
+        assert!(!self.open, "a second receiver created over a live one");
+        self.open = true;
+        self.log.push("create");
+        Ok(())
+    }
+
+    fn close(&mut self) {
+        if std::mem::replace(&mut self.open, false) {
+            self.log.push("destroy");
+        }
     }
 }
 
@@ -249,82 +270,100 @@ fn a_kept_uyvy_frame_converts_video_range_34() {
     assert_eq!(recv.log, ["capture", "free"]);
 }
 
-// shading#44 snapshot mode: the senders serve no proxy, so a connected receiver pulls the full
-// stream; it connects once per tick, takes one frame and disconnects.
+// shading#44 snapshot mode: the senders serve no proxy, so a live receiver pulls the full stream
+// (live 18.12.2026: `NDIlib_recv_connect(recv, NULL)` did NOT stop it, the pull ramped back to the
+// continuous level in 2 min). So a receiver exists only from a tick's `recv_create_v3` until its
+// one kept frame, then `recv_destroy`; between ticks there is no receiver at all.
 
 fn snaps(recv: &FakeRecv, what: &str) -> usize {
     recv.log.iter().filter(|e| **e == what).count()
 }
 
+fn snap(
+    recv: &mut FakeRecv,
+    st: &mut RecvState,
+    gate: &mut SnapshotGate,
+    keep: &mut dyn FnMut() -> bool,
+) -> Result<Option<RawFrame>> {
+    snapshot_frame(recv, st, gate, 1000, keep)
+}
+
 #[test]
-fn a_kept_frame_disconnects_the_receiver_until_the_next_tick_44() {
+fn the_receiver_is_destroyed_between_ticks_44() {
     let clock = clock_at(0);
     let mut st = state(clock.clone());
-    let mut gate = SnapshotGate::new(3.0, 0); // created connected, a 333 ms tick
+    let mut gate = SnapshotGate::new(3.0, 0); // a 333 ms tick, phase 0
     let mut recv = FakeRecv::default();
     recv.script.push_back((FRAME_TYPE_VIDEO, bgra(4, 2, 16)));
-    clock.store(40, Ordering::SeqCst);
-    let got = snapshot_frame(&mut recv, &mut st, &mut gate, 1000, &mut || true).unwrap();
-    assert!(got.is_some());
-    assert_eq!(snaps(&recv, "disconnect"), 1, "{:?}", recv.log);
-    // Before the tick: no capture, a bounded wait, still disconnected.
+    assert!(snap(&mut recv, &mut st, &mut gate, &mut || true)
+        .unwrap()
+        .is_some());
+    assert_eq!(recv.log, ["create", "capture", "free", "destroy"]);
+    assert!(!recv.open, "a receiver left alive after its kept frame");
+    // Before the tick: no receiver, no capture, a bounded wait.
     clock.store(50, Ordering::SeqCst);
-    let captures = snaps(&recv, "capture");
-    let got = snapshot_frame(&mut recv, &mut st, &mut gate, 1000, &mut || true).unwrap();
-    assert!(got.is_none());
+    assert!(snap(&mut recv, &mut st, &mut gate, &mut || true)
+        .unwrap()
+        .is_none());
     assert_eq!(
-        snaps(&recv, "capture"),
-        captures,
-        "captured while disconnected"
+        recv.log.len(),
+        4,
+        "touched the SDK between ticks: {:?}",
+        recv.log
     );
     assert_eq!(recv.waited, vec![Duration::from_millis(283)]);
-    // At the tick: connect, then capture one frame and disconnect again.
+    assert!(!recv.open);
+    // At the tick: a NEW receiver, one frame, destroyed again.
     clock.store(333, Ordering::SeqCst);
     recv.script.push_back((FRAME_TYPE_VIDEO, bgra(4, 2, 16)));
-    let got = snapshot_frame(&mut recv, &mut st, &mut gate, 1000, &mut || true).unwrap();
-    assert!(got.is_some());
+    assert!(snap(&mut recv, &mut st, &mut gate, &mut || true)
+        .unwrap()
+        .is_some());
     let tail: Vec<_> = recv.log.iter().rev().take(4).rev().copied().collect();
-    assert_eq!(tail, vec!["connect", "capture", "free", "disconnect"]);
+    assert_eq!(tail, vec!["create", "capture", "free", "destroy"]);
+    assert!(!recv.open);
+    assert_eq!(recv.captured_closed, 0);
 }
 
 #[test]
-fn a_frame_the_worker_does_not_keep_leaves_the_receiver_connected_44() {
-    let clock = clock_at(10);
-    let mut st = state(clock.clone());
-    let mut gate = SnapshotGate::new(3.0, 0);
-    let mut recv = FakeRecv::default();
-    recv.script.push_back((FRAME_TYPE_VIDEO, bgra(4, 2, 16)));
-    recv.script.push_back((FRAME_TYPE_VIDEO, bgra(4, 2, 16)));
-    let got = snapshot_frame(&mut recv, &mut st, &mut gate, 1000, &mut || false).unwrap();
-    assert!(got.is_none());
-    assert_eq!(snaps(&recv, "disconnect"), 0);
-    let got = snapshot_frame(&mut recv, &mut st, &mut gate, 1000, &mut || true).unwrap();
-    assert!(got.is_some());
-    assert_eq!(snaps(&recv, "disconnect"), 1);
-    assert_eq!(snaps(&recv, "connect"), 0, "it never left the source");
-}
-
-#[test]
-fn a_connect_that_never_brings_video_rebuilds_the_receiver_44() {
-    // A reconnect to the kept name + URL that delivers nothing (the sender moved): without a
-    // bound the receiver would wait connected forever and the preview stays stale unnoticed.
+fn a_frame_the_worker_does_not_keep_leaves_the_receiver_alive_44() {
     let clock = clock_at(0);
     let mut st = state(clock.clone());
     let mut gate = SnapshotGate::new(3.0, 0);
     let mut recv = FakeRecv::default();
     recv.script.push_back((FRAME_TYPE_VIDEO, bgra(4, 2, 16)));
-    clock.store(40, Ordering::SeqCst);
-    assert!(
-        snapshot_frame(&mut recv, &mut st, &mut gate, 1000, &mut || true)
-            .unwrap()
-            .is_some()
-    );
-    // The next tick connects; then only timeouts.
+    recv.script.push_back((FRAME_TYPE_VIDEO, bgra(4, 2, 16)));
+    assert!(snap(&mut recv, &mut st, &mut gate, &mut || false)
+        .unwrap()
+        .is_none());
+    assert!(recv.open, "destroyed before a kept frame");
+    clock.store(20, Ordering::SeqCst);
+    assert!(snap(&mut recv, &mut st, &mut gate, &mut || true)
+        .unwrap()
+        .is_some());
+    assert_eq!(snaps(&recv, "create"), 1, "one receiver for the tick");
+    assert_eq!(snaps(&recv, "destroy"), 1);
+    assert!(!recv.open);
+}
+
+#[test]
+fn a_receiver_that_never_brings_video_is_destroyed_and_rebuilt_44() {
+    // A receiver made from the kept name + URL that delivers nothing (the sender moved): without
+    // a bound it would wait forever and the preview stays stale unnoticed.
+    let clock = clock_at(0);
+    let mut st = state(clock.clone());
+    let mut gate = SnapshotGate::new(3.0, 0);
+    let mut recv = FakeRecv::default();
+    recv.script.push_back((FRAME_TYPE_VIDEO, bgra(4, 2, 16)));
+    assert!(snap(&mut recv, &mut st, &mut gate, &mut || true)
+        .unwrap()
+        .is_some());
+    // The next tick creates; then only timeouts.
     let mut t = 333;
     let mut failed = None;
     while t < 333 + LOST_REBUILD_AFTER_MS + 1000 {
         clock.store(t, Ordering::SeqCst);
-        if let Err(e) = snapshot_frame(&mut recv, &mut st, &mut gate, 1000, &mut || true) {
+        if let Err(e) = snap(&mut recv, &mut st, &mut gate, &mut || true) {
             failed = Some((t, e));
             break;
         }
@@ -336,12 +375,27 @@ fn a_connect_that_never_brings_video_rebuilds_the_receiver_44() {
         "rebuilt too early at {at}"
     );
     assert!(format!("{e:#}").contains("no video"), "{e:#}");
+    assert!(!recv.open, "the stalled receiver was left alive");
+}
+
+#[test]
+fn a_failed_receiver_create_ends_the_source_44() {
+    let clock = clock_at(0);
+    let mut st = state(clock);
+    let mut gate = SnapshotGate::new(3.0, 0);
+    let mut recv = FakeRecv {
+        fail_open: true,
+        ..Default::default()
+    };
+    let e = snap(&mut recv, &mut st, &mut gate, &mut || true).unwrap_err();
+    assert!(format!("{e:#}").contains("recv_create_v3"), "{e:#}");
+    assert_eq!(snaps(&recv, "capture"), 0);
 }
 
 #[test]
 fn snapshot_ticks_with_the_workers_real_decimator_44() {
     // The worker's keep() is its Decimator: the first frame after each tick is due, so every
-    // tick takes one frame and disconnects; the receiver is never connected in between.
+    // tick creates one receiver, takes one frame and destroys it; none lives in between.
     use crate::preview::decimate::Decimator;
     let clock = clock_at(0);
     let mut st = state(clock.clone());
@@ -349,6 +403,7 @@ fn snapshot_ticks_with_the_workers_real_decimator_44() {
     let mut decim = Decimator::new(3.0);
     let mut recv = FakeRecv::default();
     let mut kept = 0;
+    let mut open_samples = 0;
     for t in (0..2000).step_by(17) {
         clock.store(t, Ordering::SeqCst);
         recv.script.push_back((FRAME_TYPE_VIDEO, bgra(4, 2, 16)));
@@ -359,34 +414,73 @@ fn snapshot_ticks_with_the_workers_real_decimator_44() {
             }
             due
         };
-        if snapshot_frame(&mut recv, &mut st, &mut gate, 1000, &mut keep)
+        if snap(&mut recv, &mut st, &mut gate, &mut keep)
             .unwrap()
             .is_some()
         {
             kept += 1;
         }
+        if recv.open {
+            open_samples += 1;
+        }
     }
     assert_eq!(kept, 6, "one frame per 333 ms tick over 2 s");
-    assert_eq!(snaps(&recv, "disconnect"), 6);
-    assert_eq!(snaps(&recv, "connect"), 5);
-    assert!(
-        snaps(&recv, "capture") <= 8,
-        "captured while it should be disconnected: {}",
-        snaps(&recv, "capture")
+    assert_eq!(snaps(&recv, "create"), 6);
+    assert_eq!(snaps(&recv, "destroy"), 6);
+    assert_eq!(open_samples, 0, "a receiver lived between ticks");
+    assert_eq!(recv.captured_closed, 0);
+}
+
+#[test]
+fn the_first_tick_waits_for_the_sources_stagger_phase_44() {
+    let clock = clock_at(0);
+    let mut st = state(clock.clone());
+    let mut gate = SnapshotGate::new(1.0, 618); // a 1 s tick at phase 618 ms
+    let mut recv = FakeRecv::default();
+    assert!(snap(&mut recv, &mut st, &mut gate, &mut || true)
+        .unwrap()
+        .is_none());
+    assert_eq!(recv.waited, vec![Duration::from_millis(618)]);
+    assert!(recv.log.is_empty(), "{:?}", recv.log);
+    clock.store(618, Ordering::SeqCst);
+    recv.script.push_back((FRAME_TYPE_VIDEO, bgra(4, 2, 16)));
+    assert!(snap(&mut recv, &mut st, &mut gate, &mut || true)
+        .unwrap()
+        .is_some());
+    assert_eq!(recv.log, ["create", "capture", "free", "destroy"]);
+}
+
+#[test]
+fn the_minute_report_counts_receivers_and_kept_frames_44() {
+    let clock = clock_at(0);
+    let mut st = state(clock.clone());
+    let mut gate = SnapshotGate::new(1.0, 0);
+    let mut recv = FakeRecv::default();
+    for t in (0..=60_000).step_by(1000) {
+        clock.store(t, Ordering::SeqCst);
+        recv.script.push_back((FRAME_TYPE_VIDEO, bgra(4, 2, 16)));
+        snap(&mut recv, &mut st, &mut gate, &mut || true).unwrap();
+    }
+    assert_eq!(
+        st.minute.last_report(),
+        Some((60, 60)),
+        "60 receivers and 60 frames in the first minute"
     );
 }
 
 #[test]
-fn snapshot_off_is_the_continuous_receiver_44() {
+fn snapshot_off_keeps_one_receiver_44() {
     let clock = clock_at(40);
     let mut st = state(clock.clone());
     let mut gate = SnapshotGate::continuous();
     let mut recv = FakeRecv::default();
-    recv.script.push_back((FRAME_TYPE_VIDEO, bgra(4, 2, 16)));
-    assert!(
-        snapshot_frame(&mut recv, &mut st, &mut gate, 1000, &mut || true)
+    for _ in 0..3 {
+        recv.script.push_back((FRAME_TYPE_VIDEO, bgra(4, 2, 16)));
+        assert!(snap(&mut recv, &mut st, &mut gate, &mut || true)
             .unwrap()
-            .is_some()
-    );
-    assert_eq!(snaps(&recv, "disconnect"), 0);
+            .is_some());
+    }
+    assert_eq!(snaps(&recv, "create"), 1);
+    assert_eq!(snaps(&recv, "destroy"), 0);
+    assert!(recv.open);
 }
