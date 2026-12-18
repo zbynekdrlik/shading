@@ -430,3 +430,102 @@ fn no_reconnect_starts_inside_a_burst_of_presses_e2_45() {
     assert_eq!(st.params.iso, Some(800));
     assert!(st.outside_changes.is_empty(), "{:?}", st.outside_changes);
 }
+
+// Review of line (e2): the same stale first report after an ABSOLUTE aperture write (the slider)
+// must not end the write's pending state: the landing would read as an outside change.
+#[test]
+fn an_absolute_aperture_write_waits_past_a_stale_first_report_e2_45() {
+    let (s, cam) = online(); // f/5.6
+    s.read_state(); // the baseline
+    s.submit(&SetRequest {
+        aperture_norm: Some(1.0), // f/22: the lens stops at its 8.0
+        ..Default::default()
+    })
+    .unwrap();
+    cam.report_fnumber(5.6); // the early report, from before the move
+    s.read_state(); // the service reads every ~2 s
+    cam.report_fnumber(8.0); // the landing
+    let st = s.read_state();
+    assert!((f_of(&st) - 8.0).abs() < 0.01, "{}", f_of(&st));
+    assert!(
+        st.outside_changes.is_empty(),
+        "the landing read as an outside change: {:?}",
+        st.outside_changes
+    );
+}
+
+// Review of line (e2): a write the camera never reports must still get its confirming dump when
+// the operator keeps pressing other keys past `pending_max` (no request covered it before).
+#[test]
+fn an_unreported_write_inside_a_long_burst_still_gets_its_confirm_dump_e2_45() {
+    use bkshading_relay::transport::ble::{BleSession, BleTiming};
+    use std::sync::Arc;
+    let s = Arc::new(BleSession::new("0.2.36-test").with_timing(BleTiming {
+        after_write: Duration::from_millis(300),
+        pending_max: Duration::from_millis(200),
+        ..timing()
+    }));
+    let cam = FakeCam::new(s.sink());
+    s.set_link(cam.clone());
+    cam.power_up();
+    pump(&s, Duration::from_millis(60));
+    s.submit(&SetRequest {
+        iso: Some(800), // never reported over the open link
+        ..Default::default()
+    })
+    .unwrap();
+    // Aperture presses the camera reports at once, for longer than pending_max.
+    for i in 0..14 {
+        s.submit(&step(if i % 2 == 0 { -1 } else { 1 })).unwrap();
+        let f = 2f64.powf(cam.body.lock().unwrap().av / 2.0);
+        cam.report_fnumber(f);
+        pump(&s, Duration::from_millis(50));
+    }
+    assert_eq!(cam.dumps(), 0, "a reconnect inside the burst");
+    pump_until(&s, || cam.dumps() > 0);
+    assert!(cam.dumps() >= 1, "the ISO write was never confirmed");
+}
+
+// Review of line (e2): a dump that began after the write is trusted at once, even inside the
+// iris settle (the iris has long landed by the reconnect).
+#[test]
+fn a_dump_after_the_write_judges_the_step_at_once_e2_45() {
+    use bkshading_relay::transport::ble::{BleSession, BleTiming};
+    use std::sync::Arc;
+    let s = Arc::new(BleSession::new("0.2.36-test").with_timing(BleTiming {
+        iris_settle: Duration::from_secs(30),
+        ..timing()
+    }));
+    let cam = FakeCam::new(s.sink());
+    s.set_link(cam.clone());
+    cam.power_up();
+    pump(&s, Duration::from_millis(60));
+    move_to(&s, &cam, 0); // f/4.4
+    for _ in 0..2 {
+        s.submit(&step(-1)).unwrap();
+        confirm(&s, &cam); // no open-link report: the confirm-reconnect's dump
+    }
+    assert_eq!(s.read_state().params.iris_range_pos, Some(0.0));
+}
+
+// Review of line (e2): the periodic dump is only held while writes go on, never starved.
+#[test]
+fn the_periodic_dump_comes_back_once_the_writes_go_quiet_e2_45() {
+    use bkshading_relay::transport::ble::{BleSession, BleTiming};
+    use std::sync::Arc;
+    let s = Arc::new(BleSession::new("0.2.36-test").with_timing(BleTiming {
+        periodic: Duration::from_millis(100),
+        after_write: Duration::from_millis(200),
+        ..timing()
+    }));
+    let cam = FakeCam::new(s.sink());
+    s.set_link(cam.clone());
+    cam.power_up();
+    pump(&s, Duration::from_millis(60));
+    s.submit(&step(-1)).unwrap();
+    cam.report_fnumber(5.2); // reported: no confirm-reconnect needed
+    pump(&s, Duration::from_millis(100));
+    assert_eq!(cam.dumps(), 0, "the periodic dump inside the write quiet");
+    pump_until(&s, || cam.dumps() > 0);
+    assert!(cam.dumps() >= 1, "the periodic dump never came back");
+}
