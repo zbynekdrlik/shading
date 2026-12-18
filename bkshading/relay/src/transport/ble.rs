@@ -32,6 +32,14 @@
 //!   is open, its FIRST report of a parameter the relay wrote after that dump started is not
 //!   applied: it is the camera's value from before the write (the camera never echoes a write); a
 //!   later report of it is another controller's push and is applied.
+//!
+//! shading#45 line (e2), live cam4-shading 18.12.2026 (v0.2.35): the confirm-reconnect after each
+//! write (~7.5 s) held the next press (`waited_ms=5513`), although the camera reports an aperture
+//! write's result over the open link within 46-225 ms. So a reconnect confirms only a write the
+//! camera has NOT reported, and no reconnect starts within [`BleTiming::after_write`] of a write.
+//! The first report after an aperture step can still carry the f-number from before the move: a
+//! report of the start stop counts as "did not move" only from a dump that began after the write
+//! or after [`BleTiming::iris_settle`]; earlier, the step waits for the landing report.
 
 #[cfg(all(feature = "ble", target_os = "linux"))]
 pub mod bluez;
@@ -65,7 +73,9 @@ use super::{FocalKey, LensMemory};
 /// controller (REST, the camera's menu) the camera pushes on its own.
 #[derive(Debug, Clone, Copy)]
 pub struct BleTiming {
-    /// A reconnect-dump this long after the last write of a burst confirms the written values.
+    /// A reconnect-dump this long after the last write of a burst confirms the written values the
+    /// camera did not report; no reconnect of any kind starts sooner after a write (an operator's
+    /// presses are never held behind one, shading#45 line e2).
     pub after_write: Duration,
     /// A reconnect-dump this long after the last one when nothing asked for one.
     pub periodic: Duration,
@@ -91,6 +101,10 @@ pub struct BleTiming {
     pub write_wait: Duration,
     /// A written value no report confirmed within this long is logged "never confirmed".
     pub pending_max: Duration,
+    /// An aperture step's report of the stop it started from counts as "the iris did not move"
+    /// only this long after the write (or from a dump that began after it): an earlier one may be
+    /// the camera's value from before the move (live: age_ms=46, the iris then landed elsewhere).
+    pub iris_settle: Duration,
 }
 
 impl Default for BleTiming {
@@ -106,12 +120,18 @@ impl Default for BleTiming {
             refresh_stale: Duration::from_millis(60_000),
             write_wait: Duration::from_millis(BLE_WRITE_WAIT_MS),
             pending_max: Duration::from_millis(2 * BLE_DUMP_PERIOD_MS),
+            iris_settle: Duration::from_millis(BLE_IRIS_SETTLE_MS),
         }
     }
 }
 
-/// The reconnect-dump after a write burst settles (an operator presses several times in a row).
-pub const BLE_DUMP_AFTER_WRITE_MS: u64 = 2_000;
+/// The reconnect-dump after a write burst settles (an operator presses several times in a row,
+/// a few seconds apart: live cam4 18.12.2026, shading#45 line e2; 2 s until v0.2.35 put a ~7.5 s
+/// reconnect between two presses). Only for writes the camera did not report.
+pub const BLE_DUMP_AFTER_WRITE_MS: u64 = 10_000;
+/// How long an aperture step's iris may travel before a report of its start stop means "did not
+/// move" (the REST relay measured the iris landing within <= 340 ms; shading#45 line e2).
+pub const BLE_IRIS_SETTLE_MS: u64 = 1_000;
 /// The periodic reconnect-dump. Outside changes arrive by push; this only re-reads everything.
 pub const BLE_DUMP_PERIOD_MS: u64 = 45_000;
 /// A dump is complete after this much quiet. Until then a report of a value the relay wrote after
@@ -197,6 +217,10 @@ struct Pending {
     /// of several same-way steps before a report; `None` after mixed directions or an absolute
     /// write). A report of that same f-number = the step found that end of the lens.
     step: Option<(i64, f64)>,
+    /// An aperture step whose report showed its start stop before the iris could have landed
+    /// (`iris_settle`): reported, but not judged yet. A later stop resolves it as moved; none by
+    /// `iris_settle` = it did not move (`BleSession::maintain`).
+    early: Option<Instant>,
 }
 
 #[derive(Debug, Default)]
@@ -231,6 +255,8 @@ struct LinkState {
     /// One such step is no proof (the camera may have ignored that write); a second one at the
     /// same stop the same way is, and learns the end. Cleared by any other reported stop.
     end_candidate: Option<(FocalKey, i64, i64)>,
+    /// [`BleTiming::iris_settle`], kept here because the link's sink judges the reports.
+    iris_settle: Duration,
 }
 
 impl LinkState {
@@ -334,30 +360,53 @@ impl LinkState {
 
     /// A report of a written parameter: confirms the write, or tells that the camera did not
     /// take it (the drift tracker then shows it as an outside change from the written value).
+    /// An aperture step ended where it started (`dir`, the f-number `before`): one such step is an
+    /// end candidate, a second the same way at the same stop learns the end (one alone may be a
+    /// write the camera ignored for another reason).
+    fn step_did_not_move(&mut self, dir: i64, before: f64, age_ms: u64) {
+        let centi = (before * 100.0).round() as i64;
+        let focal = self.focal();
+        if self.end_candidate == Some((focal, centi, dir)) {
+            self.end_candidate = None;
+            self.lens.note_end(focal, before, dir);
+            tracing::info!(
+                dir, at = before, focal_mm = ?focal, age_ms,
+                "a second aperture step did not move the iris: that end of the lens, learned"
+            );
+        } else {
+            self.end_candidate = Some((focal, centi, dir));
+            tracing::info!(
+                dir, at = before, focal_mm = ?focal, age_ms,
+                "the aperture step did not move the iris: a lens end if the next step that way does not either"
+            );
+        }
+    }
+
+    /// A report of a written parameter: confirms the write, or tells that the camera did not
+    /// take it (the drift tracker then shows it as an outside change from the written value). An
+    /// aperture step's report of its start stop that came too early to tell (shading#45 line e2)
+    /// keeps the step open instead.
     fn resolve_pending(&mut self, p: Param, got: &Value) {
-        let Some(w) = self.pending.remove(&p) else {
+        let Some(mut w) = self.pending.remove(&p) else {
             return;
         };
-        let age_ms = w.at.elapsed().as_millis() as u64;
+        let age = w.at.elapsed();
+        let age_ms = age.as_millis() as u64;
         if let (Some((dir, before)), Value::Fixed16(av)) = (w.step, got) {
             let now = av.first().map(|a| 2f64.powf(a / 2.0));
             let centi = (before * 100.0).round() as i64;
-            let focal = self.focal();
             if now.is_some_and(|f| (f * 100.0).round() as i64 == centi) {
-                if self.end_candidate == Some((focal, centi, dir)) {
-                    self.end_candidate = None;
-                    self.lens.note_end(focal, before, dir);
-                    tracing::info!(
-                        dir, at = before, focal_mm = ?focal, age_ms,
-                        "a second aperture step did not move the iris: that end of the lens, learned"
+                let dump_after_write = self.dump.as_ref().is_some_and(|d| d.since > w.at);
+                if !dump_after_write && age < self.iris_settle {
+                    tracing::debug!(
+                        dir, at = before, age_ms,
+                        "an early aperture report shows the start stop: waiting for the iris to land"
                     );
-                } else {
-                    self.end_candidate = Some((focal, centi, dir));
-                    tracing::info!(
-                        dir, at = before, focal_mm = ?focal, age_ms,
-                        "the aperture step did not move the iris: a lens end if the next step that way does not either"
-                    );
+                    w.early.get_or_insert_with(Instant::now);
+                    self.pending.insert(p, w);
+                    return;
                 }
+                self.step_did_not_move(dir, before, age_ms);
             } else {
                 self.end_candidate = None;
             }
@@ -566,7 +615,10 @@ impl BleSession {
             capture_fps: None,
             timing: BleTiming::default(),
             shared: Arc::new(Shared {
-                state: Mutex::new(LinkState::default()),
+                state: Mutex::new(LinkState {
+                    iris_settle: BleTiming::default().iris_settle,
+                    ..LinkState::default()
+                }),
                 changed: Condvar::new(),
             }),
             link: Mutex::new(None),
@@ -586,6 +638,7 @@ impl BleSession {
     /// Tests shorten the dump timing.
     pub fn with_timing(mut self, timing: BleTiming) -> Self {
         self.timing = timing;
+        lock(&self.shared.state).iris_settle = timing.iris_settle;
         self
     }
 
@@ -705,6 +758,28 @@ impl BleSession {
                 s.refresh = None;
                 s.connected = false;
                 s.forget_camera();
+            }
+        }
+        // An aperture step whose early report showed its start stop and no other stop since: the
+        // iris had its time to travel, so it did not move.
+        let settled: Vec<Param> = s
+            .pending
+            .iter()
+            .filter(|(_, w)| {
+                w.early.is_some() && now.saturating_duration_since(w.at) >= t.iris_settle
+            })
+            .map(|(p, _)| *p)
+            .collect();
+        for p in settled {
+            if let Some(Pending {
+                step: Some((dir, before)),
+                at,
+                ..
+            }) = s.pending.remove(&p)
+            {
+                let age_ms = now.saturating_duration_since(at).as_millis() as u64;
+                tracing::info!(param = %p, at = before, age_ms, "camera reports the result of the relay's Bluetooth write: no other stop within the iris settle");
+                s.step_did_not_move(dir, before, age_ms);
             }
         }
         let expired: Vec<Param> = s
@@ -885,6 +960,7 @@ impl BleSession {
                     wrote: assumed.map(|c| c.value),
                     at: now,
                     step,
+                    early: None,
                 },
             );
             s.last_write = Some(now);
@@ -939,8 +1015,9 @@ impl BleSession {
 }
 
 /// Which reconnect-dump is due, if any (pure over the state): none while a reconnect, a dump or a
-/// write is in progress or the link is down; else after a write burst settled, after a link up
-/// that brought no values, or periodically.
+/// write is in progress or the link is down, and none within `after_write` of the last write (a
+/// burst of presses is never held behind a reconnect, shading#45 line e2); else after a write burst
+/// the camera did not report, after a link up that brought no values, or periodically.
 fn dump_due(s: &LinkState, now: Instant, t: &BleTiming) -> Option<&'static str> {
     if !s.connected || s.refresh.is_some() || s.dump.is_some() || s.writing {
         return None;
@@ -951,8 +1028,16 @@ fn dump_due(s: &LinkState, now: Instant, t: &BleTiming) -> Option<&'static str> 
         (Some(r), Some(u)) => Some(r.max(u)),
         (r, u) => r.or(u),
     };
+    let writes_quiet = since(s.last_write).is_none_or(|d| d >= t.after_write);
+    // A write since the last request the camera has not reported at all (an early aperture report
+    // is a report: `maintain` judges it after `iris_settle`, no reconnect needed).
+    let unreported = s
+        .pending
+        .values()
+        .any(|w| w.early.is_none() && s.last_request.is_none_or(|r| w.at >= r));
     if s.write_since_request
-        && since(s.last_write).is_some_and(|d| d >= t.after_write)
+        && writes_quiet
+        && unreported
         && since(last_dump).is_none_or(|d| d >= t.min_reconnect_gap)
     {
         return Some("confirm the relay's writes");
@@ -961,7 +1046,7 @@ fn dump_due(s: &LinkState, now: Instant, t: &BleTiming) -> Option<&'static str> 
     if !s.has_state() && quiet >= t.no_state_retry {
         return Some("the link came up with no state");
     }
-    if quiet >= t.periodic {
+    if quiet >= t.periodic && writes_quiet {
         return Some("periodic");
     }
     None

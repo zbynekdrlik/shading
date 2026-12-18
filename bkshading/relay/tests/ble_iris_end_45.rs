@@ -340,7 +340,11 @@ fn a_step_the_camera_reported_over_the_link_needs_no_reconnect_e2_45() {
     cam.report_fnumber(5.6); // the early report, from before the move
     cam.report_fnumber(5.2); // the landed one
     pump(&s, Duration::from_millis(400)); // far past after_write (60 ms)
-    assert_eq!(cam.dumps(), dumps, "a confirm-reconnect for a reported step");
+    assert_eq!(
+        cam.dumps(),
+        dumps,
+        "a confirm-reconnect for a reported step"
+    );
     let st = s.read_state();
     assert!((f_of(&st) - 5.2).abs() < 0.01, "{}", f_of(&st));
     assert_eq!(st.params.iris_range_pos, None);
@@ -409,7 +413,9 @@ fn no_reconnect_starts_inside_a_burst_of_presses_e2_45() {
     cam.power_up();
     pump(&s, Duration::from_millis(60));
     // An operator pressing ISO every 50 ms for 0.7 s: the camera does not report these writes.
-    for iso in [400, 500, 640, 800, 1000, 1250, 1600, 2000, 2500, 3200, 4000, 5000, 6400, 800] {
+    for iso in [
+        400, 500, 640, 800, 1000, 1250, 1600, 2000, 2500, 3200, 4000, 5000, 6400, 800,
+    ] {
         s.submit(&SetRequest {
             iso: Some(iso),
             ..Default::default()
