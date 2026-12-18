@@ -46,7 +46,7 @@ fps = 3.0                  # target preview frame rate (2-5 is plenty for shadin
 jpeg_quality = 55          # 0-100; lower = smaller frames
 capture_timeout_ms = 1000  # how long one NDI capture blocks before looping
 reconnect_backoff_ms = 2000  # wait before rebuilding a source that dropped
-# snapshot = true          # shading#44: connect per frame, disconnect in between (false = continuous)
+# snapshot = true          # shading#44: a receiver per tick for one frame, destroyed in between (false = continuous)
 
 # cam1: camera USB -> cambox cam1, controlled by bkshading-relay on cam1.
 [[camera]]

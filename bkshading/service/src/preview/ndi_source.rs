@@ -3,10 +3,11 @@
 //! A MINIMAL `libloading` receiver that mirrors the appliance's verified `src/ndi.rs` recv
 //! path — dynamic load of `libndi.so`, `find` the source by name, `recv_create_v3` at
 //! **bandwidth LOWEST** (the NDI low-quality preview stream the owner specified), then
-//! `recv_capture_v3` per frame. Since shading#44 (v0.2.36) in SNAPSHOT mode: camera-box's
-//! senders serve no proxy, so LOWEST is the full stream; the receiver connects once per preview
-//! tick ([`crate::preview::snapshot`]), takes one kept frame and disconnects with
-//! `NDIlib_recv_connect(recv, NULL)`. The FFI declarations are copied from `src/ndi.rs` (the
+//! `recv_capture_v3` per frame. Since shading#44 in SNAPSHOT mode: camera-box's senders serve no
+//! proxy, so LOWEST is the full stream; a receiver is created once per preview tick
+//! ([`crate::preview::snapshot`]) from the source found once, takes one kept frame and is
+//! destroyed (v0.2.37; v0.2.36's `NDIlib_recv_connect(recv, NULL)` did not stop the sender).
+//! The FFI declarations are copied from `src/ndi.rs` (the
 //! recv subset) so they match a live-verified layout rather than being reinvented; the pixel
 //! math is delegated to the pure, unit-tested [`crate::preview::convert`] functions.
 //!
@@ -23,17 +24,18 @@
 
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::ptr;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, LazyLock};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use libloading::Library;
 
 use crate::preview::convert::{bgra_to_rgb, rgba_to_rgb, uyvy_to_rgb};
+use crate::preview::decimate::Decimator;
 use crate::preview::frame::RawFrame;
 use crate::preview::ndi_paths::{current_ndi_os, ndi_search_candidates};
 use crate::preview::shared_runtime::SharedRuntime;
-use crate::preview::snapshot::{SnapStep, SnapshotGate};
+use crate::preview::snapshot::{stagger_phase, MinuteStats, SnapshotGate};
 use crate::preview::source::PreviewSource;
 
 // --- FFI layout (recv subset, copied verbatim from the appliance src/ndi.rs) --------------
@@ -97,9 +99,6 @@ type FnRecvCaptureV3 = unsafe extern "C" fn(
     u32,
 ) -> c_int;
 type FnRecvFreeVideoV2 = unsafe extern "C" fn(*mut c_void, *const NDIlibVideoFrameV2RecvT);
-/// `NDIlib_recv_connect(recv, source)`: switch the receiver to `source`, or to nothing for NULL
-/// (the receiver stays; nothing is sent to it). Shading#44 snapshot mode.
-type FnRecvConnect = unsafe extern "C" fn(*mut c_void, *const NDIlibSourceT);
 
 const FRAME_TYPE_NONE: c_int = 0;
 const FRAME_TYPE_VIDEO: c_int = 1;
@@ -308,7 +307,6 @@ struct NdiLib {
     recv_destroy: FnRecvDestroy,
     recv_capture_v3: FnRecvCaptureV3,
     recv_free_video_v2: FnRecvFreeVideoV2,
-    recv_connect: FnRecvConnect,
 }
 
 // SAFETY: the NDI SDK is documented as safe for concurrent use across threads.
@@ -388,9 +386,6 @@ impl NdiLib {
             let recv_free_video_v2 = *lib
                 .get::<FnRecvFreeVideoV2>(b"NDIlib_recv_free_video_v2")
                 .context("NDIlib_recv_free_video_v2")?;
-            let recv_connect = *lib
-                .get::<FnRecvConnect>(b"NDIlib_recv_connect")
-                .context("NDIlib_recv_connect")?;
 
             // fn pointers are Copy and now live in their own bindings (each `?` temporary
             // borrow of `lib` ended at its statement), so `lib` moves into `_library` with no
@@ -409,7 +404,6 @@ impl NdiLib {
                 recv_destroy,
                 recv_capture_v3,
                 recv_free_video_v2,
-                recv_connect,
             })
         }
     }
@@ -427,14 +421,16 @@ impl Drop for NdiLib {
 // --- The preview source -------------------------------------------------------------------
 
 /// A low-bandwidth NDI receiver presented as a [`PreviewSource`], in snapshot mode (shading#44):
-/// connected only from a preview tick until it brought one kept frame.
+/// a receiver exists only from a preview tick until it brought one kept frame.
 pub struct NdiPreviewSource {
     lib: Arc<NdiLib>,
+    /// The live receiver, null between snapshot ticks.
     receiver: *mut c_void,
-    /// The found source's name and URL, owned (the finder that held them is gone), for every
-    /// reconnect at a tick.
+    /// The found source's name and URL, owned (the finder that held them is gone), for the
+    /// receiver created at every tick.
     source_name: CString,
     source_url: Option<CString>,
+    recv_name: CString,
     gate: SnapshotGate,
     /// Name, lost-link window and its clock (shading#3).
     state: RecvState,
@@ -463,6 +459,22 @@ fn first_unusable(key: String) -> bool {
     // a valid set, so keep using it.
     let mut seen = WARNED_UNUSABLE.lock().unwrap_or_else(|e| e.into_inner());
     seen.insert(key)
+}
+
+/// The clock every source's ticks run on, so their phases ([`stagger_phase`]) are relative to
+/// one another (shading#44).
+static PROCESS_EPOCH: LazyLock<Instant> = LazyLock::new(Instant::now);
+/// Each NDI source name's stagger slot, in first-build order: a camera keeps its phase across
+/// rebuilds, so the first cameras stay spread ([`stagger_phase`]).
+static STAGGER_SLOTS: LazyLock<std::sync::Mutex<std::collections::HashMap<String, u64>>> =
+    LazyLock::new(Default::default);
+
+/// The stagger slot of `source_name`: its index in first-build order.
+fn stagger_slot(source_name: &str) -> u64 {
+    // A poisoned lock only means another preview thread panicked mid-insert; the map is valid.
+    let mut slots = STAGGER_SLOTS.lock().unwrap_or_else(|e| e.into_inner());
+    let next = slots.len() as u64;
+    *slots.entry(source_name.to_string()).or_insert(next)
 }
 
 // SAFETY: the receiver handle is only touched from the single worker thread that owns it, and
@@ -521,43 +533,39 @@ impl NdiPreviewSource {
         let source_name_c = owned(source.p_ndi_name).context("NDI source without a name")?;
         let source_url = owned(source.p_url_address);
         let recv_name = CString::new("bkshading-preview").context("recv name")?;
-        let create = NDIlibRecvCreateV3T {
-            source_to_connect_to: source,
-            color_format: REQUESTED_COLOR_FORMAT,
-            bandwidth: BANDWIDTH_LOWEST,
-            allow_video_fields: false,
-            p_ndi_recv_name: recv_name.as_ptr(),
-        };
-        // Create the receiver BEFORE destroying the finder (the source pointers it holds are
-        // owned by the finder until the receiver copies them).
-        let receiver = unsafe { (lib.recv_create_v3)(&create) };
+        // The descriptor is owned now; the receivers are created per tick (or once, continuous).
         unsafe { (lib.find_destroy)(finder) };
-        if receiver.is_null() {
-            anyhow::bail!("NDIlib_recv_create_v3 returned null");
-        }
 
+        let gate = if snapshot {
+            let period = Decimator::new(fps).min_interval_ms();
+            let phase = stagger_phase(stagger_slot(source_name), period);
+            SnapshotGate::new(fps, phase)
+        } else {
+            SnapshotGate::continuous()
+        };
         if snapshot {
             tracing::info!(
-                source = %source_name, fps,
-                "NDI preview receiver created in snapshot mode: one frame per tick, disconnected in between"
+                source = %source_name, fps, period_ms = gate.period_ms(), phase_ms = gate.phase_ms(),
+                "NDI preview source found, snapshot mode: a receiver is created per tick for one frame, then destroyed"
             );
         } else {
-            tracing::info!(source = %source_name, "NDI preview receiver created, continuous ([preview] snapshot = false)");
+            tracing::info!(source = %source_name, "NDI preview source found, continuous receiver ([preview] snapshot = false)");
+        }
+        if source_url.is_none() {
+            // Every tick's create then resolves the name itself (a slower create).
+            tracing::info!(source = %source_name, "NDI source found without a URL address: each receiver resolves it by name");
         }
         Ok(Self {
             lib,
-            receiver,
+            receiver: ptr::null_mut(),
             source_name: source_name_c,
             source_url,
-            gate: if snapshot {
-                SnapshotGate::new(fps, 0)
-            } else {
-                SnapshotGate::continuous()
-            },
-            state: RecvState::new(source_name, {
-                let opened = std::time::Instant::now();
-                Box::new(move || opened.elapsed().as_millis() as u64)
-            }),
+            recv_name,
+            gate,
+            state: RecvState::new(
+                source_name,
+                Box::new(|| PROCESS_EPOCH.elapsed().as_millis() as u64),
+            ),
         })
     }
 }
@@ -579,8 +587,9 @@ impl PreviewSource for NdiPreviewSource {
         };
         let mut sdk = SdkRecv {
             lib: &self.lib,
-            receiver: self.receiver,
+            receiver: &mut self.receiver,
             source,
+            recv_name: self.recv_name.as_ptr(),
         };
         snapshot_frame(&mut sdk, &mut self.state, &mut self.gate, timeout_ms, keep)
     }
@@ -595,23 +604,32 @@ trait NdiRecv {
     fn free(&mut self, vf: &NDIlibVideoFrameV2RecvT);
     /// The pause after a lost-link error, or until the next snapshot tick.
     fn wait(&mut self, d: Duration);
-    /// `NDIlib_recv_connect`: to the found source (`true`) or to nothing (`false`, the receiver
-    /// stays but nothing is sent to it; shading#44 snapshot mode).
-    fn connect(&mut self, on: bool);
+    /// `NDIlib_recv_create_v3` for the found source (shading#44: at every snapshot tick, once
+    /// for the continuous receiver). An error when the SDK returns null.
+    fn open(&mut self) -> Result<()>;
+    /// `NDIlib_recv_destroy` of the live receiver, if any: the sender stops sending to it.
+    fn close(&mut self);
 }
 
 struct SdkRecv<'a> {
     lib: &'a NdiLib,
-    receiver: *mut c_void,
+    /// The owning [`NdiPreviewSource`]'s handle, null while no receiver exists.
+    receiver: &'a mut *mut c_void,
     /// Points into the owning [`NdiPreviewSource`]'s strings, valid for this borrow.
     source: NDIlibSourceT,
+    recv_name: *const c_char,
 }
 
 impl NdiRecv for SdkRecv<'_> {
     fn capture(&mut self, vf: &mut NDIlibVideoFrameV2RecvT, timeout_ms: u32) -> c_int {
+        if self.receiver.is_null() {
+            // Never reached: the gate captures only after a successful `open`. A null instance
+            // must not reach the SDK.
+            return FRAME_TYPE_NONE;
+        }
         unsafe {
             (self.lib.recv_capture_v3)(
-                self.receiver,
+                *self.receiver,
                 vf,
                 ptr::null_mut(),
                 ptr::null_mut(),
@@ -621,16 +639,37 @@ impl NdiRecv for SdkRecv<'_> {
     }
 
     fn free(&mut self, vf: &NDIlibVideoFrameV2RecvT) {
-        unsafe { (self.lib.recv_free_video_v2)(self.receiver, vf) }
+        unsafe { (self.lib.recv_free_video_v2)(*self.receiver, vf) }
     }
 
     fn wait(&mut self, d: Duration) {
         std::thread::sleep(d);
     }
 
-    fn connect(&mut self, on: bool) {
-        let src: *const NDIlibSourceT = if on { &self.source } else { ptr::null() };
-        unsafe { (self.lib.recv_connect)(self.receiver, src) }
+    fn open(&mut self) -> Result<()> {
+        if !self.receiver.is_null() {
+            return Ok(());
+        }
+        let create = NDIlibRecvCreateV3T {
+            source_to_connect_to: self.source,
+            color_format: REQUESTED_COLOR_FORMAT,
+            bandwidth: BANDWIDTH_LOWEST,
+            allow_video_fields: false,
+            p_ndi_recv_name: self.recv_name,
+        };
+        let receiver = unsafe { (self.lib.recv_create_v3)(&create) };
+        if receiver.is_null() {
+            anyhow::bail!("NDIlib_recv_create_v3 returned null");
+        }
+        *self.receiver = receiver;
+        Ok(())
+    }
+
+    fn close(&mut self) {
+        let receiver = std::mem::replace(self.receiver, ptr::null_mut());
+        if !receiver.is_null() {
+            unsafe { (self.lib.recv_destroy)(receiver) }
+        }
     }
 }
 
@@ -640,8 +679,13 @@ struct RecvState {
     lost: LostLink,
     /// Monotonic milliseconds since the receiver opened (injected for tests).
     clock: Box<dyn FnMut() -> u64 + Send>,
-    /// The first snapshot of this receiver was logged at info (the live connect latency).
+    /// The first snapshot of this source after a tick's create was logged at info (the live
+    /// create latency).
     snapshot_logged: bool,
+    /// Receivers created and frames kept, reported once a minute (shading#44).
+    minute: MinuteStats,
+    /// A receiver's create-to-frame time reached the tick period (warned once per source).
+    slow_warned: bool,
 }
 
 impl RecvState {
@@ -651,6 +695,8 @@ impl RecvState {
             lost: LostLink::default(),
             clock,
             snapshot_logged: false,
+            minute: MinuteStats::default(),
+            slow_warned: false,
         }
     }
 }
@@ -749,54 +795,6 @@ fn capture_frame(
     Ok(rgb.map(|rgb| RawFrame::new(width as u32, height as u32, rgb)))
 }
 
-/// One snapshot-mode capture (shading#44): the gate says whether to wait for the next tick,
-/// connect, or capture; a kept frame disconnects the receiver.
-fn snapshot_frame(
-    recv: &mut dyn NdiRecv,
-    st: &mut RecvState,
-    gate: &mut SnapshotGate,
-    timeout_ms: u32,
-    keep: &mut dyn FnMut() -> bool,
-) -> Result<Option<RawFrame>> {
-    if !gate.enabled() {
-        // `[preview] snapshot = false`: the continuous receiver of v0.2.35 (the rollback).
-        return capture_frame(recv, st, timeout_ms, keep);
-    }
-    match gate.next((st.clock)(), u64::from(timeout_ms)) {
-        SnapStep::Wait(ms) => {
-            // Back to the worker after it: it checks its viewer between calls (shading#19).
-            recv.wait(Duration::from_millis(ms));
-            return Ok(None);
-        }
-        SnapStep::Connect => recv.connect(true),
-        SnapStep::Capture => {}
-    }
-    let got = capture_frame(recv, st, timeout_ms, keep)?;
-    let now_ms = (st.clock)();
-    if got.is_none() {
-        // A connection that brings no video: rebuild (a fresh find), never wait forever.
-        if gate.stalled(now_ms, LOST_REBUILD_AFTER_MS) {
-            anyhow::bail!(
-                "NDI preview snapshot: no video from '{}' {LOST_REBUILD_AFTER_MS} ms after connecting",
-                st.name
-            );
-        }
-        return Ok(None);
-    }
-    let reconnect = gate.reconnected();
-    if let Some(ms) = gate.kept(now_ms) {
-        recv.connect(false);
-        // The first snapshot of a RECONNECT at INFO: the live check of the cadence (the very
-        // first frame measures the receiver's creation, not a reconnect).
-        if reconnect && !std::mem::replace(&mut st.snapshot_logged, true) {
-            tracing::info!(source = %st.name, connect_to_frame_ms = ms, period_ms = gate.period_ms(), "first NDI preview snapshot after a reconnect");
-        } else {
-            tracing::debug!(source = %st.name, connect_to_frame_ms = ms, "NDI preview snapshot");
-        }
-    }
-    Ok(got)
-}
-
 impl Drop for NdiPreviewSource {
     fn drop(&mut self) {
         if !self.receiver.is_null() {
@@ -817,6 +815,10 @@ fn tight_rows(data: &[u8], stride: usize, row_bytes: usize, height: usize) -> Ve
     }
     out
 }
+
+#[path = "ndi_snapshot.rs"]
+mod ndi_snapshot;
+use ndi_snapshot::snapshot_frame;
 
 #[cfg(test)]
 #[path = "ndi_source_tests.rs"]

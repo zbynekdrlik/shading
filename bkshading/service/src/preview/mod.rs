@@ -12,8 +12,8 @@
 //!   [`shared_runtime`] (process-shared load-once runtime keeper — reconnect-safe lifecycle)
 //! - runtime glue: [`source`] (trait + stub), [`worker`] (one OS thread per camera)
 //! - `#[cfg(feature = "ndi")]` [`ndi_source`]: the real libndi receiver at bandwidth LOWEST
-//!   (mirrors `src/ndi.rs`), in snapshot mode ([`snapshot`], shading#44: one frame per preview
-//!   tick, disconnected in between, because the senders serve no proxy stream).
+//!   (mirrors `src/ndi.rs`), in snapshot mode ([`snapshot`], shading#44: one receiver per preview
+//!   tick for one frame, destroyed in between, because the senders serve no proxy stream).
 
 pub mod convert;
 pub mod decimate;
@@ -67,8 +67,9 @@ pub struct PreviewConfig {
     /// Backoff before rebuilding a source that failed / ended.
     #[serde(default = "default_reconnect_backoff_ms")]
     pub reconnect_backoff_ms: u64,
-    /// NDI snapshot mode (shading#44, v0.2.36): connect per preview tick, take one frame,
-    /// disconnect, because the senders serve no proxy stream. `false` = the continuous receiver of
+    /// NDI snapshot mode (shading#44, v0.2.36; a receiver per tick since v0.2.37): create a
+    /// receiver per preview tick, take one frame, destroy it, because the senders serve no proxy
+    /// stream. `false` = the continuous receiver of
     /// v0.2.35 (a rollback without a release, should the senders pay for the reconnects).
     #[serde(default = "default_snapshot")]
     pub snapshot: bool,
