@@ -953,3 +953,7 @@ fn refuse(status: u16, refusal: BleRefusal, why: &str) -> (u16, BleActionAnswer)
     tracing::warn!(status, ?refusal, why, "Bluetooth action refused");
     (status, BleActionAnswer::refused(refusal))
 }
+
+#[cfg(test)]
+#[path = "admin/pin_tests.rs"]
+mod pin_tests;
