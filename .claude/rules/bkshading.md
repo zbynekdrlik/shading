@@ -391,7 +391,16 @@ USB-C, so that ONE handheld's Orange Pi relay talks to the camera over Bluetooth
   only from a dump that began after the write or after `BLE_IRIS_SETTLE_MS` (1 s); earlier it
   marks the step `Pending.early` and waits: another stop = moved, none by the settle = `maintain`
   judges it unmoved. So an end is learned ~1 s after the press, with no reconnect, and a step the
-  camera reported never asks for a confirm-reconnect. The fake's `FakeCam::report_fnumber` is that
+  camera reported never asks for a confirm-reconnect. The same early rule holds for an ABSOLUTE
+  aperture write (the slider; `Pending.from` = the stop the camera last reported before the first
+  pending aperture write): resolved by the stale report, the write's pending state ended and the
+  landing read as an outside change (review of e2). `pending_max` counts only for a write a
+  reconnect request already covered (a long burst would otherwise expire an unreported WB/ISO write
+  with no dump ever asked). The rules live in `transport/ble/judge.rs` (`resolve_pending`,
+  `settle_early_aperture`, `expire_pending`, `dump_due`; split for ble.rs's size budget). Residual:
+  an unreported write still gets its ~7.5 s confirm-reconnect 10 s after the last press, and the
+  periodic one comes once the writes are quiet; a press inside either waits and logs
+  `a SET waited for the Bluetooth reconnect` with `reconnect_reason`. The fake's `FakeCam::report_fnumber` is that
   open-link report. UNVERIFIED live: whether ISO/shutter/WB writes are reported too (if so they skip
   the reconnect; the log `Bluetooth write confirmed by the camera age_ms=` tells). Tests: `relay/tests/ble_iris_end_45.rs` (the fake camera is the shared
   `relay/tests/ble_cam_fake/`; its `chatter` keeps packets coming after the dump, as live).
