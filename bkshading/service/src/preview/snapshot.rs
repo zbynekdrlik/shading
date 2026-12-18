@@ -40,14 +40,29 @@ impl SnapshotGate {
     }
 
     /// The step before a capture at `now_ms`; a `Wait` is at most `max_wait_ms`.
-    pub fn next(&mut self, _now_ms: u64, _max_wait_ms: u64) -> SnapStep {
-        SnapStep::Capture
+    pub fn next(&mut self, now_ms: u64, max_wait_ms: u64) -> SnapStep {
+        if self.connected {
+            return SnapStep::Capture;
+        }
+        // The tick follows the last connect; a connect slower than the period makes the next one
+        // start at once (never a backlog of ticks).
+        let due = self.last_connect_ms.saturating_add(self.period_ms);
+        if now_ms >= due {
+            self.connected = true;
+            self.last_connect_ms = now_ms;
+            SnapStep::Connect
+        } else {
+            SnapStep::Wait((due - now_ms).min(max_wait_ms.max(1)))
+        }
     }
 
     /// The worker kept a frame at `now_ms`: disconnect until the next tick. `Some(ms since the
     /// connect)` when the receiver was connected (the caller disconnects it), else `None`.
-    pub fn kept(&mut self, _now_ms: u64) -> Option<u64> {
-        None
+    pub fn kept(&mut self, now_ms: u64) -> Option<u64> {
+        if !std::mem::replace(&mut self.connected, false) {
+            return None;
+        }
+        Some(now_ms.saturating_sub(self.last_connect_ms))
     }
 
     pub fn period_ms(&self) -> u64 {

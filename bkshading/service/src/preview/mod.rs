@@ -12,7 +12,8 @@
 //!   [`shared_runtime`] (process-shared load-once runtime keeper — reconnect-safe lifecycle)
 //! - runtime glue: [`source`] (trait + stub), [`worker`] (one OS thread per camera)
 //! - `#[cfg(feature = "ndi")]` [`ndi_source`]: the real libndi receiver at bandwidth LOWEST
-//!   (mirrors `src/ndi.rs`), OFF by default and UNVERIFIED against a live source in this lane.
+//!   (mirrors `src/ndi.rs`), in snapshot mode ([`snapshot`], shading#44: one frame per preview
+//!   tick, disconnected in between, because the senders serve no proxy stream).
 
 pub mod convert;
 pub mod decimate;

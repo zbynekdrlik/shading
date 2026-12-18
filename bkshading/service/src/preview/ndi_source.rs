@@ -3,7 +3,10 @@
 //! A MINIMAL `libloading` receiver that mirrors the appliance's verified `src/ndi.rs` recv
 //! path — dynamic load of `libndi.so`, `find` the source by name, `recv_create_v3` at
 //! **bandwidth LOWEST** (the NDI low-quality preview stream the owner specified), then
-//! `recv_capture_v3` per frame. The FFI declarations are copied from `src/ndi.rs` (the
+//! `recv_capture_v3` per frame. Since shading#44 (v0.2.36) in SNAPSHOT mode: camera-box's
+//! senders serve no proxy, so LOWEST is the full stream; the receiver connects once per preview
+//! tick ([`crate::preview::snapshot`]), takes one kept frame and disconnects with
+//! `NDIlib_recv_connect(recv, NULL)`. The FFI declarations are copied from `src/ndi.rs` (the
 //! recv subset) so they match a live-verified layout rather than being reinvented; the pixel
 //! math is delegated to the pure, unit-tested [`crate::preview::convert`] functions.
 //!
@@ -94,6 +97,9 @@ type FnRecvCaptureV3 = unsafe extern "C" fn(
     u32,
 ) -> c_int;
 type FnRecvFreeVideoV2 = unsafe extern "C" fn(*mut c_void, *const NDIlibVideoFrameV2RecvT);
+/// `NDIlib_recv_connect(recv, source)`: switch the receiver to `source`, or to nothing for NULL
+/// (the receiver stays; nothing is sent to it). Shading#44 snapshot mode.
+type FnRecvConnect = unsafe extern "C" fn(*mut c_void, *const NDIlibSourceT);
 
 const FRAME_TYPE_NONE: c_int = 0;
 const FRAME_TYPE_VIDEO: c_int = 1;
@@ -302,6 +308,7 @@ struct NdiLib {
     recv_destroy: FnRecvDestroy,
     recv_capture_v3: FnRecvCaptureV3,
     recv_free_video_v2: FnRecvFreeVideoV2,
+    recv_connect: FnRecvConnect,
 }
 
 // SAFETY: the NDI SDK is documented as safe for concurrent use across threads.
@@ -381,6 +388,9 @@ impl NdiLib {
             let recv_free_video_v2 = *lib
                 .get::<FnRecvFreeVideoV2>(b"NDIlib_recv_free_video_v2")
                 .context("NDIlib_recv_free_video_v2")?;
+            let recv_connect = *lib
+                .get::<FnRecvConnect>(b"NDIlib_recv_connect")
+                .context("NDIlib_recv_connect")?;
 
             // fn pointers are Copy and now live in their own bindings (each `?` temporary
             // borrow of `lib` ended at its statement), so `lib` moves into `_library` with no
@@ -399,6 +409,7 @@ impl NdiLib {
                 recv_destroy,
                 recv_capture_v3,
                 recv_free_video_v2,
+                recv_connect,
             })
         }
     }
@@ -415,10 +426,16 @@ impl Drop for NdiLib {
 
 // --- The preview source -------------------------------------------------------------------
 
-/// A low-bandwidth NDI receiver presented as a [`PreviewSource`].
+/// A low-bandwidth NDI receiver presented as a [`PreviewSource`], in snapshot mode (shading#44):
+/// connected only from a preview tick until it brought one kept frame.
 pub struct NdiPreviewSource {
     lib: Arc<NdiLib>,
     receiver: *mut c_void,
+    /// The found source's name and URL, owned (the finder that held them is gone), for every
+    /// reconnect at a tick.
+    source_name: CString,
+    source_url: Option<CString>,
+    gate: SnapshotGate,
     /// Name, lost-link window and its clock (shading#3).
     state: RecvState,
 }
@@ -455,7 +472,7 @@ unsafe impl Send for NdiPreviewSource {}
 impl NdiPreviewSource {
     /// Find `source_name` (substring match, e.g. `"CAM1 (usb)"`) and connect a LOWEST-bandwidth
     /// receiver. Bounded find (~5 s) so a missing source becomes an error the worker retries.
-    pub fn connect(source_name: &str, _fps: f64) -> Result<Self> {
+    pub fn connect(source_name: &str, fps: f64) -> Result<Self> {
         // Process-shared runtime (never a fresh per-connect load — see the module doc).
         let lib = NdiLib::shared()?;
 
@@ -498,6 +515,11 @@ impl NdiPreviewSource {
             anyhow::bail!("NDI source '{source_name}' not found within 5s");
         };
 
+        // Owned copies for the reconnects at every snapshot tick (shading#44).
+        let owned =
+            |p: *const c_char| (!p.is_null()).then(|| unsafe { CStr::from_ptr(p) }.to_owned());
+        let source_name_c = owned(source.p_ndi_name).context("NDI source without a name")?;
+        let source_url = owned(source.p_url_address);
         let recv_name = CString::new("bkshading-preview").context("recv name")?;
         let create = NDIlibRecvCreateV3T {
             source_to_connect_to: source,
@@ -514,9 +536,16 @@ impl NdiPreviewSource {
             anyhow::bail!("NDIlib_recv_create_v3 returned null");
         }
 
+        tracing::info!(
+            source = %source_name, fps,
+            "NDI preview receiver created in snapshot mode: one frame per tick, disconnected in between"
+        );
         Ok(Self {
             lib,
             receiver,
+            source_name: source_name_c,
+            source_url,
+            gate: SnapshotGate::new(fps, 0),
             state: RecvState::new(source_name, {
                 let opened = std::time::Instant::now();
                 Box::new(move || opened.elapsed().as_millis() as u64)
@@ -536,11 +565,16 @@ impl PreviewSource for NdiPreviewSource {
         keep: &mut dyn FnMut() -> bool,
     ) -> Result<Option<RawFrame>> {
         let timeout_ms = timeout.as_millis().min(u32::MAX as u128) as u32;
+        let source = NDIlibSourceT {
+            p_ndi_name: self.source_name.as_ptr(),
+            p_url_address: self.source_url.as_ref().map_or(ptr::null(), |u| u.as_ptr()),
+        };
         let mut sdk = SdkRecv {
             lib: &self.lib,
             receiver: self.receiver,
+            source,
         };
-        capture_frame(&mut sdk, &mut self.state, timeout_ms, keep)
+        snapshot_frame(&mut sdk, &mut self.state, &mut self.gate, timeout_ms, keep)
     }
 }
 
@@ -561,6 +595,8 @@ trait NdiRecv {
 struct SdkRecv<'a> {
     lib: &'a NdiLib,
     receiver: *mut c_void,
+    /// Points into the owning [`NdiPreviewSource`]'s strings, valid for this borrow.
+    source: NDIlibSourceT,
 }
 
 impl NdiRecv for SdkRecv<'_> {
@@ -584,7 +620,10 @@ impl NdiRecv for SdkRecv<'_> {
         std::thread::sleep(d);
     }
 
-    fn connect(&mut self, _on: bool) {}
+    fn connect(&mut self, on: bool) {
+        let src: *const NDIlibSourceT = if on { &self.source } else { ptr::null() };
+        unsafe { (self.lib.recv_connect)(self.receiver, src) }
+    }
 }
 
 /// Per-receiver capture state: its name, the lost-link window and the clock that times it.
@@ -593,6 +632,8 @@ struct RecvState {
     lost: LostLink,
     /// Monotonic milliseconds since the receiver opened (injected for tests).
     clock: Box<dyn FnMut() -> u64 + Send>,
+    /// The first snapshot of this receiver was logged at info (the live connect latency).
+    snapshot_logged: bool,
 }
 
 impl RecvState {
@@ -601,6 +642,7 @@ impl RecvState {
             name: name.to_string(),
             lost: LostLink::default(),
             clock,
+            snapshot_logged: false,
         }
     }
 }
@@ -704,11 +746,31 @@ fn capture_frame(
 fn snapshot_frame(
     recv: &mut dyn NdiRecv,
     st: &mut RecvState,
-    _gate: &mut SnapshotGate,
+    gate: &mut SnapshotGate,
     timeout_ms: u32,
     keep: &mut dyn FnMut() -> bool,
 ) -> Result<Option<RawFrame>> {
-    capture_frame(recv, st, timeout_ms, keep)
+    match gate.next((st.clock)(), u64::from(timeout_ms)) {
+        SnapStep::Wait(ms) => {
+            // Back to the worker after it: it checks its viewer between calls (shading#19).
+            recv.wait(Duration::from_millis(ms));
+            return Ok(None);
+        }
+        SnapStep::Connect => recv.connect(true),
+        SnapStep::Capture => {}
+    }
+    let got = capture_frame(recv, st, timeout_ms, keep)?;
+    if got.is_some() {
+        if let Some(ms) = gate.kept((st.clock)()) {
+            recv.connect(false);
+            if !std::mem::replace(&mut st.snapshot_logged, true) {
+                tracing::info!(source = %st.name, connect_to_frame_ms = ms, period_ms = gate.period_ms(), "first NDI preview snapshot");
+            } else {
+                tracing::debug!(source = %st.name, connect_to_frame_ms = ms, "NDI preview snapshot");
+            }
+        }
+    }
+    Ok(got)
 }
 
 impl Drop for NdiPreviewSource {

@@ -1056,6 +1056,26 @@ was reused.
 - `Closes #N` in a dev commit closes the ticket at merge, before camera-box deploys. Reopen it
   and close with the live read from camera-box.
 
+### NDI preview SNAPSHOT mode — one frame per tick (shading#44, v0.2.36)
+camera-box's vcapture senders (standard SDK, uncompressed UYVY) serve NO proxy stream, so
+`NDIlib_recv_bandwidth_lowest` is the full 1080p60 stream (~60 Mbit/s per camera; strih-pp
+18.12.2026: service on 1872 vs off 1640 Mbit/s rx, the senders blocked 37-62 ms, cam6/cam7 lost
+frames). The decimator only saved the conversion: a CONNECTED receiver is sent every frame.
+- `preview/snapshot.rs` `SnapshotGate` (pure, period = the decimator's 1000/fps): `Capture` while
+  connected, `Connect` when the next tick is due (last connect + period, or at once after a slow
+  one: no backlog), else `Wait(ms)` bounded by the capture timeout (the worker checks its viewer
+  between calls). A KEPT frame disconnects (`kept`).
+- `ndi_source.rs::snapshot_frame` wraps `capture_frame`; `NdiRecv::connect(on)` =
+  `NDIlib_recv_connect(recv, &source | NULL)` (the receiver stays; the found source's name + URL
+  are owned copies for every reconnect). A not-due frame is freed and the receiver stays connected.
+- The source builder gets the camera's `PreviewConfig` (`SourceBuilder = fn(&str, &PreviewConfig)`).
+- Logs: `NDI preview receiver created in snapshot mode` + `first NDI preview snapshot
+  connect_to_frame_ms=` (INFO, once per receiver: the live connect latency), each later one at
+  debug. UNVERIFIED live: the connect latency (if it exceeds the period the cadence is
+  1/(latency + frame), still inside the 3 s staleness floor) and the senders' cost of 3 connects/s
+  per camera (camera-box re-measures send blocking). Tests: `snapshot.rs` unit tests, the
+  `_44` cases in `ndi_source_tests.rs` (fake receiver logs connect/disconnect).
+
 ### NDI receivers run only while someone watches (shading#19, v0.2.14)
 Live strih-pp (v0.2.13, no operator): service 22-23 % of a core = the four NDI receivers (the SDK
 decodes the 60 fps proxy, ~5-6 % each, kept frames or not); kiosk WebKit 8-9 % fetching previews
