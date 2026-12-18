@@ -532,6 +532,17 @@ dialog.ble .dfoot button { margin-left: auto; }
     flex: none; min-height: 48px; padding: 0 14px; border-radius: 12px; border: 1px solid var(--line);
     background: var(--btn); color: var(--btn-text); font-size: 16px; font-weight: 600; cursor: pointer;
 }
+/* Below 1340 px the bar has no room for the word (measured with DejaVu Sans, CI's font:
+   theme.spec.js "the top bar never scrolls the page sideways"): the key is the star alone, as
+   narrow as the ⇄ key; the title and aria-label still say "Presety". */
+@media (max-width: 1340px) {
+    .presets-key { min-width: 44px; padding: 0; }
+    .presets-key .pk-txt { display: none; }
+}
+@media (max-width: 700px) {
+    .menu .presets-key { padding: 0 14px; }
+    .menu .presets-key .pk-txt { display: inline; }
+}
 .head > .sel {
     flex: none; width: calc(var(--s) * 34); height: calc(var(--s) * 34); justify-content: center;
     padding: 0; border-radius: 50%; border: 1px solid var(--line); background: transparent;

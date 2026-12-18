@@ -832,6 +832,13 @@ the house app stack airuleset#1333); mockup `docs/mockups/arrange-v1.html` appro
   (`trunk build --release --locked`) + `cargo build -p bkshading` first. `.gitignore` says
   `node_modules` (no slash) since then: `node_modules/` matched only a directory, and a symlink
   slipped into a commit (03ad558, untracked in b44d7fd).
+- **CI renders the bar in DejaVu Sans, wider than dev1's Noto Sans (shading#69, v0.2.38):** a new
+  bar control passed locally and overflowed CI's 701/1001 px checks by 47 px
+  (`theme.spec.js` "the top bar never scrolls"). Reproduce locally: a `fonts.conf` that includes
+  `/etc/fonts/fonts.conf` and prepends `DejaVu Sans` for `sans-serif`/`system-ui`/`Noto Sans`,
+  then `FONTCONFIG_FILE=<it> npx playwright test theme.spec.js` (same 47 px). The bar is full at
+  701 px: a new bar control must be icon-sized there (the presets key is the star alone below
+  1340 px).
 - **Local E2E binary gotcha (v0.2.10):** `cargo test -p bkshading --no-default-features` REBUILDS
   `target/debug/bkshading` WITHOUT `ndi`, whose preview source is the animated TEST PATTERN: the
   preview instance (:8782) then reports `previewLive` and serves frames, and "a preview camera with

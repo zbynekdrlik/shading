@@ -200,9 +200,12 @@ pub fn Header() -> impl IntoView {
                     data-role="presets-open"
                     aria-haspopup="dialog"
                     title="Presety: uložiť a vyvolať hodnoty kamier"
+                    aria-label="Presety"
                     on:click=move |_| store.presets_open.set(true)
                 >
-                    "Presety"
+                    // On a narrower bar only the star shows (style.css: the bar must never scroll).
+                    <span class="pk-ico" aria-hidden="true">"★"</span>
+                    <span class="pk-txt">" Presety"</span>
                 </button>
                 <button
                     type="button"
