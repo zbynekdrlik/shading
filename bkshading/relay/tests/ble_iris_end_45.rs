@@ -539,7 +539,8 @@ fn a_write_is_not_expired_while_its_covering_reconnect_runs_e2_45() {
     use std::sync::Arc;
     let s = Arc::new(BleSession::new("0.2.36-test").with_timing(BleTiming {
         after_write: Duration::from_millis(300),
-        pending_max: Duration::from_millis(200),
+        // Longer than the reconnect (live: 90 s vs ~7.5 s), shorter than the burst before it.
+        pending_max: Duration::from_millis(500),
         ..timing()
     }));
     let cam = FakeCam::new(s.sink());
@@ -547,7 +548,7 @@ fn a_write_is_not_expired_while_its_covering_reconnect_runs_e2_45() {
     cam.power_up();
     pump(&s, Duration::from_millis(60));
     s.read_state(); // the baseline
-    cam.body.lock().unwrap().delay = Duration::from_millis(400); // a reconnect slower than pending_max
+    cam.body.lock().unwrap().delay = Duration::from_millis(400); // the covering reconnect's time
     s.submit(&SetRequest {
         auto_wb: Some(true),
         ..Default::default()
