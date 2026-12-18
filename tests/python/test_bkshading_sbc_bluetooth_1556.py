@@ -33,7 +33,14 @@ from bkshading_sbc_fakes_808 import (
 BT_LIB = os.path.join(REPO, "scripts", "lib", "bkshading-sbc-bluetooth.sh")
 # shading#45 (design 7782210354): no private mount namespace for bluetoothd, so its StateDirectory is
 # the host path the relay's rw window reaches (ProtectSystem=full kept the namespace: BondNotStored)
-DROPIN = "[Service]\nProtectSystem=no\nProtectHome=no\nPrivateTmp=no\n"
+DROPIN = ("[Service]\nProtectSystem=no\nProtectHome=no\nPrivateTmp=no\nProtectKernelTunables=no\n"
+          "ProtectControlGroups=no\n")
+# The sandbox keys of bluez's own bluetooth.service (upstream src/bluetooth.service.in at 5.82, the
+# Debian trixie package; the same in Ubuntu 5.72) that each give the unit a private mount namespace
+# (systemd exec_needs_mount_namespace). The review of shading#45 found the first cut reset only three:
+# ProtectKernelTunables and ProtectControlGroups alone keep the namespace, so the bond stays unwritable.
+BLUEZ_MOUNT_NS_KEYS = ("ProtectHome", "ProtectSystem", "PrivateTmp", "ProtectKernelTunables",
+                       "ProtectControlGroups")
 CONTRACT = os.path.join(REPO, "docs", "CONTRACT.md")
 
 
@@ -238,3 +245,12 @@ def test_the_rules_describe_the_namespace_free_dropin_45():
     assert "= `[Service]` `ProtectSystem=full`" not in sbc
     main = _read(os.path.join(REPO, ".claude", "rules", "bkshading.md"))
     assert "StateDirectory=bluetooth" in main
+
+
+def test_the_dropin_resets_every_mount_namespace_key_of_the_bluez_unit_45(tmp_path):
+    root = str(tmp_path)
+    assert _run_provision("--install", root)[0].returncode == 0
+    lines = _read(_bond_dropin(root)).splitlines()
+    assert lines[0] == "[Service]", lines
+    for key in BLUEZ_MOUNT_NS_KEYS:
+        assert f"{key}=no" in lines, (key, lines)
