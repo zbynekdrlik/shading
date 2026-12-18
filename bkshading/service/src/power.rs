@@ -197,6 +197,7 @@ impl ServicePower {
             machine,
             state: self.state(),
             switchable: self.switchable(),
+            panels: None,
         }
     }
 }

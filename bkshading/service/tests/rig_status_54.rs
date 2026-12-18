@@ -111,6 +111,9 @@ async fn service(cfg: Arc<ServiceConfig>, power: ServicePower) -> Svc {
         layout: bkshading::layout::LayoutStore::with_doc(None, Default::default()),
         usage: bkshading::usage::UsageStore::memory(),
         lifecycle: bkshading::lifecycle::LifecycleLog::new(),
+        presets: bkshading::presets::PresetStore::with_list(None, Default::default()),
+        presence: bkshading::presence::PresenceTable::new(),
+        obs: bkshading::obs::ObsWatch::default(),
     };
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
