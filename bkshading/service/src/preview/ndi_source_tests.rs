@@ -326,14 +326,39 @@ fn the_receiver_is_destroyed_between_ticks_44() {
 }
 
 #[test]
-fn a_frame_the_worker_does_not_keep_leaves_the_receiver_alive_44() {
+fn a_ticks_first_frame_is_kept_whatever_the_decimator_says_44() {
+    // The tick grid already spaces the frames one period apart. The worker's decimator measures
+    // from frame ARRIVAL, so a tick whose receiver answered faster than the last one's reads
+    // "not due" by a few ms; obeying it kept that receiver alive (pulling the full stream) for
+    // another frame. keep() is still asked (the worker stamps the arrival), its answer ignored.
     let clock = clock_at(0);
     let mut st = state(clock.clone());
     let mut gate = SnapshotGate::new(3.0, 0);
     let mut recv = FakeRecv::default();
     recv.script.push_back((FRAME_TYPE_VIDEO, bgra(4, 2, 16)));
+    let mut asked = 0;
+    let got = snap(&mut recv, &mut st, &mut gate, &mut || {
+        asked += 1;
+        false
+    })
+    .unwrap();
+    assert!(got.is_some());
+    assert_eq!(asked, 1, "the worker's arrival stamp");
+    assert_eq!(recv.log, ["create", "capture", "free", "destroy"]);
+    assert!(!recv.open);
+}
+
+#[test]
+fn an_unusable_frame_leaves_the_ticks_receiver_alive_for_the_next_44() {
+    let clock = clock_at(0);
+    let mut st = state(clock.clone());
+    let mut gate = SnapshotGate::new(3.0, 0);
+    let mut recv = FakeRecv::default();
+    let nv12 = u32::from_le_bytes(*b"NV12");
+    recv.script
+        .push_back((FRAME_TYPE_VIDEO, Some((nv12, 4, 2, 4, vec![0; 12]))));
     recv.script.push_back((FRAME_TYPE_VIDEO, bgra(4, 2, 16)));
-    assert!(snap(&mut recv, &mut st, &mut gate, &mut || false)
+    assert!(snap(&mut recv, &mut st, &mut gate, &mut || true)
         .unwrap()
         .is_none());
     assert!(recv.open, "destroyed before a kept frame");
