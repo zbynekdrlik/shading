@@ -486,6 +486,16 @@ pripajat na shading bridge a nie bridge na shading pc".
   the Orange back on USB-C and dropped its paired camera); an invalid set is dropped whole with a
   WARNING per line, any other unknown line with a NOTE. Tests: `test_bkshading_sbc_relay_env_1556.py`
   (a line-for-line model of the relay's `env_with_transport` drives the real script).
+- **A board's own relay id is the third kind of relay.env line (shading#45, v0.2.34).** cam4-shading's
+  hostname is `handheld-1` and its relay.env carries `BKSHADING_RELAY_ID=cam4-shading` (strih-pp names
+  it `register:cam4-shading`); an `--install` that dropped it (a NOTE) made the block unreachable.
+  `--install` keeps a valid `BKSHADING_RELAY_ID=<id>` line (exactly that shape: 1-64 chars of
+  `[A-Za-z0-9._-]`, the relay's and the service's `valid_relay_id`), written after camera-box's lines and
+  before the transport lines; an invalid one is dropped with a WARNING (the relay then registers under
+  the hostname), two lines are refused like a transport key (both dropped, WARNING). The id and the
+  transport set are judged apart: a bad one never drops the other. `--check`'s OK row names the id
+  (`as cam4-shading (BKSHADING_RELAY_ID)`, or `as the hostname (no BKSHADING_RELAY_ID line)`) and FAILs
+  a bad or repeated id, named. Tests: `test_bkshading_sbc_relay_id_45.py`.
 - **Bluetooth on the board (issue 1556; settled with shading 14.12.2026).** The relay needs
   `bluetoothd` on the system D-Bus (its libdbus is vendored). `--install` installs `bluez` when
   `dpkg-query -W -f='${db:Status-Status}' bluez` is not `installed` (checked again after apt) and
@@ -494,18 +504,35 @@ pripajat na shading bridge a nie bridge na shading pc".
   `/var/lib/bluetooth/<adapter>/<camera>/info` on the root, which the read-only root then keeps (shading
   rule "Bond on a read-only root": BlueZ writes the key only at pairing time; later runtime writes fail
   harmlessly). So `/var/lib/bluetooth` is NEVER a tmpfs or an overlay and nothing snapshots or
-  restores it. **Debian's unit has `ProtectSystem=strict`:** bluetoothd then holds its OWN read-only bind
-  mount of `/var/lib/bluetooth` in a private mount namespace, the relay's `remount,rw /` window never
-  reaches it, and the pairing ends `BondNotStored` (live-proven on cam3-shading 15.12.2026, shading#45
-  comment 7737833415). So `--install` writes `/etc/systemd/system/bluetooth.service.d/bkshading-bond-storage.conf`
-  = `[Service]` `ProtectSystem=full` (only when it differs; loaded by the install's daemon-reload, active
-  at the next boot; nothing restarts bluetoothd). A write probe from the HOST passes either way; only one
-  inside bluetoothd's namespace (`nsenter -t <pid> -m touch /var/lib/bluetooth/.probe` in a rw window)
-  proves it. `--check` row (8) grades the package, the unit enabled, that drop-in byte for byte and `findmnt -n -o FSTYPE --target
+  restores it. **Debian's unit has `ProtectSystem=strict` + `StateDirectory=bluetooth`:** systemd gives
+  bluetoothd a private mount namespace and bind-mounts `/var/lib/bluetooth` into it at START, with the
+  root's ro flag of that moment. Every boot starts it on the read-only root, so the relay's
+  `remount,rw /` window never reaches that mount and the pairing ends `BondNotStored`
+  (`store_services() ... Failed to create file`; live cam3-shading 15.12.2026, shading#45 comment
+  7737833415, and cam4-shading 16.12.2026, comment 7782150870). The first drop-in, `ProtectSystem=full`,
+  KEPT the namespace and with it the read-only StateDirectory mount (inside it `findmnt
+  /var/lib/bluetooth` = `ro,nosuid`); a bluetoothd restart inside a rw window fixed it live, but only
+  until the next boot. So since v0.2.34 (design 7782210354, approach 1) `--install` writes
+  `/etc/systemd/system/bluetooth.service.d/bkshading-bond-storage.conf` = `[Service]`
+  `ProtectSystem=no` `ProtectHome=no` `PrivateTmp=no` `ProtectKernelTunables=no`
+  `ProtectControlGroups=no`: every key of bluez's own unit (upstream 5.82 = the Debian trixie package)
+  that gives it a mount namespace, each one alone keeps it (the first cut of v0.2.34 reset only the
+  first three, review finding). No namespace, StateDirectory is the plain host path, the rw window
+  reaches it; a later bluez that adds another such key shows in the `--check` probe below. The sandbox is given up on a single-purpose board whose root is
+  read-only anyway. Rejected: `ReadWritePaths=/var/lib/bluetooth` (the bind mount inherits the ro
+  state at start the same way) and a bluetoothd restart in every pairing window (a system daemon
+  restart from the relay). Written only when it differs, loaded by the install's daemon-reload,
+  ACTIVE FROM THE NEXT BOOT: nothing restarts bluetoothd. A write probe from the HOST passes either
+  way; only bluetoothd's own namespace tells. `--check` row (8) grades the package, the unit enabled,
+  that drop-in byte for byte, the LIVE namespace (`systemctl show -p MainPID --value
+  bluetooth.service`, then `readlink /proc/<pid>/ns/mnt` = `readlink /proc/1/ns/mnt`; a different one
+  = FAIL "runs in its own mount namespace ... reboot after --install", MainPID 0 = FAIL "not running",
+  an unreadable link = FAIL "run --check as root") and `findmnt -n -o FSTYPE --target
   /var/lib/bluetooth` (the mount HOLDING it: a tmpfs on `/var/lib` would show here, a mountpoint-only
-  read would miss it): tmpfs / ramfs / overlay / nothing read = FAIL. Seams: `BKSHADING_SBC_DPKG_QUERY`;
-  the fakes' dpkg-query answers from a marker their apt-get creates, findmnt `--target` answers
-  `FAKE_BT_FSTYPE`. Tests: `test_bkshading_sbc_bluetooth_1556.py`. Live checks left to the rig step: an
+  read would miss it): tmpfs / ramfs / overlay / nothing read = FAIL. Seams: `BKSHADING_SBC_DPKG_QUERY`,
+  `BKSHADING_SBC_PROC` (the fakes' `fake-proc` tree of `ns/mnt` links, `_run_provision(bt_mainpid=,
+  bt_mnt_ns=)`; their systemctl answers the MainPID); the fakes' dpkg-query answers from a marker their
+  apt-get creates, findmnt `--target` answers `FAKE_BT_FSTYPE`. Tests: `test_bkshading_sbc_bluetooth_1556.py`. Live checks left to the rig step: an
   adapter (`hci0`) present, and a pairing from the panel surviving a reboot (`[LongTermKey]` in `info`).
 - **The USB rescue console (shading#45; written by camera-box as its issue 1556, moved here).** A lost WiFi password needs only a
   cable from the board's OTG port to a PC: `/dev/ttyACM0` there (`picocom -b 115200 /dev/ttyACM0`, Enter)

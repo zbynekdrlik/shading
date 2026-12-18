@@ -458,6 +458,31 @@ pub fn pair_send(p: Option<&BlePairing>, digits: &str, requested: bool) -> PairS
     }
 }
 
+/// What "Spárovať a pripojiť" does when this dialog may already have sent a code for the relay's
+/// current wait (`code_out`: sent and not refused, until the pairing restarts or the row closes).
+/// A code goes ONCE per wait (shading#45, live cam4-shading 16.12.2026): the relay answers the
+/// PIN at once (202) while the panel's state still reads `waiting-for-pin` until the next push
+/// (~2 s), so a second tap or Enter in between sent the same code again (1.7 s apart, live) and
+/// the camera refused the pairing. A restart of an ended pairing is still offered.
+pub fn pair_send_once(
+    p: Option<&BlePairing>,
+    digits: &str,
+    requested: bool,
+    code_out: bool,
+) -> PairSend {
+    match pair_send(p, digits, requested) {
+        PairSend::Pin if code_out => PairSend::Wait,
+        s => s,
+    }
+}
+
+/// Whether a code sent to the relay is still "out" after its answer: only a code the relay took
+/// (`ok`). A refusal (`not-waiting-for-pin`, `bad-pin`) or no answer frees the button, so the
+/// operator can send again; the relay refuses a second code for a wait that already has one.
+pub fn code_still_out(answer: Option<&BleActionAnswer>) -> bool {
+    answer.is_some_and(|a| a.ok)
+}
+
 /// Whether a pairing failed on a wrong code (the row turns red and the pairing restarts once, so
 /// the camera shows a fresh code). Only after this dialog sent a code (`pin_sent`): the relay also
 /// reports `rejected` when the camera's Bluetooth menu closed before any code, and a stale record
