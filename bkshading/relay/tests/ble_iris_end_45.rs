@@ -257,3 +257,61 @@ fn a_push_from_another_controller_during_the_dump_is_applied_45() {
     pump_until(&s, || cam.done.load(Ordering::SeqCst) > before);
     assert_eq!(s.read_state().params.shutter, Some(60));
 }
+
+#[test]
+fn a_dump_whose_camera_never_goes_quiet_still_ends_and_the_writes_get_confirmed_45() {
+    // Live: the camera keeps sending packets after its dump, so "quiet" may never come. The
+    // confirming reconnect after a write must still happen (it learns a lens end, confirms writes).
+    let (s, cam) = online();
+    s.read_state();
+    {
+        let mut b = cam.body.lock().unwrap();
+        b.delay = Duration::from_millis(5);
+        b.gap = Duration::from_millis(20);
+        b.chatter = 500; // ~10 s of packets, never 40 ms of quiet
+    }
+    cam.request_state().unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    s.submit(&SetRequest {
+        iso: Some(800),
+        ..Default::default()
+    })
+    .unwrap();
+    let asked = cam.dumps();
+    let end = Instant::now() + Duration::from_secs(6);
+    while cam.dumps() == asked && Instant::now() < end {
+        s.maintain();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        cam.dumps() > asked,
+        "no confirming reconnect while the camera chatters"
+    );
+    // Let the chattering threads run down quickly.
+    cam.body.lock().unwrap().reconnect_hangs = true;
+}
+
+#[test]
+fn a_set_on_a_new_link_waits_for_the_values_it_plans_on_45() {
+    // A new link (after a lost one) starts with no values; a tint-only SET must not plan on a
+    // half-arrived first dump (the white balance comes 3rd): it writes with the camera's Kelvin.
+    let (s, cam) = online();
+    cam.sink.disconnected("camera off");
+    {
+        let mut b = cam.body.lock().unwrap();
+        b.delay = Duration::from_millis(5);
+        b.gap = Duration::from_millis(30);
+    }
+    cam.request_state().unwrap();
+    std::thread::sleep(Duration::from_millis(15)); // link up, ISO only
+    let (_, st) = applied(
+        s.submit(&SetRequest {
+            tint: Some(5),
+            ..Default::default()
+        })
+        .unwrap(),
+    );
+    assert!(st.not_applied.is_empty(), "{:?}", st.not_applied);
+    assert_eq!(st.params.tint, Some(5));
+    assert_eq!(st.params.kelvin, Some(5600));
+}
