@@ -249,12 +249,17 @@ bkshading_sbc_bluetooth_state_dir() { printf '%s\n' /var/lib/bluetooth; }
 # file`; shading#45, live cam3-shading 15.12. and cam4-shading 16.12.2026). The first drop-in
 # (`ProtectSystem=full`) kept the namespace and with it the read-only StateDirectory mount: inside it
 # `findmnt /var/lib/bluetooth` read `ro,nosuid`. So the drop-in removes the namespace altogether
-# (design 7782210354, approach 1): no ProtectSystem, ProtectHome or PrivateTmp, and StateDirectory is
+# (design 7782210354, approach 1): every key of bluez's unit that gives it a mount namespace is reset
+# (upstream bluetooth.service 5.82, the Debian trixie package: ProtectHome, ProtectSystem, PrivateTmp,
+# ProtectKernelTunables, ProtectControlGroups -- each alone keeps the namespace), and StateDirectory is
 # then the plain host path the rw window reaches. The board's root is read-only anyway; the sandbox is
-# given up on a single-purpose appliance. A write probe from the host passes either way; only
+# given up on a single-purpose appliance. A bluez that adds another such key shows in --check's probe. A write probe from the host passes either way; only
 # bluetoothd's own mount namespace (--check: the same as PID 1's) proves it.
 bkshading_sbc_bluetooth_dropin_path() { printf '%s\n' bluetooth.service.d/bkshading-bond-storage.conf; }
-bkshading_sbc_bluetooth_dropin_text() { printf '%s\n' '[Service]' 'ProtectSystem=no' 'ProtectHome=no' 'PrivateTmp=no'; }
+bkshading_sbc_bluetooth_dropin_text() {
+  printf '%s\n' '[Service]' 'ProtectSystem=no' 'ProtectHome=no' 'PrivateTmp=no' 'ProtectKernelTunables=no' \
+    'ProtectControlGroups=no'
+}
 
 # bkshading_sbc_bluez_installed DPKG_QUERY -> rc 0 when dpkg says the bluez package is installed.
 bkshading_sbc_bluez_installed() {

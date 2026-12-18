@@ -514,8 +514,11 @@ pripajat na shading bridge a nie bridge na shading pc".
   /var/lib/bluetooth` = `ro,nosuid`); a bluetoothd restart inside a rw window fixed it live, but only
   until the next boot. So since v0.2.34 (design 7782210354, approach 1) `--install` writes
   `/etc/systemd/system/bluetooth.service.d/bkshading-bond-storage.conf` = `[Service]`
-  `ProtectSystem=no` `ProtectHome=no` `PrivateTmp=no`: no namespace, StateDirectory is the plain host
-  path, the rw window reaches it. The sandbox is given up on a single-purpose board whose root is
+  `ProtectSystem=no` `ProtectHome=no` `PrivateTmp=no` `ProtectKernelTunables=no`
+  `ProtectControlGroups=no`: every key of bluez's own unit (upstream 5.82 = the Debian trixie package)
+  that gives it a mount namespace, each one alone keeps it (the first cut of v0.2.34 reset only the
+  first three, review finding). No namespace, StateDirectory is the plain host path, the rw window
+  reaches it; a later bluez that adds another such key shows in the `--check` probe below. The sandbox is given up on a single-purpose board whose root is
   read-only anyway. Rejected: `ReadWritePaths=/var/lib/bluetooth` (the bind mount inherits the ro
   state at start the same way) and a bluetoothd restart in every pairing window (a system daemon
   restart from the relay). Written only when it differs, loaded by the install's daemon-reload,

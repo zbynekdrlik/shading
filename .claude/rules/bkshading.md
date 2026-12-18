@@ -389,7 +389,8 @@ USB-C, so that ONE handheld's Orange Pi relay talks to the camera over Bluetooth
   ro root, so the relay's host `remount,rw /` never reached that mount and the pairing ended
   `BondNotStored` (`store_services() ... Failed to create file`), also with the first drop-in
   `ProtectSystem=full` (namespace kept; inside it `findmnt /var/lib/bluetooth` = `ro,nosuid`). The SBC
-  install's drop-in is now `ProtectSystem=no` `ProtectHome=no` `PrivateTmp=no` (no namespace, active
+  install's drop-in now resets every mount-namespace key of bluez's unit (`ProtectSystem`,
+  `ProtectHome`, `PrivateTmp`, `ProtectKernelTunables`, `ProtectControlGroups` = `no`; no namespace, active
   from the next boot, never a restart from `--install`), and `--check` row (8) compares bluetoothd's
   `/proc/<pid>/ns/mnt` with PID 1's (`bkshading-sbc.md`). After `--install` a board pairs only after
   its reboot. A bluetoothd restart inside a rw window also works (live 16.12.2026) but is not the
