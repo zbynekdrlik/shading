@@ -31,10 +31,11 @@ use anyhow::{Context, Result};
 use libloading::Library;
 
 use crate::preview::convert::{bgra_to_rgb, rgba_to_rgb, uyvy_to_rgb};
+use crate::preview::decimate::Decimator;
 use crate::preview::frame::RawFrame;
 use crate::preview::ndi_paths::{current_ndi_os, ndi_search_candidates};
 use crate::preview::shared_runtime::SharedRuntime;
-use crate::preview::snapshot::{stagger_phase, MinuteStats, SnapStep, SnapshotGate};
+use crate::preview::snapshot::{stagger_phase, MinuteStats, SnapshotGate};
 use crate::preview::source::PreviewSource;
 
 // --- FFI layout (recv subset, copied verbatim from the appliance src/ndi.rs) --------------
@@ -536,7 +537,7 @@ impl NdiPreviewSource {
         unsafe { (lib.find_destroy)(finder) };
 
         let gate = if snapshot {
-            let period = SnapshotGate::new(fps, 0).period_ms();
+            let period = Decimator::new(fps).min_interval_ms();
             let phase = stagger_phase(stagger_slot(source_name), period);
             SnapshotGate::new(fps, phase)
         } else {
@@ -549,6 +550,10 @@ impl NdiPreviewSource {
             );
         } else {
             tracing::info!(source = %source_name, "NDI preview source found, continuous receiver ([preview] snapshot = false)");
+        }
+        if source_url.is_none() {
+            // Every tick's create then resolves the name itself (a slower create).
+            tracing::info!(source = %source_name, "NDI source found without a URL address: each receiver resolves it by name");
         }
         Ok(Self {
             lib,
@@ -679,6 +684,8 @@ struct RecvState {
     snapshot_logged: bool,
     /// Receivers created and frames kept, reported once a minute (shading#44).
     minute: MinuteStats,
+    /// A receiver's create-to-frame time reached the tick period (warned once per source).
+    slow_warned: bool,
 }
 
 impl RecvState {
@@ -689,6 +696,7 @@ impl RecvState {
             clock,
             snapshot_logged: false,
             minute: MinuteStats::default(),
+            slow_warned: false,
         }
     }
 }
@@ -787,87 +795,6 @@ fn capture_frame(
     Ok(rgb.map(|rgb| RawFrame::new(width as u32, height as u32, rgb)))
 }
 
-/// One snapshot-mode capture (shading#44): the gate says whether to wait for the next tick,
-/// create the receiver, or capture; a kept frame destroys the receiver (snapshot mode only).
-fn snapshot_frame(
-    recv: &mut dyn NdiRecv,
-    st: &mut RecvState,
-    gate: &mut SnapshotGate,
-    timeout_ms: u32,
-    keep: &mut dyn FnMut() -> bool,
-) -> Result<Option<RawFrame>> {
-    let now_ms = (st.clock)();
-    if gate.enabled() {
-        if let Some((created, kept)) = st.minute.tick(now_ms) {
-            tracing::info!(
-                source = %st.name, receivers_created = created, frames_kept = kept,
-                period_ms = gate.period_ms(),
-                "NDI preview snapshot minute: one receiver per kept frame, none alive between ticks"
-            );
-        }
-    }
-    match gate.next(now_ms, u64::from(timeout_ms)) {
-        SnapStep::Wait(ms) => {
-            // Back to the worker after it: it checks its viewer between calls (shading#19).
-            recv.wait(Duration::from_millis(ms));
-            return Ok(None);
-        }
-        SnapStep::Connect => {
-            if let Err(e) = recv.open() {
-                gate.closed();
-                return Err(e.context(format!("NDI preview receiver for '{}'", st.name)));
-            }
-            st.minute.created();
-        }
-        SnapStep::Capture => {}
-    }
-    // Snapshot mode: the tick grid is the cadence. keep() is still asked (the worker stamps the
-    // frame's arrival) but its answer is ignored: the worker's decimator measures from ARRIVAL,
-    // so a tick whose receiver answered a few ms faster than the last one's reads "not due" and
-    // would keep this receiver (and the full stream) alive for another frame.
-    let snapshot = gate.enabled();
-    let mut tick_keep = || {
-        let due = keep();
-        snapshot || due
-    };
-    let got = match capture_frame(recv, st, timeout_ms, &mut tick_keep) {
-        Ok(got) => got,
-        Err(e) => {
-            recv.close();
-            gate.closed();
-            return Err(e);
-        }
-    };
-    let now_ms = (st.clock)();
-    if got.is_none() {
-        // A receiver that brings no video: rebuild (a fresh find), never wait forever.
-        if gate.enabled() && gate.stalled(now_ms, LOST_REBUILD_AFTER_MS) {
-            recv.close();
-            gate.closed();
-            anyhow::bail!(
-                "NDI preview snapshot: no video from '{}' {LOST_REBUILD_AFTER_MS} ms after creating the receiver",
-                st.name
-            );
-        }
-        return Ok(None);
-    }
-    let reconnect = gate.reconnected();
-    if let Some(ms) = gate.kept(now_ms) {
-        // Frees the SDK frame first (capture_frame did), then ends the receiver: the sender
-        // stops sending to it until the next tick.
-        recv.close();
-        st.minute.kept();
-        // The first snapshot of a later tick at INFO: the live check of the cadence (the very
-        // first frame also paid the source's find).
-        if reconnect && !std::mem::replace(&mut st.snapshot_logged, true) {
-            tracing::info!(source = %st.name, connect_to_frame_ms = ms, period_ms = gate.period_ms(), "first NDI preview snapshot after a reconnect (receiver created at the tick)");
-        } else {
-            tracing::debug!(source = %st.name, connect_to_frame_ms = ms, "NDI preview snapshot");
-        }
-    }
-    Ok(got)
-}
-
 impl Drop for NdiPreviewSource {
     fn drop(&mut self) {
         if !self.receiver.is_null() {
@@ -888,6 +815,10 @@ fn tight_rows(data: &[u8], stride: usize, row_bytes: usize, height: usize) -> Ve
     }
     out
 }
+
+#[path = "ndi_snapshot.rs"]
+mod ndi_snapshot;
+use ndi_snapshot::snapshot_frame;
 
 #[cfg(test)]
 #[path = "ndi_source_tests.rs"]

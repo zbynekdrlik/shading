@@ -1076,7 +1076,9 @@ frames). The decimator only saved the conversion: a CONNECTED receiver is sent e
   from `stagger_phase(stagger_slot(name), period)` (slot = the NDI name's first-build index, kept
   across rebuilds; golden-ratio sequence: 4 at 1 s = 0, 618, 236, 854 ms), so the cameras never
   create their receivers at the same instant. A receiver slower
-  than the period is followed by the next at once (no backlog). `Wait(ms)` is bounded by the
+  than the period is followed by the next at once (no backlog); the one after it lands on the
+  next grid point again, so two kept frames can be only ~one create latency apart (the average
+  stays <= fps, one kept frame per receiver). `Wait(ms)` is bounded by the
   capture timeout (the worker checks its viewer between calls).
 - **In snapshot mode the tick's first USABLE frame is kept whatever the worker's decimator says**
   (`snapshot_frame`'s `tick_keep`: `keep()` is still called for the worker's arrival stamp). The
@@ -1088,11 +1090,17 @@ frames). The decimator only saved the conversion: a CONNECTED receiver is sent e
   destroyed and the source ends with an error, so the worker rebuilds it (a fresh find).
 - `[preview] snapshot = false` (default true) = the v0.2.35 continuous receiver (created at the
   first call, kept), a rollback without a release.
-- Logs: `NDI preview source found, snapshot mode ...` at build; `first NDI preview snapshot after a
-  reconnect (receiver created at the tick) connect_to_frame_ms=` (INFO once per source, from the
-  2nd tick: the live create-to-frame latency), later ones at debug; **once a minute per source**
-  `NDI preview snapshot minute ... receivers_created= frames_kept= period_ms=` (`MinuteStats`;
-  equal counts = one receiver per kept frame). UNVERIFIED live: the senders' cost of a receiver
+- The step lives in `preview/ndi_snapshot.rs` (`snapshot_frame`, a child module of
+  `ndi_source.rs`, which sits near the ~1000-line budget).
+- Logs: `NDI preview source found, snapshot mode ...` at build (+ an INFO when the source has no
+  URL: each create resolves the name); `first NDI preview snapshot after a reconnect (receiver
+  created at the tick) connect_to_frame_ms=` (INFO once per source, from the 2nd tick: the live
+  create-to-frame latency), later ones at debug; a WARN once per source when a receiver needed a
+  whole tick period or more to its frame (receivers back to back); **once a minute per source**
+  `NDI preview snapshot minute ... receivers_created= frames_kept= receivers_alive_ms= duty_pct=`
+  (`MinuteStats`/`MinuteReport`). Equal counts only prove one receiver per kept frame; `duty_pct`
+  (share of the minute some receiver was alive) is what the sender's bandwidth follows (100 = the
+  continuous pull). UNVERIFIED live: the senders' cost of a receiver
   create per tick (camera-box re-measures send blocking) and the create latency.
 - Tests: `snapshot.rs` unit tests (grid, phase, stagger, minute stats), the `_44` cases in
   `ndi_source_tests.rs` (the fake logs create/destroy, tracks `open`, fails a create on request;

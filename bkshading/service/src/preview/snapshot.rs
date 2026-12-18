@@ -126,8 +126,8 @@ impl SnapshotGate {
                 .is_some_and(|at| now_ms.saturating_sub(at) >= limit_ms)
     }
 
-    /// More than one receiver was created: a kept frame now measures a tick's create latency
-    /// (the first one also paid the source's find).
+    /// More than one receiver was created: a kept frame now measures a later tick's create
+    /// latency (the first tick may still carry the SDK's own first-connection setup).
     pub fn reconnected(&self) -> bool {
         self.connects >= 2
     }
@@ -156,14 +156,36 @@ pub fn stagger_phase(k: u64, period_ms: u64) -> u64 {
 /// How long one receiver report covers.
 pub const MINUTE_MS: u64 = 60_000;
 
-/// Receivers created and frames kept per minute: the live check that a receiver lives only for
-/// its tick (one INFO line a minute per source). Pure: the caller passes the time.
+/// One minute of a source's receivers (shading#44): the live check that a receiver lives only
+/// for its tick. Equal counts say one receiver per kept frame; `alive_ms` says how long they
+/// pulled the stream, which is what the sender's bandwidth follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MinuteReport {
+    /// Receivers created.
+    pub created: u64,
+    /// Frames kept (each ended its receiver).
+    pub kept: u64,
+    /// Summed create-to-kept-frame time of those receivers.
+    pub alive_ms: u64,
+    /// The span the report covers (>= [`MINUTE_MS`]).
+    pub span_ms: u64,
+}
+
+impl MinuteReport {
+    /// The share of the span some receiver was alive, in percent (100 = the continuous pull).
+    pub fn duty_pct(&self) -> u64 {
+        self.alive_ms.saturating_mul(100) / self.span_ms.max(1)
+    }
+}
+
+/// Counts a source's receivers for its once-a-minute [`MinuteReport`]. Pure: the caller passes
+/// the time.
 #[derive(Debug, Default, Clone)]
 pub struct MinuteStats {
     start_ms: Option<u64>,
     created: u64,
     kept: u64,
-    last: Option<(u64, u64)>,
+    alive_ms: u64,
 }
 
 impl MinuteStats {
@@ -171,29 +193,27 @@ impl MinuteStats {
         self.created += 1;
     }
 
-    pub fn kept(&mut self) {
+    /// A frame was kept from a receiver alive `alive_ms` (create to frame); it ends now.
+    pub fn kept(&mut self, alive_ms: u64) {
         self.kept += 1;
+        self.alive_ms = self.alive_ms.saturating_add(alive_ms);
     }
 
-    /// At `now_ms`: `Some((created, kept))` once a minute (then counted from zero again); the
-    /// first call starts the minute.
-    pub fn tick(&mut self, now_ms: u64) -> Option<(u64, u64)> {
+    /// At `now_ms`: the report once a minute (then counted from zero again); the first call
+    /// starts the minute.
+    pub fn tick(&mut self, now_ms: u64) -> Option<MinuteReport> {
         let start = *self.start_ms.get_or_insert(now_ms);
-        if now_ms.saturating_sub(start) < MINUTE_MS {
+        let span_ms = now_ms.saturating_sub(start);
+        if span_ms < MINUTE_MS {
             return None;
         }
-        let report = (
-            std::mem::take(&mut self.created),
-            std::mem::take(&mut self.kept),
-        );
         self.start_ms = Some(now_ms);
-        self.last = Some(report);
-        Some(report)
-    }
-
-    /// The last minute reported.
-    pub fn last_report(&self) -> Option<(u64, u64)> {
-        self.last
+        Some(MinuteReport {
+            created: std::mem::take(&mut self.created),
+            kept: std::mem::take(&mut self.kept),
+            alive_ms: std::mem::take(&mut self.alive_ms),
+            span_ms,
+        })
     }
 }
 
@@ -294,13 +314,37 @@ mod tests {
         let mut m = MinuteStats::default();
         assert_eq!(m.tick(0), None, "starts the minute");
         m.created();
-        m.kept();
+        m.kept(40);
         m.created();
         assert_eq!(m.tick(59_999), None);
-        assert_eq!(m.tick(60_000), Some((2, 1)));
-        assert_eq!(m.last_report(), Some((2, 1)));
+        let r = m.tick(60_000).expect("a report");
+        assert_eq!(
+            (r.created, r.kept, r.alive_ms, r.span_ms),
+            (2, 1, 40, 60_000)
+        );
         m.created();
         assert_eq!(m.tick(119_999), None);
-        assert_eq!(m.tick(120_000), Some((1, 0)));
+        let r = m.tick(120_000).expect("a report");
+        assert_eq!((r.created, r.kept, r.alive_ms), (1, 0, 0));
+    }
+
+    #[test]
+    fn the_duty_shows_receivers_that_live_most_of_the_tick() {
+        let short = MinuteReport {
+            created: 180,
+            kept: 180,
+            alive_ms: 180 * 30,
+            span_ms: 60_000,
+        };
+        assert_eq!(short.duty_pct(), 9);
+        let long = MinuteReport {
+            alive_ms: 180 * 300,
+            ..short
+        };
+        assert_eq!(
+            long.duty_pct(),
+            90,
+            "equal counts, yet almost the continuous pull"
+        );
     }
 }

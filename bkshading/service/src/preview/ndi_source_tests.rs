@@ -486,11 +486,33 @@ fn the_minute_report_counts_receivers_and_kept_frames_44() {
         recv.script.push_back((FRAME_TYPE_VIDEO, bgra(4, 2, 16)));
         snap(&mut recv, &mut st, &mut gate, &mut || true).unwrap();
     }
+    // Each frame arrives at its tick (0 ms alive): created == kept, duty 0.
+    clock.store(120_000, Ordering::SeqCst);
+    let r = st.minute.tick(120_000).expect("the second minute");
     assert_eq!(
-        st.minute.last_report(),
-        Some((60, 60)),
-        "60 receivers and 60 frames in the first minute"
+        (r.created, r.kept),
+        (1, 1),
+        "the call at 60 s opened the 2nd minute"
     );
+}
+
+#[test]
+fn the_minute_report_counts_receivers_and_kept_frames_and_their_time_44() {
+    let clock = clock_at(0);
+    let mut st = state(clock.clone());
+    let mut gate = SnapshotGate::new(1.0, 0);
+    let mut recv = FakeRecv::default();
+    for t in (0..60_000).step_by(1000) {
+        // A frame 300 ms after the create: the tick timeouts first, then the frame.
+        clock.store(t, Ordering::SeqCst);
+        snap(&mut recv, &mut st, &mut gate, &mut || true).unwrap();
+        clock.store(t + 300, Ordering::SeqCst);
+        recv.script.push_back((FRAME_TYPE_VIDEO, bgra(4, 2, 16)));
+        snap(&mut recv, &mut st, &mut gate, &mut || true).unwrap();
+    }
+    let r = st.minute.tick(60_000).expect("a minute");
+    assert_eq!((r.created, r.kept, r.alive_ms), (60, 60, 60 * 300));
+    assert_eq!(r.duty_pct(), 30);
 }
 
 #[test]
@@ -520,4 +542,50 @@ fn a_source_keeps_its_stagger_slot_across_rebuilds_44() {
         a,
         "a rebuild keeps the phase"
     );
+}
+
+#[test]
+fn a_lost_link_after_the_create_destroys_the_receiver_44() {
+    let clock = clock_at(0);
+    let mut st = state(clock.clone());
+    let mut gate = SnapshotGate::new(3.0, 0);
+    let mut recv = FakeRecv::default();
+    let mut t = 0;
+    let e = loop {
+        clock.store(t, Ordering::SeqCst);
+        recv.script.push_back((FRAME_TYPE_ERROR, None));
+        if let Err(e) = snap(&mut recv, &mut st, &mut gate, &mut || true) {
+            break e;
+        }
+        assert!(t < 10_000, "never rebuilt");
+        t += 200;
+    };
+    assert!(format!("{e:#}").contains("lost"), "{e:#}");
+    assert!(!recv.open, "the lost receiver was left alive");
+    assert_eq!(snaps(&recv, "create"), 1);
+    assert_eq!(snaps(&recv, "destroy"), 1);
+}
+
+#[test]
+fn after_a_failed_create_no_capture_runs_without_a_receiver_44() {
+    let clock = clock_at(0);
+    let mut st = state(clock.clone());
+    let mut gate = SnapshotGate::new(3.0, 0);
+    let mut recv = FakeRecv {
+        fail_open: true,
+        ..Default::default()
+    };
+    assert!(snap(&mut recv, &mut st, &mut gate, &mut || true).is_err());
+    // Before the next tick: no receiver, so no capture.
+    clock.store(10, Ordering::SeqCst);
+    snap(&mut recv, &mut st, &mut gate, &mut || true).unwrap();
+    assert!(recv.log.is_empty(), "{:?}", recv.log);
+    // At the next tick: a create first, then the capture.
+    clock.store(333, Ordering::SeqCst);
+    recv.script.push_back((FRAME_TYPE_VIDEO, bgra(4, 2, 16)));
+    assert!(snap(&mut recv, &mut st, &mut gate, &mut || true)
+        .unwrap()
+        .is_some());
+    assert_eq!(recv.captured_closed, 0, "{:?}", recv.log);
+    assert_eq!(recv.log.first(), Some(&"create"), "{:?}", recv.log);
 }
