@@ -251,6 +251,17 @@ impl FakeCam {
         self.dumps.load(Ordering::SeqCst)
     }
 
+    /// The camera reports an f-number over the open link, unasked (live cam4 18.12.2026: after an
+    /// aperture write it reports 0.2 within 46-225 ms, the first report sometimes still the
+    /// f-number from before the move, the landed one after it).
+    pub fn report_fnumber(&self, f: f64) {
+        self.sink.incoming(
+            &report(params::APERTURE_FSTOP, Value::Fixed16(vec![av(f)]))
+                .encode()
+                .unwrap(),
+        );
+    }
+
     /// BlueZ kept the link up across a relay restart: link up, and the camera says nothing.
     pub fn kept_link(&self) {
         self.sink.connected(Some("Pocket Cinema Camera 4K".into()));
@@ -343,6 +354,7 @@ pub fn timing() -> BleTiming {
         write_wait: Duration::from_millis(800),
         pending_max: Duration::from_secs(60),
         dump_max: Duration::from_millis(300),
+        ..BleTiming::default()
     }
 }
 

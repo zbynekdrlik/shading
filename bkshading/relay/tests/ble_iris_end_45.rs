@@ -315,3 +315,265 @@ fn a_set_on_a_new_link_waits_for_the_values_it_plans_on_45() {
     assert_eq!(st.params.tint, Some(5));
     assert_eq!(st.params.kelvin, Some(5600));
 }
+
+// shading#45 line (e2), live cam4-shading 18.12.2026 (relay v0.2.35): ~2 s after each write the
+// relay dropped the link to "confirm the relay's writes" (a reconnect of ~7.5 s), and a press in
+// that window waited for the link (`waited_ms=5513`), although the camera had already reported
+// the aperture's result over the open link within 46-225 ms. And a first report can still carry
+// the f-number from before the move: two "+" at the wide end must not learn a CLOSED end there.
+
+fn move_to(s: &bkshading_relay::transport::ble::BleSession, cam: &FakeCam, i: usize) {
+    {
+        let mut b = cam.body.lock().unwrap();
+        b.iris = i;
+        b.av = av(b.ladder[i]);
+    }
+    cam.dump_now(s);
+}
+
+#[test]
+fn a_step_the_camera_reported_over_the_link_needs_no_reconnect_e2_45() {
+    let (s, cam) = online(); // f/5.6
+    s.read_state();
+    let dumps = cam.dumps();
+    s.submit(&step(-1)).unwrap();
+    cam.report_fnumber(5.6); // the early report, from before the move
+    cam.report_fnumber(5.2); // the landed one
+    pump(&s, Duration::from_millis(400)); // far past after_write (60 ms)
+    assert_eq!(
+        cam.dumps(),
+        dumps,
+        "a confirm-reconnect for a reported step"
+    );
+    let st = s.read_state();
+    assert!((f_of(&st) - 5.2).abs() < 0.01, "{}", f_of(&st));
+    assert_eq!(st.params.iris_range_pos, None);
+    assert!(st.outside_changes.is_empty(), "{:?}", st.outside_changes);
+}
+
+#[test]
+fn the_wide_end_is_learned_from_the_cameras_own_reports_without_a_reconnect_e2_45() {
+    let (s, cam) = online();
+    move_to(&s, &cam, 0); // f/4.4, the wide end
+    s.read_state();
+    let dumps = cam.dumps();
+    for _ in 0..2 {
+        s.submit(&step(-1)).unwrap();
+        cam.report_fnumber(4.4); // the camera reports where the iris stays
+        pump(&s, Duration::from_millis(1300)); // past the iris settle, no other stop
+    }
+    let st = s.read_state();
+    assert_eq!(st.params.iris_range_pos, Some(0.0), "the wide end, learned");
+    assert_eq!(cam.dumps(), dumps, "no reconnect was needed for it");
+    let written = cam.written().len();
+    let (_, st) = applied(s.submit(&step(-1)).unwrap());
+    assert_eq!(cam.written().len(), written, "refused at the learned end");
+    assert_eq!(
+        st.not_applied_reason.get("apertureStep"),
+        Some(&NotAppliedReason::LensEnd)
+    );
+}
+
+#[test]
+fn two_steps_whose_first_reports_are_stale_learn_no_closed_end_e2_45() {
+    let (s, cam) = online();
+    move_to(&s, &cam, 0); // f/4.4, the wide end
+    s.read_state();
+    s.submit(&step(1)).unwrap(); // the iris goes to 5.2
+    cam.report_fnumber(4.4); // live: "did not move" from a report at age_ms=46
+    s.submit(&step(1)).unwrap(); // to 5.6
+    cam.report_fnumber(4.4); // stale again, the landing not reported yet
+    let st = s.read_state();
+    assert_eq!(
+        st.params.iris_range_pos, None,
+        "a stale first report taught an end"
+    );
+    let written = cam.written().len();
+    let (_, st) = applied(s.submit(&step(1)).unwrap()); // to 6.2
+    assert_eq!(cam.written().len(), written + 1, "the + press was refused");
+    assert!(st.not_applied.is_empty(), "{:?}", st.not_applied);
+    cam.report_fnumber(6.2); // the landing
+    pump(&s, Duration::from_millis(1300));
+    let st = s.read_state();
+    assert!((f_of(&st) - 6.2).abs() < 0.01, "{}", f_of(&st));
+    assert_eq!(st.params.iris_range_pos, None);
+}
+
+#[test]
+fn no_reconnect_starts_inside_a_burst_of_presses_e2_45() {
+    use bkshading_relay::transport::ble::{BleSession, BleTiming};
+    use std::sync::Arc;
+    let s = Arc::new(BleSession::new("0.2.36-test").with_timing(BleTiming {
+        periodic: Duration::from_millis(100),
+        after_write: Duration::from_millis(300),
+        ..timing()
+    }));
+    let cam = FakeCam::new(s.sink());
+    s.set_link(cam.clone());
+    cam.power_up();
+    pump(&s, Duration::from_millis(60));
+    // An operator pressing ISO every 50 ms for 0.7 s: the camera does not report these writes.
+    for iso in [
+        400, 500, 640, 800, 1000, 1250, 1600, 2000, 2500, 3200, 4000, 5000, 6400, 800,
+    ] {
+        s.submit(&SetRequest {
+            iso: Some(iso),
+            ..Default::default()
+        })
+        .unwrap();
+        pump(&s, Duration::from_millis(50));
+    }
+    assert_eq!(cam.dumps(), 0, "a reconnect started inside the burst");
+    confirm(&s, &cam); // after the burst: its confirm-reconnect
+    assert!(cam.dumps() >= 1);
+    let st = s.read_state();
+    assert_eq!(st.params.iso, Some(800));
+    assert!(st.outside_changes.is_empty(), "{:?}", st.outside_changes);
+}
+
+// Review of line (e2): the same stale first report after an ABSOLUTE aperture write (the slider)
+// must not end the write's pending state: the landing would read as an outside change.
+#[test]
+fn an_absolute_aperture_write_waits_past_a_stale_first_report_e2_45() {
+    let (s, cam) = online(); // f/5.6
+    s.read_state(); // the baseline
+    s.submit(&SetRequest {
+        aperture_norm: Some(1.0), // f/22: the lens stops at its 8.0
+        ..Default::default()
+    })
+    .unwrap();
+    cam.report_fnumber(5.6); // the early report, from before the move
+    s.read_state(); // the service reads every ~2 s
+    cam.report_fnumber(8.0); // the landing
+    let st = s.read_state();
+    assert!((f_of(&st) - 8.0).abs() < 0.01, "{}", f_of(&st));
+    assert!(
+        st.outside_changes.is_empty(),
+        "the landing read as an outside change: {:?}",
+        st.outside_changes
+    );
+}
+
+// Review of line (e2): a write the camera never reports must still get its confirming dump when
+// the operator keeps pressing other keys past `pending_max` (no request covered it before).
+#[test]
+fn an_unreported_write_inside_a_long_burst_still_gets_its_confirm_dump_e2_45() {
+    use bkshading_relay::transport::ble::{BleSession, BleTiming};
+    use std::sync::Arc;
+    let s = Arc::new(BleSession::new("0.2.36-test").with_timing(BleTiming {
+        after_write: Duration::from_millis(300),
+        pending_max: Duration::from_millis(200),
+        ..timing()
+    }));
+    let cam = FakeCam::new(s.sink());
+    s.set_link(cam.clone());
+    cam.power_up();
+    pump(&s, Duration::from_millis(60));
+    s.submit(&SetRequest {
+        iso: Some(800), // never reported over the open link
+        ..Default::default()
+    })
+    .unwrap();
+    // Aperture presses the camera reports at once, for longer than pending_max.
+    for i in 0..14 {
+        s.submit(&step(if i % 2 == 0 { -1 } else { 1 })).unwrap();
+        let f = 2f64.powf(cam.body.lock().unwrap().av / 2.0);
+        cam.report_fnumber(f);
+        pump(&s, Duration::from_millis(50));
+    }
+    assert_eq!(cam.dumps(), 0, "a reconnect inside the burst");
+    pump_until(&s, || cam.dumps() > 0);
+    assert!(cam.dumps() >= 1, "the ISO write was never confirmed");
+}
+
+// Review of line (e2): a dump that began after the write is trusted at once, even inside the
+// iris settle (the iris has long landed by the reconnect).
+#[test]
+fn a_dump_after_the_write_judges_the_step_at_once_e2_45() {
+    use bkshading_relay::transport::ble::{BleSession, BleTiming};
+    use std::sync::Arc;
+    let s = Arc::new(BleSession::new("0.2.36-test").with_timing(BleTiming {
+        iris_settle: Duration::from_secs(30),
+        ..timing()
+    }));
+    let cam = FakeCam::new(s.sink());
+    s.set_link(cam.clone());
+    cam.power_up();
+    pump(&s, Duration::from_millis(60));
+    move_to(&s, &cam, 0); // f/4.4
+    for _ in 0..2 {
+        s.submit(&step(-1)).unwrap();
+        confirm(&s, &cam); // no open-link report: the confirm-reconnect's dump
+    }
+    assert_eq!(s.read_state().params.iris_range_pos, Some(0.0));
+}
+
+// Review of line (e2): the periodic dump is only held while writes go on, never starved.
+#[test]
+fn the_periodic_dump_comes_back_once_the_writes_go_quiet_e2_45() {
+    use bkshading_relay::transport::ble::{BleSession, BleTiming};
+    use std::sync::Arc;
+    let s = Arc::new(BleSession::new("0.2.36-test").with_timing(BleTiming {
+        periodic: Duration::from_millis(100),
+        after_write: Duration::from_millis(200),
+        ..timing()
+    }));
+    let cam = FakeCam::new(s.sink());
+    s.set_link(cam.clone());
+    cam.power_up();
+    pump(&s, Duration::from_millis(60));
+    s.submit(&step(-1)).unwrap();
+    cam.report_fnumber(5.2); // reported: no confirm-reconnect needed
+    pump(&s, Duration::from_millis(100));
+    assert_eq!(cam.dumps(), 0, "the periodic dump inside the write quiet");
+    pump_until(&s, || cam.dumps() > 0);
+    assert!(cam.dumps() >= 1, "the periodic dump never came back");
+}
+
+// Review round 2 of line (e2): `pending_max` counts from the request that covers a write, so a
+// write the burst kept from its dump is not expired while that dump's reconnect is still running
+// (an auto WB would then compare its stale Kelvin and read the dump's value as an outside change).
+#[test]
+fn a_write_is_not_expired_while_its_covering_reconnect_runs_e2_45() {
+    use bkshading_relay::transport::ble::{BleSession, BleTiming};
+    use std::sync::Arc;
+    let s = Arc::new(BleSession::new("0.2.36-test").with_timing(BleTiming {
+        after_write: Duration::from_millis(300),
+        // Longer than the reconnect (live: 90 s vs ~7.5 s), shorter than the burst before it.
+        pending_max: Duration::from_millis(500),
+        ..timing()
+    }));
+    let cam = FakeCam::new(s.sink());
+    s.set_link(cam.clone());
+    cam.power_up();
+    pump(&s, Duration::from_millis(60));
+    s.read_state(); // the baseline
+    cam.body.lock().unwrap().delay = Duration::from_millis(400); // the covering reconnect's time
+    s.submit(&SetRequest {
+        auto_wb: Some(true),
+        ..Default::default()
+    })
+    .unwrap();
+    for i in 0..14 {
+        s.submit(&step(if i % 2 == 0 { -1 } else { 1 })).unwrap();
+        let f = 2f64.powf(cam.body.lock().unwrap().av / 2.0);
+        cam.report_fnumber(f);
+        pump(&s, Duration::from_millis(50));
+        s.read_state();
+    }
+    let before = cam.done.load(Ordering::SeqCst);
+    let end = Instant::now() + Duration::from_secs(3);
+    while cam.done.load(Ordering::SeqCst) == before && Instant::now() < end {
+        s.maintain();
+        s.read_state(); // the service reads every ~2 s
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    pump(&s, Duration::from_millis(60));
+    let st = s.read_state();
+    assert_eq!(st.params.kelvin, Some(4800), "the auto WB result");
+    assert!(
+        st.outside_changes.is_empty(),
+        "the auto WB result read as an outside change: {:?}",
+        st.outside_changes
+    );
+}

@@ -316,11 +316,15 @@ USB-C, so that ONE handheld's Orange Pi relay talks to the camera over Bluetooth
   - **A fresh dump = a reconnect** (`BleLink::request_state`; BlueZ: `Device::disconnect`, then
     connect + subscribe at once, no backoff, no RSSI scan, and no `BleSink::disconnected`: the panel
     keeps the last values while it runs). `BleSession::maintain` (a 250 ms thread in `main.rs`)
-    decides when (`dump_due`): `BLE_DUMP_AFTER_WRITE_MS` (2 s) after the last write of a burst,
-    at most once per `min_reconnect_gap` (10 s: a press every few seconds must not reconnect the
-    weak radio on every burst), `BLE_DUMP_PERIOD_MS` (45 s) otherwise, `no_state_retry` (10 s) after
-    a link up that brought no shading value; never while a reconnect, a dump or a write is in
-    progress; the gap counts from the last reconnect OR link up. A reconnect not back in
+    decides when (`dump_due`): `BLE_DUMP_AFTER_WRITE_MS` (10 s since v0.2.36, was 2 s) after the
+    last write of a burst, ONLY while a write since the last request has no report at all
+    (`Pending.early` counts as a report), at most once per `min_reconnect_gap` (10 s),
+    `BLE_DUMP_PERIOD_MS` (45 s) otherwise, `no_state_retry` (10 s) after a link up that brought no
+    shading value; never while a reconnect, a dump or a write is in progress, and NO reconnect of any
+    kind (periodic included) within `after_write` of the last write (shading#45 line e2, live cam4
+    v0.2.35: the confirm-reconnect ~2 s after each press took ~7.5 s and the next press waited for
+    it, `waited_ms=5513`, although the camera had reported the aperture over the open link within
+    46-225 ms); the gap counts from the last reconnect OR link up. A reconnect not back in
     `refresh_stale` (60 s, above BlueZ's summed disconnect + connect + services bounds; a failed
     connect reports the link lost at once anyway) = offline. A SET on a link with no shading value
     yet answers 502 `camera-offline` (nothing to plan on).
@@ -378,9 +382,27 @@ USB-C, so that ONE handheld's Orange Pi relay talks to the camera over Bluetooth
   (review finding, v0.2.35: it locked the button for the whole link); any other stop clears it. Every reported f-number is a `note_stop` (a stop
   past an end drops it: zoom, the body's dial). `state_of` sets `irisRangePos` 0 / 1 on a learned end
   (the panel already gates on it); a step toward a learned end writes no packet and answers
-  `notApplied: apertureStep` + `lens-end`. Cleared with the link (`forget_camera`). The end shows
-  only after the confirming dump (2 s after the burst, `min_reconnect_gap` 10 s), so the first press
-  at the end still goes out. Tests: `relay/tests/ble_iris_end_45.rs` (the fake camera is the shared
+  `notApplied: apertureStep` + `lens-end`. Cleared with the link (`forget_camera`). The first press
+  at the end still goes out.
+  **The camera reports an aperture write over the open link (live cam4 18.12.2026, 46-225 ms), and
+  the FIRST report can still carry the stop from before the move** (a + at f/4.0 read "did not move"
+  at age_ms=46, the iris landed on 4.4; two such + presses at the wide end would have learned a
+  false CLOSED end). Since v0.2.36 (line e2) a report of the START stop counts as "did not move"
+  only from a dump that began after the write or after `BLE_IRIS_SETTLE_MS` (1 s); earlier it
+  marks the step `Pending.early` and waits: another stop = moved, none by the settle = `maintain`
+  judges it unmoved. So an end is learned ~1 s after the press, with no reconnect, and a step the
+  camera reported never asks for a confirm-reconnect. The same early rule holds for an ABSOLUTE
+  aperture write (the slider; `Pending.from` = the stop the camera last reported before the first
+  pending aperture write): resolved by the stale report, the write's pending state ended and the
+  landing read as an outside change (review of e2). `pending_max` counts only for a write a
+  reconnect request already covered (a long burst would otherwise expire an unreported WB/ISO write
+  with no dump ever asked). The rules live in `transport/ble/judge.rs` (`resolve_pending`,
+  `settle_early_aperture`, `expire_pending`, `dump_due`; split for ble.rs's size budget). Residual:
+  an unreported write still gets its ~7.5 s confirm-reconnect 10 s after the last press, and the
+  periodic one comes once the writes are quiet; a press inside either waits and logs
+  `a SET waited for the Bluetooth reconnect` with `reconnect_reason`. The fake's `FakeCam::report_fnumber` is that
+  open-link report. UNVERIFIED live: whether ISO/shutter/WB writes are reported too (if so they skip
+  the reconnect; the log `Bluetooth write confirmed by the camera age_ms=` tells). Tests: `relay/tests/ble_iris_end_45.rs` (the fake camera is the shared
   `relay/tests/ble_cam_fake/`; its `chatter` keeps packets coming after the dump, as live).
 - **BlueZ link** `relay/src/transport/ble/bluez.rs` (feature `ble`, default on): `bluer` 0.17 +
   `dbus` with `vendored` (libdbus from source; the aarch64 cross-build needs only
@@ -805,6 +827,11 @@ the house app stack airuleset#1333); mockup `docs/mockups/arrange-v1.html` appro
   E2E fixtures had no live frame at hide. Regression: `panel-next.spec.js` "a preview image whose
   load event lands after its block was hidden". Locate a WASM panic with a DEBUG panel build
   (`trunk build`, no `--release`): the message then names the access and the definition `file:line`.
+- **Local E2E in a worktree (v0.2.35):** a lane worktree has no `node_modules`; symlink the main
+  checkout's (`ln -s <main>/bkshading/service/tests/e2e/node_modules`) and build the panel dist
+  (`trunk build --release --locked`) + `cargo build -p bkshading` first. `.gitignore` says
+  `node_modules` (no slash) since then: `node_modules/` matched only a directory, and a symlink
+  slipped into a commit (03ad558, untracked in b44d7fd).
 - **Local E2E binary gotcha (v0.2.10):** `cargo test -p bkshading --no-default-features` REBUILDS
   `target/debug/bkshading` WITHOUT `ndi`, whose preview source is the animated TEST PATTERN: the
   preview instance (:8782) then reports `previewLive` and serves frames, and "a preview camera with
@@ -1028,6 +1055,32 @@ was reused.
     warn once per source per process. Never log per frame.
 - `Closes #N` in a dev commit closes the ticket at merge, before camera-box deploys. Reopen it
   and close with the live read from camera-box.
+
+### NDI preview SNAPSHOT mode — one frame per tick (shading#44, v0.2.36)
+camera-box's vcapture senders (standard SDK, uncompressed UYVY) serve NO proxy stream, so
+`NDIlib_recv_bandwidth_lowest` is the full 1080p60 stream (~60 Mbit/s per camera; strih-pp
+18.12.2026: service on 1872 vs off 1640 Mbit/s rx, the senders blocked 37-62 ms, cam6/cam7 lost
+frames). The decimator only saved the conversion: a CONNECTED receiver is sent every frame.
+- `preview/snapshot.rs` `SnapshotGate` (pure, period = the decimator's 1000/fps): `Capture` while
+  connected, `Connect` when the next tick is due (last connect + period, or at once after a slow
+  one: no backlog), else `Wait(ms)` bounded by the capture timeout (the worker checks its viewer
+  between calls). A KEPT frame disconnects (`kept`).
+- `ndi_source.rs::snapshot_frame` wraps `capture_frame`; `NdiRecv::connect(on)` =
+  `NDIlib_recv_connect(recv, &source | NULL)` (the receiver stays; the found source's name + URL
+  are owned copies for every reconnect). A not-due frame is freed and the receiver stays connected.
+- The source builder gets the camera's `PreviewConfig` (`SourceBuilder = fn(&str, &PreviewConfig)`).
+- A connection with no kept frame for `LOST_REBUILD_AFTER_MS` (3 s, `SnapshotGate::stalled`) ends
+  the source with an error, so the worker rebuilds it (a fresh find: the sender may have moved).
+- `[preview] snapshot = false` (default true) = the v0.2.35 continuous receiver, a rollback
+  without a release if the senders pay for the reconnects.
+- Logs: `NDI preview receiver created in snapshot mode` + `first NDI preview snapshot after a
+  reconnect connect_to_frame_ms=` (INFO, once per receiver: the live RECONNECT latency; the very
+  first frame measures the creation), each later one at debug. UNVERIFIED: whether
+  `recv_connect(NULL)` flushes a frame queued during the kept frame's conversion (the disconnect
+  comes after it); a queued old frame at the next tick would read ~0 ms and is usually not due. UNVERIFIED live: the connect latency (if it exceeds the period the cadence is
+  1/(latency + frame), still inside the 3 s staleness floor) and the senders' cost of 3 connects/s
+  per camera (camera-box re-measures send blocking). Tests: `snapshot.rs` unit tests, the
+  `_44` cases in `ndi_source_tests.rs` (fake receiver logs connect/disconnect).
 
 ### NDI receivers run only while someone watches (shading#19, v0.2.14)
 Live strih-pp (v0.2.13, no operator): service 22-23 % of a core = the four NDI receivers (the SDK
