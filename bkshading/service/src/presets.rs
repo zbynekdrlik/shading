@@ -16,6 +16,10 @@ use crate::layout::atomic_write;
 /// The default presets file name, beside the layout file.
 pub const DEFAULT_PRESETS_FILE: &str = "bkshading-presets.json";
 
+/// WARN lines one client's refused recalls may write per minute (the endpoint is unauthenticated
+/// on the venue LAN).
+pub const REFUSAL_LINES_PER_WINDOW: usize = 10;
+
 /// Where the presets file goes (`power::service_file_path`: explicit, else beside the layout
 /// file, else beside the config).
 pub fn presets_path(
@@ -83,6 +87,8 @@ pub struct PresetStore {
 
 struct Inner {
     path: Option<PathBuf>,
+    /// WARN lines a client's refused recalls may write per minute.
+    budget: crate::client_budget::ClientBudget,
     /// Held across the change and the file write, so two saves never interleave.
     list: Mutex<PresetList>,
 }
@@ -111,9 +117,18 @@ impl PresetStore {
         PresetStore {
             inner: Arc::new(Inner {
                 path,
+                budget: crate::client_budget::ClientBudget::new(
+                    "presets",
+                    REFUSAL_LINES_PER_WINDOW,
+                ),
                 list: Mutex::new(list),
             }),
         }
+    }
+
+    /// The refusal-line budget per client.
+    pub fn budget(&self) -> &crate::client_budget::ClientBudget {
+        &self.inner.budget
     }
 
     /// The file, if any.

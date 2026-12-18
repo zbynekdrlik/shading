@@ -367,6 +367,13 @@ pub fn recall_request(
     (req, skipped, rounded)
 }
 
+/// Whether the tally can name camera `id`: exactly `cam<digits>` (the strih tally service's
+/// camera numbers; the service's `tally::tally_number` rule).
+pub fn has_tally_number(id: &str) -> bool {
+    id.strip_prefix("cam")
+        .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// Whether a write carries nothing.
 pub fn write_is_empty(req: &SetRequest) -> bool {
     *req == SetRequest::default()
@@ -424,7 +431,9 @@ pub fn plan_recall(
             let confirmed = req.confirm_pgm.contains(&id);
             let hold = match tally {
                 _ if confirmed => None,
-                TallyKnowledge::Unknown => Some(KeySkip::TallyUnknown),
+                // Only a camera the tally can name (`cam<N>`) can be on air by the tally: a
+                // handheld id is never PGM, known tally or not.
+                TallyKnowledge::Unknown if has_tally_number(&id) => Some(KeySkip::TallyUnknown),
                 _ if view.tally == Some(Tally::Pgm) => Some(KeySkip::Pgm),
                 _ => None,
             };
@@ -537,11 +546,14 @@ impl RecallResult {
     }
 
     /// Whether the operator can confirm this camera's iris: it was held back because the camera
-    /// is in PGM, or because the tally is not known.
+    /// is in PGM, or because the tally is not known, and the rest of the recall reached the
+    /// camera (an iris-only confirm on a failed line would leave the other values unwritten).
     pub fn awaits_pgm_confirm(&self) -> bool {
-        self.skipped
-            .iter()
-            .any(|s| matches!(s.reason, KeySkip::Pgm | KeySkip::TallyUnknown))
+        self.outcome != RecallOutcome::Failed
+            && self
+                .skipped
+                .iter()
+                .any(|s| matches!(s.reason, KeySkip::Pgm | KeySkip::TallyUnknown))
     }
 }
 
@@ -550,31 +562,43 @@ impl RecallResult {
 pub fn merge_results(answer: &RecallAnswer, confirmed: &RecallAnswer) -> RecallAnswer {
     let mut out = answer.clone();
     for r in &confirmed.results {
-        match out.results.iter_mut().find(|x| x.id == r.id) {
-            Some(slot) => {
-                // The confirm wrote only the iris: the camera's earlier write stands, so its line
-                // keeps what it said about the other values and drops the held iris.
-                let mut merged = r.clone();
-                if slot.outcome != RecallOutcome::Failed && r.outcome != RecallOutcome::Failed {
-                    merged.not_applied = slot
-                        .not_applied
-                        .iter()
-                        .filter(|k| !k.starts_with("aperture"))
-                        .chain(r.not_applied.iter())
-                        .cloned()
-                        .collect();
-                    merged.outcome = if merged.not_applied.is_empty()
-                        && merged.skipped.is_empty()
-                        && merged.aperture_rounded.is_none()
-                    {
-                        RecallOutcome::Applied
-                    } else {
-                        RecallOutcome::Partial
-                    };
-                }
-                *slot = merged;
-            }
-            None => out.results.push(r.clone()),
+        let Some(slot) = out.results.iter_mut().find(|x| x.id == r.id) else {
+            out.results.push(r.clone());
+            continue;
+        };
+        let wrote = matches!(r.outcome, RecallOutcome::Applied | RecallOutcome::Partial);
+        if slot.outcome == RecallOutcome::Failed {
+            // Nothing of the first recall reached the camera: the confirm's own line is the truth.
+            *slot = r.clone();
+        } else if wrote {
+            // The confirm wrote only the iris: the camera's earlier write stands, so its line
+            // keeps what it said about the other values and drops the held iris.
+            let mut merged = r.clone();
+            merged.not_applied = slot
+                .not_applied
+                .iter()
+                .filter(|k| !k.starts_with("aperture"))
+                .chain(r.not_applied.iter())
+                .cloned()
+                .collect();
+            merged.outcome = if merged.not_applied.is_empty()
+                && merged.skipped.is_empty()
+                && merged.aperture_rounded.is_none()
+            {
+                RecallOutcome::Applied
+            } else {
+                RecallOutcome::Partial
+            };
+            *slot = merged;
+        } else {
+            // The confirm wrote nothing (the camera went away, the write failed): the earlier
+            // values stand, the iris is still held, and the line says why the confirm did not go.
+            slot.outcome = RecallOutcome::Partial;
+            slot.reason = Some(match (&r.reason, r.skip) {
+                (Some(reason), _) => reason.clone(),
+                (None, Some(RecallSkip::Offline)) => "camera-offline".into(),
+                (None, _) => "not-written".into(),
+            });
         }
     }
     out

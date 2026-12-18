@@ -170,6 +170,12 @@ pub fn result_line(r: &RecallResult, label: &str) -> String {
                 let keys: Vec<&str> = r.not_applied.iter().map(|k| key_label(k)).collect();
                 parts.push(format!("kamera neprijala: {}", keys.join(", ")));
             }
+            if let Some(reason) = r.reason.as_deref() {
+                // A confirmed iris that did not go (merge_results).
+                let reason = NotAppliedReason::from_wire(reason);
+                let reason = (reason != NotAppliedReason::Unknown).then_some(reason);
+                parts.push(format!("clona sa nezapísala: {}", reason_text(reason)));
+            }
             format!("{label}: nastavené {}", parts.join(" · "))
         }
         RecallOutcome::Skipped => {
@@ -348,6 +354,12 @@ mod tests {
         let unknown: RecallResult =
             serde_json::from_str(r#"{"id":"cam1","outcome":"later"}"#).unwrap();
         assert_eq!(result_line(&unknown, "CAM1"), "CAM1: neznámy výsledok");
+        let mut gone = held(KeySkip::Pgm);
+        gone.reason = Some("camera-offline".into());
+        assert_eq!(
+            result_line(&gone, "CAM1"),
+            "CAM1: nastavené okrem: clona — kamera je v PGM · clona sa nezapísala: Kamera je offline, nič sa nezapísalo"
+        );
     }
 
     #[test]

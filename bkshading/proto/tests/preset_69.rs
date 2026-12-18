@@ -527,3 +527,72 @@ fn a_recall_names_at_most_the_target_cap() {
     };
     assert_eq!(recall_targets(&[], &req).len(), MAX_RECALL_TARGETS);
 }
+
+#[test]
+fn a_confirm_that_wrote_nothing_keeps_the_held_iris_and_says_why() {
+    let held = vec![SkippedKey {
+        key: "aperture".into(),
+        reason: KeySkip::Pgm,
+    }];
+    let first = RecallAnswer {
+        preset: "A".into(),
+        results: vec![RecallResult::written("cam1", held.clone(), vec![], None)],
+    };
+    let gone = RecallAnswer {
+        preset: "A".into(),
+        results: vec![RecallResult::skipped("cam1", RecallSkip::Offline, vec![])],
+    };
+    let m = merge_results(&first, &gone);
+    assert_eq!(
+        m.results[0].outcome,
+        RecallOutcome::Partial,
+        "never 'nastavené'"
+    );
+    assert_eq!(m.results[0].skipped, held, "the iris is still held");
+    assert_eq!(m.results[0].reason.as_deref(), Some("camera-offline"));
+    let failed = RecallAnswer {
+        preset: "A".into(),
+        results: vec![RecallResult::failed(
+            "cam1",
+            vec![],
+            "relay-unreachable".into(),
+        )],
+    };
+    let m = merge_results(&first, &failed);
+    assert_eq!(m.results[0].outcome, RecallOutcome::Partial);
+    assert_eq!(m.results[0].reason.as_deref(), Some("relay-unreachable"));
+}
+
+#[test]
+fn a_failed_line_offers_no_iris_only_confirm() {
+    let held = vec![SkippedKey {
+        key: "aperture".into(),
+        reason: KeySkip::Pgm,
+    }];
+    assert!(
+        !RecallResult::failed("cam1", held.clone(), "relay-unreachable".into())
+            .awaits_pgm_confirm()
+    );
+    assert!(RecallResult::written("cam1", held, vec![], None).awaits_pgm_confirm());
+}
+
+#[test]
+fn an_unknown_tally_holds_only_cameras_the_tally_can_name() {
+    assert!(has_tally_number("cam7"));
+    assert!(!has_tally_number("handheld-1"));
+    assert!(!has_tally_number("cam"));
+    let mut preset = scene();
+    preset
+        .cameras
+        .insert("handheld-1".into(), preset.cameras["cam1"].clone());
+    let views = [view("handheld-1", av(5.6), 200, None, true)];
+    let req = RecallRequest {
+        all: true,
+        ..Default::default()
+    };
+    let plan = plan_recall(&preset, &views, &req, TallyKnowledge::Unknown).unwrap();
+    assert_eq!(
+        plan[0].write.as_ref().unwrap().aperture_norm,
+        Some(1.0 / 3.0)
+    );
+}

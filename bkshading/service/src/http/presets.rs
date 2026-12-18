@@ -114,14 +114,14 @@ pub(super) async fn recall_preset(
         not_applied_of, plan_recall, PresetRefusal, RecallAnswer, RecallRequest, RecallResult,
     };
     let client = post_client(peer, &headers);
-    let text = match capped_body(body, state.lifecycle.budget(), &client, "presets recall").await {
+    let text = match capped_body(body, state.presets.budget(), &client, "presets recall").await {
         Ok(text) => text,
         Err(refusal) => return *refusal,
     };
     let req: RecallRequest = match serde_json::from_str(&text) {
         Ok(req) => req,
         Err(e) => {
-            if state.lifecycle.budget().line(&client, wall_clock_ms()) {
+            if state.presets.budget().line(&client, wall_clock_ms()) {
                 tracing::warn!(client, error = %e, "presets: recall refused, not a recall body");
             }
             let word = PresetRefusal::Malformed.text();
@@ -129,7 +129,9 @@ pub(super) async fn recall_preset(
         }
     };
     let Some(preset) = state.presets.get(&name) else {
-        tracing::warn!(client, name, "presets: recall of an unknown preset");
+        if state.presets.budget().line(&client, wall_clock_ms()) {
+            tracing::warn!(client, name, "presets: recall of an unknown preset");
+        }
         return Json(serde_json::json!({ "error": "not-found" })).into_response();
     };
     let views = state.live.borrow().cameras.clone();
