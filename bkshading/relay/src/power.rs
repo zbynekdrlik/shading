@@ -240,6 +240,7 @@ impl RigInfo {
             machine,
             state: power.state(),
             switchable: power.switchable(),
+            panels: None,
         }
     }
 }

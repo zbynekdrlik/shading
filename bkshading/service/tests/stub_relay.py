@@ -55,6 +55,12 @@ WITHOUT a camera or the real relay binary, so the E2E can drive the panel end-to
                          `apertureAv` by one fine lens step (APERTURE_STEP_AV = 0.1 AV, the
                          relay's live behaviour, shading#29; `/__write` `stepAv` changes it). Off
                          by default: the shared stub keeps its fixed fixture.
+  * `--apply-aperture` -> shading#69: with `--apply-writes`, an absolute `apertureNorm` moves the
+                         iris to that `fNumberChoices` entry (`apertureAv` + `apertureNorm`), as
+                         the real relay's absolute write does; a preset recall reads it back.
+  * GET  /tally        -> shading#69: a strih tally service `/state` (`{"pgm", "pvw",
+                         "obs_connected"}`), so a service's `[tally] url` can point here.
+  * POST /__tally      -> sets that tally (`{"pgm": 1}` puts cam1 in program). Dropped by /__reset.
 
 Stdlib only (http.server/json/argparse), threaded so the service's concurrent poll + the browser
 never block each other. Fails loudly on error (never a silent swallow, per script-failure-policy).
@@ -62,6 +68,7 @@ never block each other. Fails loudly on error (never a silent swallow, per scrip
 import argparse
 import copy
 import json
+import math
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -110,6 +117,9 @@ _write_reason = None
 _step_av = None
 _gets = 0
 _apply_writes = False
+_apply_aperture = False
+TALLY = {"pgm": 0, "pvw": 0, "obs_connected": True}
+_tally = dict(TALLY)
 _bluetooth = False
 _ble_recorded = []
 # Two Pockets in range by default: a paired 4K (strong) and an unpaired 6K (weaker).
@@ -239,6 +249,9 @@ class Handler(BaseHTTPRequestHandler):
             if delay_ms:
                 time.sleep(delay_ms / 1000.0)
             self._json(200, snap)
+        elif self.path == "/tally":
+            with _lock:
+                self._json(200, dict(_tally))
         elif self.path == "/__gets":
             with _lock:
                 self._json(200, {"gets": _gets})
@@ -422,8 +435,16 @@ class Handler(BaseHTTPRequestHandler):
                 if "bluetooth" in patch:
                     _ble_phase_at = None
                 self._json(200, _state)
+        elif self.path == "/__tally":
+            length = int(self.headers.get("Content-Length", "0"))
+            patch = json.loads(self.rfile.read(length).decode("utf-8"))  # loud on malformed JSON
+            with _lock:
+                _tally.update(patch)
+                self._json(200, dict(_tally))
         elif self.path == "/__reset":
             with _lock:
+                _tally.clear()
+                _tally.update(TALLY)
                 _state = _initial_state()
                 _ble_recorded.clear()
                 _ble_scan[:] = copy.deepcopy(BLE_SCAN)
@@ -502,6 +523,14 @@ class Handler(BaseHTTPRequestHandler):
                     if body.get(key) is not None:
                         _state["params"][key] = body[key]
                         applied += 1
+                norm = body.get("apertureNorm")
+                if _apply_aperture and norm is not None:
+                    grid = _state["caps"]["fNumberChoices"]
+                    idx = max(0, min(len(grid) - 1, round(norm * (len(grid) - 1))))
+                    f = grid[idx]
+                    _state["params"]["apertureAv"] = round(2 * math.log2(f), 6)
+                    _state["params"]["apertureNorm"] = idx / (len(grid) - 1)
+                    applied += 1
                 step = body.get("apertureStep")
                 if step is not None:
                     sign = 1 if step > 0 else -1
@@ -523,9 +552,13 @@ def main():
     ap.add_argument("--port", type=int, required=True)
     ap.add_argument("--apply-writes", action="store_true", help="a PUT changes the served params")
     ap.add_argument("--bluetooth", action="store_true", help="an Orange with the Bluetooth controls")
+    ap.add_argument(
+        "--apply-aperture", action="store_true", help="an apertureNorm write moves the iris"
+    )
     args = ap.parse_args()
-    global _apply_writes, _bluetooth, _state
+    global _apply_writes, _apply_aperture, _bluetooth, _state
     _apply_writes = args.apply_writes
+    _apply_aperture = args.apply_aperture
     _bluetooth = args.bluetooth
     _state = _initial_state()
     server = ThreadingHTTPServer((args.host, args.port), Handler)

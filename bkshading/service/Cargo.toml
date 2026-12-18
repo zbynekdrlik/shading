@@ -70,6 +70,12 @@ instant-acme = { version = "0.8", default-features = false, features = ["hyper-r
 hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
 bytes = "1"
 x509-parser = "0.18"
+# shading#68: the panel machine's OBS over obs-websocket v5 (ws:// only, no TLS: the rig LAN).
+# tokio-tungstenite is already in the build through axum's ws; ring + base64 (already in the
+# tree through rustls) give the v5 auth string.
+tokio-tungstenite = { version = "0.24", default-features = false, features = ["connect", "handshake"] }
+ring = "0.17"
+base64 = "0.22"
 
 [dev-dependencies]
 # shading#41: the test CA that signs the ACME double's CSRs and the integration test's

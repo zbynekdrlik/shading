@@ -134,3 +134,12 @@ grab_fps = 60
 # [machine]
 # name = "strih-snv"
 # addresses = ["10.77.8.10"]
+
+# shading#68: a named operator panel's machine OBS, read over obs-websocket v5 and reported in
+# `GET /api/status` as `panels.<name>.obs` (dcontroller's readiness). The panel itself is named by
+# its URL (`/?panel=grading-pp`), no table needed for that. The password file is mode 600, owned by
+# the service's user; never in this config. See docs/CONTRACT.md.
+# [[panel]]
+# name = "grading-pp"
+# obs_url = "ws://10.77.8.50:4455"
+# obs_password_file = "/etc/bkshading/obs-grading-pp"

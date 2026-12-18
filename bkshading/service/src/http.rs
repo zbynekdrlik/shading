@@ -34,9 +34,17 @@ use crate::client_budget::{client_of, ClientBudget, CF_CLIENT_HEADER, MAX_POST_B
 use crate::config::{CameraConfig, ServiceConfig};
 use crate::layout::{LayoutStore, SaveError};
 use crate::lifecycle::LifecycleLog;
+use crate::obs::ObsWatch;
+use crate::presence::PresenceTable;
+use crate::presets::PresetStore;
 use crate::preview::store::{wall_clock_ms, PreviewStore};
 use crate::registry::{announced_address, valid_relay_id, Registration, RelayRegistry};
 use crate::usage::UsageStore;
+
+mod presence;
+mod presets;
+
+pub use presence::viewer_beat;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -62,6 +70,12 @@ pub struct AppState {
     pub usage: UsageStore,
     /// The panels' page-lifecycle log (shading#44): `POST`/`GET /api/panel/lifecycle`.
     pub lifecycle: LifecycleLog,
+    /// The venue's shading presets (shading#69): `/api/presets`.
+    pub presets: PresetStore,
+    /// The panels heard from (shading#68): `GET /api/panels`, `/api/status` `panels`.
+    pub presence: PresenceTable,
+    /// The named panels' machine OBS (shading#68): `/api/status` `panels.<name>.obs`.
+    pub obs: ObsWatch,
 }
 
 /// The operator panel (shading#16, Leptos CSR): Trunk's `bkshading/panel/dist/`, embedded at build
@@ -95,7 +109,14 @@ pub fn router(state: AppState) -> Router {
         .route("/api/cameras/:id/ble/name", put(ble_name))
         .route("/api/cameras/:id/transport", put(set_transport))
         .route("/api/cameras/:id/preview.jpg", get(preview_jpg))
-        .route("/api/preview/viewer", post(preview_viewer))
+        .route("/api/preview/viewer", post(presence::preview_viewer))
+        .route("/api/panels", get(presence::get_panels))
+        .route("/api/presets", get(presets::get_presets))
+        .route(
+            "/api/presets/:name",
+            put(presets::save_preset).delete(presets::delete_preset),
+        )
+        .route("/api/presets/:name/recall", post(presets::recall_preset))
         .route("/api/relays/register", post(register_relay))
         .route("/api/layout", get(get_layout).put(put_layout))
         .route("/api/usage", get(get_usage).post(post_usage))
@@ -494,13 +515,20 @@ async fn rig_status(State(state): State<AppState>) -> Response {
 }
 
 fn status_now(state: &AppState) -> bkshading_proto::rig::RigStatus {
-    state.agg.power().status(
+    let mut status = state.agg.power().status(
         VERSION,
         &bkshading_proto::rig::process_run_id(),
         &state.config.machine_file,
         state.config.machine.as_ref(),
         &state.config.check_problems(),
-    )
+    );
+    // shading#68: the named panels (and their machine's OBS), additive in contract v2.
+    let now = wall_clock_ms();
+    status.panels = Some(bkshading_proto::presence::status_map(
+        &state.presence.list(now).panels,
+        &state.obs.status(now),
+    ));
+    status
 }
 
 fn error_json(status: StatusCode, text: &str) -> Response {
@@ -763,13 +791,6 @@ fn push_camera_update(state: &AppState, cam: &CameraConfig, relay_state: RelaySt
 /// is fresh. The panel fetches it a few times a second while the camera view says `previewLive`.
 async fn preview_jpg(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     preview_response(&state.config, &state.previews, &id, wall_clock_ms())
-}
-
-/// `POST /api/preview/viewer` (shading#19): a VISIBLE panel calls it every 2 s, so the NDI preview
-/// receivers connect (and stay connected) only while someone can see the pictures. `204`.
-async fn preview_viewer(State(state): State<AppState>) -> StatusCode {
-    state.previews.viewer_seen(wall_clock_ms());
-    StatusCode::NO_CONTENT
 }
 
 /// The pure preview-endpoint decision (issue 808), split out so its status contract is Tier-0

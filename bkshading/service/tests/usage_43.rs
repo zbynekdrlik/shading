@@ -228,6 +228,9 @@ async fn serve(usage: UsageStore) -> SocketAddr {
         layout: LayoutStore::with_doc(None, Default::default()),
         usage,
         lifecycle: bkshading::lifecycle::LifecycleLog::new(),
+        presets: bkshading::presets::PresetStore::with_list(None, Default::default()),
+        presence: bkshading::presence::PresenceTable::new(),
+        obs: bkshading::obs::ObsWatch::default(),
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

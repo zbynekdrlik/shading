@@ -58,6 +58,7 @@ fn an_unknown_word_is_cleaned_for_a_journal_line() {
 #[test]
 fn the_batch_shape_is_camel_case_and_stalled_ms_only_when_set() {
     let batch = LifecycleBatch {
+        name: None,
         panel: "a1".into(),
         age_ms: Some(30_000),
         events: vec![

@@ -316,6 +316,9 @@ async fn scan_rename_and_cancel_pass_the_service_router_to_the_relay_45() {
         layout: bkshading::layout::LayoutStore::with_doc(None, Default::default()),
         usage: bkshading::usage::UsageStore::memory(),
         lifecycle: bkshading::lifecycle::LifecycleLog::new(),
+        presets: bkshading::presets::PresetStore::with_list(None, Default::default()),
+        presence: bkshading::presence::PresenceTable::new(),
+        obs: bkshading::obs::ObsWatch::default(),
     };
     let svc = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let svc_addr = svc.local_addr().unwrap();

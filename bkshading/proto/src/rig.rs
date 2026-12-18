@@ -53,7 +53,7 @@ pub struct Machine {
 }
 
 /// `GET /api/status` (§1.1, §2, §3). A reader ignores fields it does not know.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RigStatus {
     pub app: String,
     pub version: String,
@@ -68,6 +68,11 @@ pub struct RigStatus {
     pub state: PowerState,
     /// `false`: this service never takes `PUT /api/state`.
     pub switchable: bool,
+    /// The service's NAMED operator panels (shading#68, additive, contract stays 2): `{<name>:
+    /// {live, obs?}}`. Always present on the service (`{}` when no panel is named), never on the
+    /// relay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panels: Option<std::collections::BTreeMap<String, crate::presence::NamedPanelStatus>>,
 }
 
 /// The run id of one process start: its start time (Unix ms) and pid, in hex. Pure.
@@ -447,6 +452,7 @@ mod tests {
             machine: None,
             state: PowerState::Off,
             switchable: true,
+            panels: None,
         };
         let v = serde_json::to_value(&st).unwrap();
         assert!(v.get("machine").is_none(), "{v}");

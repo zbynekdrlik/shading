@@ -123,6 +123,10 @@ impl LifecycleLog {
     /// an event already stored (panel + seq) is skipped, and only as many new events as the
     /// client's budget admits are logged.
     pub fn record(&self, batch: &LifecycleBatch, client: &str, now_ms: u64) -> Recorded {
+        let name = batch
+            .name
+            .as_deref()
+            .and_then(bkshading_proto::presence::clean_panel_name);
         let mut st = self.lock();
         let mut in_batch = BTreeSet::new();
         let key = format!("{client} {}", batch.panel);
@@ -139,6 +143,7 @@ impl LifecycleLog {
             // Every optional field is written only when set (`None` is skipped by `tracing`).
             tracing::info!(
                 panel = %batch.panel,
+                name = name.as_deref().unwrap_or("-"),
                 client = %client,
                 event = %e.kind.text(),
                 seq = e.seq,
@@ -155,6 +160,7 @@ impl LifecycleLog {
                 at_ms,
                 received_ms: now_ms,
                 panel: batch.panel.clone(),
+                name: name.clone(),
                 client: client.to_string(),
                 kind: e.kind.clone(),
                 age_ms: e.age_ms,
