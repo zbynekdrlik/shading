@@ -303,3 +303,37 @@ fn a_frame_the_worker_does_not_keep_leaves_the_receiver_connected_44() {
     assert_eq!(snaps(&recv, "disconnect"), 1);
     assert_eq!(snaps(&recv, "connect"), 0, "it never left the source");
 }
+
+#[test]
+fn a_connect_that_never_brings_video_rebuilds_the_receiver_44() {
+    // A reconnect to the kept name + URL that delivers nothing (the sender moved): without a
+    // bound the receiver would wait connected forever and the preview stays stale unnoticed.
+    let clock = clock_at(0);
+    let mut st = state(clock.clone());
+    let mut gate = SnapshotGate::new(3.0, 0);
+    let mut recv = FakeRecv::default();
+    recv.script.push_back((FRAME_TYPE_VIDEO, bgra(4, 2, 16)));
+    clock.store(40, Ordering::SeqCst);
+    assert!(
+        snapshot_frame(&mut recv, &mut st, &mut gate, 1000, &mut || true)
+            .unwrap()
+            .is_some()
+    );
+    // The next tick connects; then only timeouts.
+    let mut t = 333;
+    let mut failed = None;
+    while t < 333 + LOST_REBUILD_AFTER_MS + 1000 {
+        clock.store(t, Ordering::SeqCst);
+        if let Err(e) = snapshot_frame(&mut recv, &mut st, &mut gate, 1000, &mut || true) {
+            failed = Some((t, e));
+            break;
+        }
+        t += 100;
+    }
+    let (at, e) = failed.expect("never rebuilt");
+    assert!(
+        at >= 333 + LOST_REBUILD_AFTER_MS,
+        "rebuilt too early at {at}"
+    );
+    assert!(format!("{e:#}").contains("no video"), "{e:#}");
+}

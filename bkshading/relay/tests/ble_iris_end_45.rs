@@ -529,3 +529,50 @@ fn the_periodic_dump_comes_back_once_the_writes_go_quiet_e2_45() {
     pump_until(&s, || cam.dumps() > 0);
     assert!(cam.dumps() >= 1, "the periodic dump never came back");
 }
+
+// Review round 2 of line (e2): `pending_max` counts from the request that covers a write, so a
+// write the burst kept from its dump is not expired while that dump's reconnect is still running
+// (an auto WB would then compare its stale Kelvin and read the dump's value as an outside change).
+#[test]
+fn a_write_is_not_expired_while_its_covering_reconnect_runs_e2_45() {
+    use bkshading_relay::transport::ble::{BleSession, BleTiming};
+    use std::sync::Arc;
+    let s = Arc::new(BleSession::new("0.2.36-test").with_timing(BleTiming {
+        after_write: Duration::from_millis(300),
+        pending_max: Duration::from_millis(200),
+        ..timing()
+    }));
+    let cam = FakeCam::new(s.sink());
+    s.set_link(cam.clone());
+    cam.power_up();
+    pump(&s, Duration::from_millis(60));
+    s.read_state(); // the baseline
+    cam.body.lock().unwrap().delay = Duration::from_millis(400); // a reconnect slower than pending_max
+    s.submit(&SetRequest {
+        auto_wb: Some(true),
+        ..Default::default()
+    })
+    .unwrap();
+    for i in 0..14 {
+        s.submit(&step(if i % 2 == 0 { -1 } else { 1 })).unwrap();
+        let f = 2f64.powf(cam.body.lock().unwrap().av / 2.0);
+        cam.report_fnumber(f);
+        pump(&s, Duration::from_millis(50));
+        s.read_state();
+    }
+    let before = cam.done.load(Ordering::SeqCst);
+    let end = Instant::now() + Duration::from_secs(3);
+    while cam.done.load(Ordering::SeqCst) == before && Instant::now() < end {
+        s.maintain();
+        s.read_state(); // the service reads every ~2 s
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    pump(&s, Duration::from_millis(60));
+    let st = s.read_state();
+    assert_eq!(st.params.kelvin, Some(4800), "the auto WB result");
+    assert!(
+        st.outside_changes.is_empty(),
+        "the auto WB result read as an outside change: {:?}",
+        st.outside_changes
+    );
+}
