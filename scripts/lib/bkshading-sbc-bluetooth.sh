@@ -111,7 +111,9 @@ bkshading_sbc_rig_address_ok() {
   [ "$1" != 0.0.0.0 ]
 }
 
-# bkshading_sbc_trim TEXT -> TEXT without leading and trailing blanks (Rust's str::trim, for ASCII). Pure.
+# bkshading_sbc_trim TEXT -> TEXT without leading and trailing blanks (Rust's str::trim, for ASCII; a
+# Unicode blank such as NBSP the relay would trim stays, so such a line is dropped with a WARNING: the
+# safe direction). Pure.
 bkshading_sbc_trim() {
   local t="$1"
   t="${t#"${t%%[![:space:]]*}"}"

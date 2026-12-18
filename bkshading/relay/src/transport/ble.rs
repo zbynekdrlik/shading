@@ -22,19 +22,21 @@
 //!
 //! shading#45 line (e), live cam4-shading 18.12.2026:
 //! - the lens's ends are LEARNED, as the REST relay learns them ([`super::LensMemory`]): BLE gives
-//!   no lens range (0.3's ends are unverified, `fNumberChoices` is the body's list), so an
-//!   aperture step whose confirming report shows the same f-number found that end. `irisRangePos`
+//!   no lens range (0.3's ends are unverified, `fNumberChoices` is the body's list), so two
+//!   aperture steps the same way whose confirming reports show the same f-number found that end
+//!   (one alone may be a write the camera ignored for another reason). `irisRangePos`
 //!   then reads 0 / 1 there (the panel's min/max), and a further step toward it writes nothing
 //!   (`notApplied: apertureStep`, `lens-end`);
 //! - a SET waits only for a link that is UP, never for a state dump to go quiet (the camera keeps
 //!   sending packets after its dump: the wait ran into its 8 s bound on every press). While a dump
-//!   is open, a report of a parameter the relay wrote after that dump started is not applied: it
-//!   is the camera's value from before the write (the camera never echoes a write).
+//!   is open, its FIRST report of a parameter the relay wrote after that dump started is not
+//!   applied: it is the camera's value from before the write (the camera never echoes a write); a
+//!   later report of it is another controller's push and is applied.
 
 #[cfg(all(feature = "ble", target_os = "linux"))]
 pub mod bluez;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -169,6 +171,9 @@ struct DumpWatch {
     since: Instant,
     packets: u32,
     params: usize,
+    /// Parameters reported since the link came up: the dump carries each once, so only the FIRST
+    /// report of a parameter can be the dump's own (pre-write) value; a later one is a push.
+    seen: BTreeSet<Param>,
 }
 
 /// A value the relay wrote and the camera has not reported since (it does not echo writes).
@@ -211,6 +216,10 @@ struct LinkState {
     pending: BTreeMap<Param, Pending>,
     /// The lens's learned ends (and stops seen), per focal length; cleared with the link.
     lens: LensMemory,
+    /// A first step that did not move the iris: (focal length, stop in hundredths, direction).
+    /// One such step is no proof (the camera may have ignored that write); a second one at the
+    /// same stop the same way is, and learns the end. Cleared by any other reported stop.
+    end_candidate: Option<(FocalKey, i64, i64)>,
 }
 
 impl LinkState {
@@ -229,15 +238,21 @@ impl LinkState {
         self.model.clear();
         self.pending.clear();
         self.lens.clear();
+        self.end_candidate = None;
     }
 
     /// Whether a report of `p` arriving now is the open dump's value from BEFORE the relay's
-    /// write of `p` (the write went out after the dump started; the camera never echoes it).
-    fn stale_dump_report(&self, p: Param) -> bool {
-        match (&self.dump, self.pending.get(&p)) {
-            (Some(d), Some(w)) => w.at >= d.since,
-            _ => false,
-        }
+    /// write of `p`: the dump's FIRST report of `p` (the dump carries each parameter once) while a
+    /// write of `p` that went out after the dump started is pending (the camera never echoes a
+    /// write). A later report of `p` in the same watch is another controller's push: applied.
+    /// Records `p` as seen in the open dump.
+    fn stale_dump_report(&mut self, p: Param) -> bool {
+        let written_at = self.pending.get(&p).map(|w| w.at);
+        let Some(d) = self.dump.as_mut() else {
+            return false;
+        };
+        let first = d.seen.insert(p);
+        first && written_at.is_some_and(|at| at >= d.since)
     }
 
     /// Up, or reconnecting for a dump (the last values stay shown).
@@ -306,13 +321,25 @@ impl LinkState {
         let age_ms = w.at.elapsed().as_millis() as u64;
         if let (Some((dir, before)), Value::Fixed16(av)) = (w.step, got) {
             let now = av.first().map(|a| 2f64.powf(a / 2.0));
-            if now.is_some_and(|f| (f * 100.0).round() == (before * 100.0).round()) {
-                let focal = self.focal();
-                self.lens.note_end(focal, before, dir);
-                tracing::info!(
-                    dir, at = before, focal_mm = ?focal, age_ms,
-                    "the aperture step did not move the iris: that end of the lens, learned"
-                );
+            let centi = (before * 100.0).round() as i64;
+            let focal = self.focal();
+            if now.is_some_and(|f| (f * 100.0).round() as i64 == centi) {
+                if self.end_candidate == Some((focal, centi, dir)) {
+                    self.end_candidate = None;
+                    self.lens.note_end(focal, before, dir);
+                    tracing::info!(
+                        dir, at = before, focal_mm = ?focal, age_ms,
+                        "a second aperture step did not move the iris: that end of the lens, learned"
+                    );
+                } else {
+                    self.end_candidate = Some((focal, centi, dir));
+                    tracing::info!(
+                        dir, at = before, focal_mm = ?focal, age_ms,
+                        "the aperture step did not move the iris: a lens end if the next step that way does not either"
+                    );
+                }
+            } else {
+                self.end_candidate = None;
             }
         }
         match &w.wrote {
@@ -385,6 +412,7 @@ impl BleSink {
             since: now,
             packets: 0,
             params: 0,
+            seen: BTreeSet::new(),
         });
         drop(s);
         self.shared.changed.notify_all();
@@ -456,6 +484,12 @@ impl BleSink {
                         if let Some(f) = s.model.fnumber() {
                             let focal = s.focal();
                             s.lens.note_stop(focal, f);
+                            let c = (f * 100.0).round() as i64;
+                            if s.end_candidate
+                                .is_some_and(|(cf, cc, _)| cf != focal || cc != c)
+                            {
+                                s.end_candidate = None;
+                            }
                             s.seen_stops = Some(match s.seen_stops {
                                 Some((lo, hi)) => (lo.min(f), hi.max(f)),
                                 None => (f, f),

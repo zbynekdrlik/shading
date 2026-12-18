@@ -344,9 +344,11 @@ USB-C, so that ONE handheld's Orange Pi relay talks to the camera over Bluetooth
   - **A SET waits (bounded `BLE_WRITE_WAIT_MS` 8 s) only while a reconnect is in progress** (the
     link is down then). It never waits for a state dump to go quiet (shading#45 line e, v0.2.35:
     live cam4 every press waited the whole 8 s, `waited_ms=8000`, because the camera keeps sending
-    packets after its dump and 150 ms of quiet never came). Instead, while a dump watch is open, a
-    report of a parameter the relay wrote AFTER that dump started is dropped
-    (`LinkState::stale_dump_report`): it is the pre-write value (no echo). A new link with no
+    packets after its dump and 150 ms of quiet never came). Instead, while a dump watch is open, the
+    dump's FIRST report of a parameter the relay wrote AFTER that dump started is dropped
+    (`LinkState::stale_dump_report`, `DumpWatch.seen`): it is the pre-write value (no echo); a later
+    report of it in the same watch is another controller's push and is applied (review finding:
+    dropping every report lost such pushes while a chattering watch stayed open). A new link with no
     shading value yet waits for its first dump (bounded) instead of a 502. The
     link down = 502 `camera-offline` "nothing written"; a link gone after part of the writes =
     `LostAfterWrite` (502 `camera-offline`, never "nothing written"); a refused GATT write = 502
@@ -367,7 +369,9 @@ USB-C, so that ONE handheld's Orange Pi relay talks to the camera over Bluetooth
   `LensMemory` (the REST relay's `transport/lens_memory.rs`, keyed by the 0.7 zoom mm, else one key)
   in `LinkState`. An aperture step's `Pending.step` holds its direction + the f-number before it (the
   first of same-way steps before a report; mixed directions = unknown); when the camera's report
-  shows the SAME f-number (centi-stop), `note_end`. Every reported f-number is a `note_stop` (a stop
+  shows the SAME f-number (centi-stop) it is an `end_candidate`, and a SECOND such step the same way
+  at the same stop learns the end (`note_end`): one dead step alone may be a write the camera ignored
+  (review finding, v0.2.35: it locked the button for the whole link); any other stop clears it. Every reported f-number is a `note_stop` (a stop
   past an end drops it: zoom, the body's dial). `state_of` sets `irisRangePos` 0 / 1 on a learned end
   (the panel already gates on it); a step toward a learned end writes no packet and answers
   `notApplied: apertureStep` + `lens-end`. Cleared with the link (`forget_camera`). The end shows
