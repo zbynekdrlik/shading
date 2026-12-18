@@ -38,24 +38,32 @@ pub enum Target {
     One(String),
 }
 
-/// The recall request for `target`, with the cameras whose PGM iris the operator confirmed.
-pub fn request(target: &Target, confirm_pgm: Vec<String>) -> RecallRequest {
+/// The recall request for `target`.
+pub fn request(target: &Target) -> RecallRequest {
     match target {
         Target::All => RecallRequest {
             all: true,
-            cameras: Vec::new(),
-            confirm_pgm,
+            ..RecallRequest::default()
         },
         Target::Selected(ids) => RecallRequest {
-            all: false,
             cameras: ids.clone(),
-            confirm_pgm,
+            ..RecallRequest::default()
         },
         Target::One(id) => RecallRequest {
-            all: false,
             cameras: vec![id.clone()],
-            confirm_pgm,
+            ..RecallRequest::default()
         },
+    }
+}
+
+/// The confirm button's request: camera `id`'s iris alone (the recall it confirms already wrote
+/// its other values), confirmed although it is in PGM or the tally is not known.
+pub fn confirm_request(id: &str) -> RecallRequest {
+    RecallRequest {
+        cameras: vec![id.to_string()],
+        confirm_pgm: vec![id.to_string()],
+        only_aperture: true,
+        ..RecallRequest::default()
     }
 }
 
@@ -85,6 +93,9 @@ pub fn refusal_text(word: Option<&str>) -> &'static str {
         Some(PresetRefusal::Full) => "Presetov je už 50: najprv jeden zmaž.",
         Some(PresetRefusal::NoValues) => "Žiadna kamera teraz nehlási hodnoty: nie je čo uložiť.",
         Some(PresetRefusal::NoTargets) => "Nie je vybraná žiadna kamera.",
+        Some(PresetRefusal::Malformed) => {
+            "Server žiadosť neprijal (iná verzia panelu?), obnov stránku."
+        }
         None if word == Some("write") => "Preset sa nepodarilo zapísať na server.",
         None => "Server neodpovedal, skús znova.",
     }
@@ -132,7 +143,12 @@ pub fn result_line(r: &RecallResult, label: &str) -> String {
         s.iter()
             .map(|k| match k.reason {
                 KeySkip::Pgm => format!("{} — kamera je v PGM", key_label(&k.key)),
+                KeySkip::TallyUnknown => format!(
+                    "{} — tally nefunguje, nevie sa, či je kamera v PGM",
+                    key_label(&k.key)
+                ),
                 KeySkip::NoGrid => format!("{} — kamera nehlási clony", key_label(&k.key)),
+                KeySkip::Unknown => key_label(&k.key).to_string(),
             })
             .collect::<Vec<_>>()
             .join("; ")
@@ -143,6 +159,12 @@ pub fn result_line(r: &RecallResult, label: &str) -> String {
             let mut parts = Vec::new();
             if !r.skipped.is_empty() {
                 parts.push(format!("okrem: {}", left_out(&r.skipped)));
+            }
+            if let Some(a) = r.aperture_rounded {
+                parts.push(format!(
+                    "clona f/{:.1} namiesto uloženej f/{:.1} (kamera inú neponúka)",
+                    a.written, a.stored
+                ));
             }
             if !r.not_applied.is_empty() {
                 let keys: Vec<&str> = r.not_applied.iter().map(|k| key_label(k)).collect();
@@ -160,7 +182,7 @@ pub fn result_line(r: &RecallResult, label: &str) -> String {
                 Some(RecallSkip::NothingToWrite) => {
                     format!("nič na zmenu ({})", left_out(&r.skipped))
                 }
-                None => "nič sa nezapísalo".to_string(),
+                Some(RecallSkip::Unknown) | None => "nič sa nezapísalo".to_string(),
             };
             format!("{label}: vynechaná — {why}")
         }
@@ -172,12 +194,18 @@ pub fn result_line(r: &RecallResult, label: &str) -> String {
                 .filter(|w| *w != NotAppliedReason::Unknown);
             format!("{label}: nepodarilo sa — {}", reason_text(reason))
         }
+        RecallOutcome::Unknown => format!("{label}: neznámy výsledok"),
     }
 }
 
-/// The confirm button of a camera whose iris was left out for PGM.
-pub fn confirm_pgm_button(label: &str) -> String {
-    format!("Zmeniť clonu aj na {label} (je v PGM)")
+/// The confirm button of a camera whose iris was held back: in PGM, or the tally not known.
+pub fn confirm_pgm_button(r: &RecallResult, label: &str) -> String {
+    let tally_unknown = r.skipped.iter().any(|s| s.reason == KeySkip::TallyUnknown);
+    if tally_unknown {
+        format!("Zmeniť clonu aj na {label} (tally nefunguje)")
+    } else {
+        format!("Zmeniť clonu aj na {label} (je v PGM)")
+    }
 }
 
 /// The recall's one-line summary for the header note.
@@ -222,13 +250,16 @@ mod tests {
 
     #[test]
     fn the_targets_become_the_request() {
-        let r = request(&Target::Selected(ids(&["cam1", "cam4"])), vec![]);
+        let r = request(&Target::Selected(ids(&["cam1", "cam4"])));
         assert_eq!((r.all, r.cameras), (false, ids(&["cam1", "cam4"])));
-        let r = request(&Target::All, vec![]);
-        assert!(r.all && r.cameras.is_empty());
-        let r = request(&Target::One("cam6".into()), ids(&["cam6"]));
+        let r = request(&Target::All);
+        assert!(r.all && r.cameras.is_empty() && !r.only_aperture);
+        let r = request(&Target::One("cam6".into()));
         assert_eq!(r.cameras, ids(&["cam6"]));
-        assert_eq!(r.confirm_pgm, ids(&["cam6"]));
+        assert!(r.confirm_pgm.is_empty());
+        let c = confirm_request("cam6");
+        assert_eq!((c.cameras, c.confirm_pgm), (ids(&["cam6"]), ids(&["cam6"])));
+        assert!(c.only_aperture && !c.all);
         assert_eq!(selected_button(2), "Na vybrané (2)");
     }
 
@@ -239,13 +270,21 @@ mod tests {
             reason: KeySkip::Pgm,
         }];
         assert_eq!(
-            result_line(&RecallResult::written("cam1", vec![], vec![]), "CAM1"),
+            result_line(&RecallResult::written("cam1", vec![], vec![], None), "CAM1"),
             "CAM1: nastavené"
         );
-        let line = result_line(&RecallResult::written("cam1", pgm.clone(), vec![]), "CAM1");
+        let line = result_line(
+            &RecallResult::written("cam1", pgm.clone(), vec![], None),
+            "CAM1",
+        );
         assert_eq!(line, "CAM1: nastavené okrem: clona — kamera je v PGM");
         let line = result_line(
-            &RecallResult::written("cam1", vec![], vec!["iso".into(), "apertureNorm".into()]),
+            &RecallResult::written(
+                "cam1",
+                vec![],
+                vec!["iso".into(), "apertureNorm".into()],
+                None,
+            ),
             "CAM1",
         );
         assert_eq!(line, "CAM1: nastavené kamera neprijala: ISO, clona");
@@ -273,10 +312,42 @@ mod tests {
             ),
             "CAM2: nepodarilo sa — Relé kamery je nedostupné"
         );
+        let held = |reason| {
+            RecallResult::written(
+                "cam1",
+                vec![SkippedKey {
+                    key: "aperture".into(),
+                    reason,
+                }],
+                vec![],
+                None,
+            )
+        };
         assert_eq!(
-            confirm_pgm_button("CAM1"),
+            confirm_pgm_button(&held(KeySkip::Pgm), "CAM1"),
             "Zmeniť clonu aj na CAM1 (je v PGM)"
         );
+        assert_eq!(
+            confirm_pgm_button(&held(KeySkip::TallyUnknown), "CAM1"),
+            "Zmeniť clonu aj na CAM1 (tally nefunguje)"
+        );
+        assert!(result_line(&held(KeySkip::TallyUnknown), "CAM1").contains("tally nefunguje"));
+        let rounded = RecallResult::written(
+            "cam1",
+            vec![],
+            vec![],
+            Some(bkshading_proto::preset::ApertureRounded {
+                stored: 3.3,
+                written: 3.2,
+            }),
+        );
+        assert_eq!(
+            result_line(&rounded, "CAM1"),
+            "CAM1: nastavené clona f/3.2 namiesto uloženej f/3.3 (kamera inú neponúka)"
+        );
+        let unknown: RecallResult =
+            serde_json::from_str(r#"{"id":"cam1","outcome":"later"}"#).unwrap();
+        assert_eq!(result_line(&unknown, "CAM1"), "CAM1: neznámy výsledok");
     }
 
     #[test]
@@ -304,7 +375,7 @@ mod tests {
         assert!(refusal_text(Some("write")).contains("zapísať"));
         assert!(refusal_text(None).contains("neodpovedal"));
         let r = [
-            RecallResult::written("cam1", vec![], vec![]),
+            RecallResult::written("cam1", vec![], vec![], None),
             RecallResult::skipped("cam2", RecallSkip::Offline, vec![]),
         ];
         assert_eq!(

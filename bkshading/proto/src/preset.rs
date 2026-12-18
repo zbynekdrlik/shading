@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::mapping::nearest_choice_norm;
+use crate::mapping::{nearest_choice_index, nearest_choice_norm};
 use crate::wire::{CameraCaps, CameraView, ControlStatus, SetRequest, ShadingParams, Tally};
 
 /// The longest preset name, in characters.
@@ -92,6 +92,8 @@ pub enum PresetRefusal {
     NoValues,
     /// The recall named no camera.
     NoTargets,
+    /// The request body is not a recall (`{all, cameras, confirmPgm, onlyAperture}`).
+    Malformed,
 }
 
 impl PresetRefusal {
@@ -103,6 +105,7 @@ impl PresetRefusal {
             PresetRefusal::Full => "full",
             PresetRefusal::NoValues => "no-values",
             PresetRefusal::NoTargets => "no-targets",
+            PresetRefusal::Malformed => "malformed",
         }
     }
 
@@ -114,6 +117,7 @@ impl PresetRefusal {
             PresetRefusal::Full,
             PresetRefusal::NoValues,
             PresetRefusal::NoTargets,
+            PresetRefusal::Malformed,
         ]
         .into_iter()
         .find(|r| r.text() == word)
@@ -221,8 +225,13 @@ pub fn apply_delete(list: &PresetList, name: &str) -> Result<PresetList, PresetR
     })
 }
 
+/// The most cameras one recall names (a venue has fewer; more is cut, never echoed).
+pub const MAX_RECALL_TARGETS: usize = 64;
+
 /// A recall: onto every camera (`all`) or onto `cameras` (one, or the panel's selection).
-/// `confirmPgm` lists cameras whose iris the operator confirmed to move although they are in PGM.
+/// `confirmPgm` lists cameras whose iris the operator confirmed to move although they are in PGM
+/// (or the tally is not known). `onlyAperture` writes the iris alone (the panel's confirm button:
+/// the other values were written by the recall it confirms).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecallRequest {
@@ -232,6 +241,21 @@ pub struct RecallRequest {
     pub cameras: Vec<String>,
     #[serde(default)]
     pub confirm_pgm: Vec<String>,
+    #[serde(default)]
+    pub only_aperture: bool,
+}
+
+/// Whether the service knows the tally at the recall: no `[tally]` configured (nothing to know),
+/// or a healthy one. A configured tally that is failing or has lost OBS is `Unknown`: every iris
+/// then waits for the operator's confirmation, since the camera on air cannot be told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TallyKnowledge {
+    /// No tally source configured.
+    Off,
+    /// The tally is followed (the views carry it).
+    Known,
+    /// The tally is configured but not known now.
+    Unknown,
 }
 
 /// Why a whole camera was left out of a recall. Wire: kebab-case.
@@ -246,6 +270,9 @@ pub enum RecallSkip {
     Offline,
     /// Nothing is left to write (only its iris was stored, and it is in PGM).
     NothingToWrite,
+    /// A reason this panel does not know (a newer service).
+    #[serde(other)]
+    Unknown,
 }
 
 /// Why one value was not written. Wire: kebab-case.
@@ -256,7 +283,23 @@ pub enum KeySkip {
     Pgm,
     /// The camera reports no f-number grid now: the stored f-number cannot be written.
     NoGrid,
+    /// The tally is configured but not known now: whether the camera is live cannot be told.
+    TallyUnknown,
+    /// A reason this panel does not know (a newer service).
+    #[serde(other)]
+    Unknown,
 }
+
+/// The aperture written on another listed stop than the stored f-number (the camera's grid has no
+/// stop for it): what was stored and what was written.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ApertureRounded {
+    pub stored: f64,
+    pub written: f64,
+}
+
+/// The stored and written f-numbers differ by more than display rounding.
+pub const APERTURE_ROUND_EPS: f64 = 0.05;
 
 /// One value that was not written, and why.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -274,38 +317,54 @@ pub struct RecallStep {
     pub write: Result<SetRequest, RecallSkip>,
     /// Values left out of the write.
     pub skipped: Vec<SkippedKey>,
+    /// The aperture went onto another listed stop than the stored one.
+    pub rounded: Option<ApertureRounded>,
 }
 
 /// The write of `values` on a camera with `caps`: every stored value, the f-number as the
-/// `apertureNorm` of its nearest listed stop. `pgm` leaves the aperture out ([`KeySkip::Pgm`]).
+/// `apertureNorm` of its nearest listed stop. `hold_iris` leaves the aperture out with that reason
+/// (PGM, or the tally unknown); `only_aperture` writes the aperture alone.
 pub fn recall_request(
     values: &PresetValues,
     caps: Option<&CameraCaps>,
-    pgm: bool,
-) -> (SetRequest, Vec<SkippedKey>) {
+    hold_iris: Option<KeySkip>,
+    only_aperture: bool,
+) -> (SetRequest, Vec<SkippedKey>, Option<ApertureRounded>) {
     let mut skipped = Vec::new();
-    let mut req = SetRequest {
-        iso: values.iso,
-        shutter: values.shutter,
-        kelvin: values.kelvin,
-        tint: values.tint,
-        ..SetRequest::default()
+    let mut rounded = None;
+    let mut req = if only_aperture {
+        SetRequest::default()
+    } else {
+        SetRequest {
+            iso: values.iso,
+            shutter: values.shutter,
+            kelvin: values.kelvin,
+            tint: values.tint,
+            ..SetRequest::default()
+        }
     };
     if let Some(f) = values.f_number {
-        let norm = caps.and_then(|c| nearest_choice_norm(f, &c.fnumber_choices));
-        match (pgm, norm) {
-            (true, _) => skipped.push(SkippedKey {
+        let grid = caps.map(|c| c.fnumber_choices.as_slice()).unwrap_or(&[]);
+        let index = nearest_choice_index(f, grid);
+        match (hold_iris, index) {
+            (Some(reason), _) => skipped.push(SkippedKey {
                 key: "aperture".into(),
-                reason: KeySkip::Pgm,
+                reason,
             }),
-            (false, None) => skipped.push(SkippedKey {
+            (None, None) => skipped.push(SkippedKey {
                 key: "aperture".into(),
                 reason: KeySkip::NoGrid,
             }),
-            (false, Some(n)) => req.aperture_norm = Some(n),
+            (None, Some(i)) => {
+                req.aperture_norm = nearest_choice_norm(f, grid);
+                let written = grid[i];
+                if (written - f).abs() > APERTURE_ROUND_EPS {
+                    rounded = Some(ApertureRounded { stored: f, written });
+                }
+            }
         }
     }
-    (req, skipped)
+    (req, skipped, rounded)
 }
 
 /// Whether a write carries nothing.
@@ -320,6 +379,9 @@ pub fn recall_targets(views: &[CameraView], req: &RecallRequest) -> Vec<String> 
     }
     let mut out: Vec<String> = Vec::new();
     for id in &req.cameras {
+        if out.len() >= MAX_RECALL_TARGETS {
+            break;
+        }
         if !out.contains(id) {
             out.push(id.clone());
         }
@@ -328,12 +390,14 @@ pub fn recall_targets(views: &[CameraView], req: &RecallRequest) -> Vec<String> 
 }
 
 /// The recall of `preset` per `req` against the live `views`: one step per target. A camera in
-/// PGM keeps its iris unless `req.confirm_pgm` names it; an unknown, offline or absent camera is
-/// skipped and named, never an error for the others.
+/// PGM keeps its iris unless `req.confirm_pgm` names it, and so does EVERY camera while a
+/// configured tally is not known (`tally`: the camera on air cannot be told); an unknown, offline
+/// or absent camera is skipped and named, never an error for the others.
 pub fn plan_recall(
     preset: &Preset,
     views: &[CameraView],
     req: &RecallRequest,
+    tally: TallyKnowledge,
 ) -> Result<Vec<RecallStep>, PresetRefusal> {
     let targets = recall_targets(views, req);
     if targets.is_empty() {
@@ -346,6 +410,7 @@ pub fn plan_recall(
                 id: id.clone(),
                 write: Err(why),
                 skipped: Vec::new(),
+                rounded: None,
             };
             let Some(view) = views.iter().find(|v| v.id == id) else {
                 return skip(RecallSkip::UnknownCamera);
@@ -356,9 +421,15 @@ pub fn plan_recall(
             if !controllable(view) {
                 return skip(RecallSkip::Offline);
             }
-            let pgm = view.tally == Some(Tally::Pgm) && !req.confirm_pgm.contains(&id);
+            let confirmed = req.confirm_pgm.contains(&id);
+            let hold = match tally {
+                _ if confirmed => None,
+                TallyKnowledge::Unknown => Some(KeySkip::TallyUnknown),
+                _ if view.tally == Some(Tally::Pgm) => Some(KeySkip::Pgm),
+                _ => None,
+            };
             let caps = view.state.as_ref().and_then(|s| s.caps.as_ref());
-            let (write, skipped) = recall_request(values, caps, pgm);
+            let (write, skipped, rounded) = recall_request(values, caps, hold, req.only_aperture);
             let write = if write_is_empty(&write) {
                 Err(RecallSkip::NothingToWrite)
             } else {
@@ -368,6 +439,7 @@ pub fn plan_recall(
                 id: id.clone(),
                 write,
                 skipped,
+                rounded,
             }
         })
         .collect())
@@ -385,6 +457,9 @@ pub enum RecallOutcome {
     Skipped,
     /// The write did not reach the camera (see `reason`).
     Failed,
+    /// An outcome this panel does not know (a newer service).
+    #[serde(other)]
+    Unknown,
 }
 
 /// One camera's line of a recall's answer.
@@ -402,6 +477,9 @@ pub struct RecallResult {
     /// Keys the camera did not take (the relay's `notApplied`, its wire keys).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub not_applied: Vec<String>,
+    /// The aperture went onto another listed stop than the stored one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aperture_rounded: Option<ApertureRounded>,
     /// A failed write's reason word (`x-bkshading-reason`), or its text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
@@ -416,14 +494,20 @@ impl RecallResult {
             skip: Some(skip),
             skipped,
             not_applied: Vec::new(),
+            aperture_rounded: None,
             reason: None,
         }
     }
 
     /// The line of a write the relay answered: `not_applied` = the keys of THIS write the camera
-    /// did not take.
-    pub fn written(id: &str, skipped: Vec<SkippedKey>, not_applied: Vec<String>) -> Self {
-        let outcome = if skipped.is_empty() && not_applied.is_empty() {
+    /// did not take; a `rounded` aperture is not the stored one, so the camera is `partial`.
+    pub fn written(
+        id: &str,
+        skipped: Vec<SkippedKey>,
+        not_applied: Vec<String>,
+        rounded: Option<ApertureRounded>,
+    ) -> Self {
+        let outcome = if skipped.is_empty() && not_applied.is_empty() && rounded.is_none() {
             RecallOutcome::Applied
         } else {
             RecallOutcome::Partial
@@ -434,6 +518,7 @@ impl RecallResult {
             skip: None,
             skipped,
             not_applied,
+            aperture_rounded: rounded,
             reason: None,
         }
     }
@@ -446,14 +531,53 @@ impl RecallResult {
             skip: None,
             skipped,
             not_applied: Vec::new(),
+            aperture_rounded: None,
             reason: Some(reason),
         }
     }
 
-    /// Whether the operator can confirm this camera's iris (it was left out for PGM).
+    /// Whether the operator can confirm this camera's iris: it was held back because the camera
+    /// is in PGM, or because the tally is not known.
     pub fn awaits_pgm_confirm(&self) -> bool {
-        self.skipped.iter().any(|s| s.reason == KeySkip::Pgm)
+        self.skipped
+            .iter()
+            .any(|s| matches!(s.reason, KeySkip::Pgm | KeySkip::TallyUnknown))
     }
+}
+
+/// `answer` with `confirmed`'s lines in place of the same cameras' (the confirm button's answer
+/// keeps the other cameras of the recall it confirms on screen).
+pub fn merge_results(answer: &RecallAnswer, confirmed: &RecallAnswer) -> RecallAnswer {
+    let mut out = answer.clone();
+    for r in &confirmed.results {
+        match out.results.iter_mut().find(|x| x.id == r.id) {
+            Some(slot) => {
+                // The confirm wrote only the iris: the camera's earlier write stands, so its line
+                // keeps what it said about the other values and drops the held iris.
+                let mut merged = r.clone();
+                if slot.outcome != RecallOutcome::Failed && r.outcome != RecallOutcome::Failed {
+                    merged.not_applied = slot
+                        .not_applied
+                        .iter()
+                        .filter(|k| !k.starts_with("aperture"))
+                        .chain(r.not_applied.iter())
+                        .cloned()
+                        .collect();
+                    merged.outcome = if merged.not_applied.is_empty()
+                        && merged.skipped.is_empty()
+                        && merged.aperture_rounded.is_none()
+                    {
+                        RecallOutcome::Applied
+                    } else {
+                        RecallOutcome::Partial
+                    };
+                }
+                *slot = merged;
+            }
+            None => out.results.push(r.clone()),
+        }
+    }
+    out
 }
 
 /// The keys of `written` the relay's `not_applied` names (a relay's `notApplied` can still carry

@@ -194,6 +194,13 @@ pub fn start(panels: &[PanelConfig], watch: ObsWatch) {
         let (name, url, file) = (p.name.clone(), url.to_string(), file.to_path_buf());
         let watch = watch.clone();
         tracing::info!(panel = %name, url = %url, "OBS watch: started");
+        match password_file_open_to_others(&file) {
+            Some(true) => tracing::warn!(panel = %name, file = %file.display(),
+                "OBS watch: the password file is readable by others; make it mode 600"),
+            Some(false) => {}
+            None => tracing::warn!(panel = %name, file = %file.display(),
+                "OBS watch: the password file is not readable (yet); OBS stays not running"),
+        }
         tokio::spawn(async move {
             loop {
                 let err = session(&name, &url, &file, &watch).await;
@@ -208,6 +215,33 @@ pub fn start(panels: &[PanelConfig], watch: ObsWatch) {
 
 type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+/// Sends one message, bounded by [`ANSWER_TIMEOUT_MS`] (a stalled TCP send never hangs the
+/// watcher).
+async fn send(ws: &mut Socket, msg: &Value) -> Result<(), String> {
+    let wait = Duration::from_millis(ANSWER_TIMEOUT_MS);
+    match tokio::time::timeout(wait, ws.send(Message::Text(msg.to_string()))).await {
+        Err(_) => Err("send timeout".into()),
+        Ok(Err(e)) => Err(e.to_string()),
+        Ok(Ok(())) => Ok(()),
+    }
+}
+
+/// Whether a password file is readable by others than its owner (Unix mode bits); `None` when it
+/// cannot be read (yet).
+pub fn password_file_open_to_others(path: &Path) -> Option<bool> {
+    let meta = std::fs::metadata(path).ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        Some(meta.permissions().mode() & 0o077 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        Some(false)
+    }
+}
 
 /// The next JSON message, bounded by [`ANSWER_TIMEOUT_MS`]; a close is its reason.
 async fn next_json(ws: &mut Socket) -> Result<Value, String> {
@@ -268,9 +302,7 @@ async fn session(name: &str, url: &str, password_file: &Path, watch: &ObsWatch) 
     let identified = async {
         let hello = next_json(&mut ws).await?;
         let identify = identify_for(&hello, &password)?;
-        ws.send(Message::Text(identify.to_string()))
-            .await
-            .map_err(|e| e.to_string())?;
+        send(&mut ws, &identify).await?;
         let ack = next_json(&mut ws).await?;
         if ack["op"] != 2 {
             return Err(format!("expected Identified (op 2), got op {}", ack["op"]));
@@ -288,9 +320,7 @@ async fn session(name: &str, url: &str, password_file: &Path, watch: &ObsWatch) 
         let (sid, vid) = (format!("stats-{n}"), format!("video-{n}"));
         let read = async {
             for (kind, id) in [("GetStats", &sid), ("GetVideoSettings", &vid)] {
-                ws.send(Message::Text(request(kind, id).to_string()))
-                    .await
-                    .map_err(|e| e.to_string())?;
+                send(&mut ws, &request(kind, id)).await?;
             }
             let stats = response(&mut ws, &sid).await?;
             let video = response(&mut ws, &vid).await?;
@@ -403,6 +433,20 @@ mod tests {
         assert!(w.fail("grading-pp", "timeout"));
         assert_eq!(w.status(0)["grading-pp"].reason.as_deref(), Some("timeout"));
         assert!(!w.fail("unknown", "x"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_password_file_open_to_others_is_seen() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("pw");
+        std::fs::write(&f, "x").unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(password_file_open_to_others(&f), Some(false));
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(password_file_open_to_others(&f), Some(true));
+        assert_eq!(password_file_open_to_others(&dir.path().join("none")), None);
     }
 
     #[test]

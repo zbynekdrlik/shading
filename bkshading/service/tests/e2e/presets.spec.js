@@ -162,15 +162,22 @@ test("save a scene, recall it onto 2 selected cameras, onto one, onto all; a PGM
   expect(pgmWrite[0].apertureNorm).toBeNull();
   await expect(block(page, "cam1").locator('[data-role="fnum"]')).toContainText("5.2");
 
-  // The operator confirms cam1's iris: only cam1 is written, now with the aperture.
+  // The operator confirms cam1's iris: only cam1 is written, only its aperture; the other
+  // cameras' lines of the recall stay on screen.
   const confirm = resultLine(page, "cam1").locator('[data-role="preset-confirm-pgm"]');
   await expect(confirm).toHaveText("Zmeniť clonu aj na Cam 1 (je v PGM)");
+  const others = { cam2: (await writes(request, "cam2")).length, cam4: (await writes(request, "cam4")).length };
   await confirm.click();
   await expect(resultLine(page, "cam1")).toHaveText("Cam 1: nastavené");
-  await expect(page.locator('[data-role="preset-result"]')).toHaveCount(1);
+  await expect(page.locator('[data-role="preset-result"]')).toHaveCount(3);
+  await expect(resultLine(page, "cam2")).toHaveText("Cam 2: nastavené");
   const confirmed = (await writes(request, "cam1")).slice(mark + 1);
   expect(confirmed).toHaveLength(1);
   expect(confirmed[0].apertureNorm).toBeCloseTo(1 / 3, 6);
+  expect(confirmed[0].iso).toBeNull();
+  expect(confirmed[0].kelvin).toBeNull();
+  expect((await writes(request, "cam2")).length).toBe(others.cam2);
+  expect((await writes(request, "cam4")).length).toBe(others.cam4);
   await closePresets(page);
   await expect(block(page, "cam1").locator('[data-role="fnum"]')).toContainText("4.0");
 

@@ -10,7 +10,8 @@ use leptos::task::spawn_local;
 use bkshading_proto::preset::Preset;
 
 use crate::behave::presets::{
-    confirm_pgm_button, preset_cameras, request, result_line, selected_button, Target,
+    confirm_pgm_button, confirm_request, preset_cameras, request, result_line, selected_button,
+    Target,
 };
 use crate::store::{presets_io, Store};
 
@@ -21,9 +22,8 @@ fn label_of(store: Store, id: &str) -> String {
         .unwrap_or_else(|| id.to_string())
 }
 
-fn send(store: Store, name: String, target: Target, confirm: Vec<String>) {
-    let req = request(&target, confirm);
-    spawn_local(presets_io::recall(store, name, req));
+fn send(store: Store, name: String, target: Target) {
+    spawn_local(presets_io::recall(store, name, request(&target), false));
 }
 
 /// One preset's row.
@@ -58,7 +58,7 @@ fn PresetRow(preset: Preset) -> impl IntoView {
                     title="Každá vybraná kamera dostane svoje uložené hodnoty"
                     on:click=move |_| {
                         let ids = store.selected.get_untracked();
-                        send(store, name.get_value(), Target::Selected(ids), vec![]);
+                        send(store, name.get_value(), Target::Selected(ids));
                     }
                 >
                     {move || selected_button(n_selected())}
@@ -67,7 +67,7 @@ fn PresetRow(preset: Preset) -> impl IntoView {
                     type="button"
                     data-role="preset-recall-all"
                     title="Každá kamera dostane svoje uložené hodnoty"
-                    on:click=move |_| send(store, name.get_value(), Target::All, vec![])
+                    on:click=move |_| send(store, name.get_value(), Target::All)
                 >
                     "Na všetky"
                 </button>
@@ -87,7 +87,7 @@ fn PresetRow(preset: Preset) -> impl IntoView {
                     on:click=move |_| {
                         let id = one.get_untracked();
                         if !id.is_empty() {
-                            send(store, name.get_value(), Target::One(id), vec![]);
+                            send(store, name.get_value(), Target::One(id));
                         }
                     }
                 >
@@ -150,20 +150,21 @@ pub fn Presets() -> impl IntoView {
                     let label = label_of(store, &r.id);
                     let line = result_line(&r, &label);
                     let confirm = r.awaits_pgm_confirm().then(|| {
+                        let text = confirm_pgm_button(&r, &label);
                         let (id, preset) = (r.id.clone(), preset.clone());
                         view! {
                             <button
                                 type="button"
                                 class="confirm"
                                 data-role="preset-confirm-pgm"
-                                on:click=move |_| send(
+                                on:click=move |_| spawn_local(presets_io::recall(
                                     store,
                                     preset.clone(),
-                                    Target::One(id.clone()),
-                                    vec![id.clone()],
-                                )
+                                    confirm_request(&id),
+                                    true,
+                                ))
                             >
-                                {confirm_pgm_button(&label)}
+                                {text}
                             </button>
                         }
                     });

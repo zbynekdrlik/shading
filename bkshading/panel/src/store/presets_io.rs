@@ -2,7 +2,7 @@
 //! save, delete and recall over `/api/presets`. Every answer is a 200 (a refusal is `{error}`), so
 //! the console stays clean; the outcome lands in the store's note / recall.
 
-use bkshading_proto::preset::{PresetList, RecallAnswer, RecallRequest, SaveAnswer};
+use bkshading_proto::preset::{merge_results, PresetList, RecallAnswer, RecallRequest, SaveAnswer};
 use leptos::prelude::*;
 
 use super::{net, Store};
@@ -90,24 +90,25 @@ pub async fn delete(store: Store, name: String) {
     }
 }
 
-/// Recalls `name` per `req`; the answer is shown per camera.
-pub async fn recall(store: Store, name: String, req: RecallRequest) {
+/// Recalls `name` per `req`; the answer is shown per camera. A `confirm` (the iris of one camera
+/// held back by the recall on screen) replaces only that camera's line.
+pub async fn recall(store: Store, name: String, req: RecallRequest, confirm: bool) {
     let body = serde_json::to_string(&req).unwrap_or_default();
-    match net::fetch_text(
-        "POST",
-        &format!("{}/recall", url(&name)),
-        Some(body.clone()),
-        None,
-    )
-    .await
-    {
+    let url = format!("{}/recall", url(&name));
+    match net::fetch_text("POST", &url, Some(body.clone()), None).await {
         Ok(a) => match serde_json::from_str::<RecallAnswer>(&a.text) {
             Ok(ans) => {
                 leptos::logging::log!("[presets] recall {name:?} {body} -> {}", a.text);
+                let shown = match store.recall.get_untracked() {
+                    Some(prev) if confirm && prev.preset == ans.preset => {
+                        merge_results(&prev, &ans)
+                    }
+                    _ => ans,
+                };
                 store
                     .preset_note
-                    .set(Some((recall_summary(&ans.preset, &ans.results), false)));
-                store.recall.set(Some(ans));
+                    .set(Some((recall_summary(&shown.preset, &shown.results), false)));
+                store.recall.set(Some(shown));
             }
             Err(_) => {
                 leptos::logging::log!("[presets] recall {name:?} -> {} {}", a.status, a.text);

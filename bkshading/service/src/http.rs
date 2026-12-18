@@ -36,10 +36,15 @@ use crate::layout::{LayoutStore, SaveError};
 use crate::lifecycle::LifecycleLog;
 use crate::obs::ObsWatch;
 use crate::presence::PresenceTable;
-use crate::presets::{PresetError, PresetStore};
+use crate::presets::PresetStore;
 use crate::preview::store::{wall_clock_ms, PreviewStore};
 use crate::registry::{announced_address, valid_relay_id, Registration, RelayRegistry};
 use crate::usage::UsageStore;
+
+mod presence;
+mod presets;
+
+pub use presence::viewer_beat;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -104,11 +109,14 @@ pub fn router(state: AppState) -> Router {
         .route("/api/cameras/:id/ble/name", put(ble_name))
         .route("/api/cameras/:id/transport", put(set_transport))
         .route("/api/cameras/:id/preview.jpg", get(preview_jpg))
-        .route("/api/preview/viewer", post(preview_viewer))
-        .route("/api/panels", get(get_panels))
-        .route("/api/presets", get(get_presets))
-        .route("/api/presets/:name", put(save_preset).delete(delete_preset))
-        .route("/api/presets/:name/recall", post(recall_preset))
+        .route("/api/preview/viewer", post(presence::preview_viewer))
+        .route("/api/panels", get(presence::get_panels))
+        .route("/api/presets", get(presets::get_presets))
+        .route(
+            "/api/presets/:name",
+            put(presets::save_preset).delete(presets::delete_preset),
+        )
+        .route("/api/presets/:name/recall", post(presets::recall_preset))
         .route("/api/relays/register", post(register_relay))
         .route("/api/layout", get(get_layout).put(put_layout))
         .route("/api/usage", get(get_usage).post(post_usage))
@@ -783,190 +791,6 @@ fn push_camera_update(state: &AppState, cam: &CameraConfig, relay_state: RelaySt
 /// is fresh. The panel fetches it a few times a second while the camera view says `previewLive`.
 async fn preview_jpg(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     preview_response(&state.config, &state.previews, &id, wall_clock_ms())
-}
-
-/// `POST /api/preview/viewer` (shading#19, shading#68): a panel's 2 s beat. The body (since
-/// v0.2.37) is a [`bkshading_proto::presence::PanelBeat`]: the page's id, name, visibility and
-/// socket, kept for `GET /api/panels` and `/api/status`. A VISIBLE beat, or an older panel's empty
-/// body, counts as a preview viewer (the NDI receivers connect only while someone can see the
-/// pictures). Always `204`: a refused beat is logged, never a 4xx (Chromium logs those).
-async fn preview_viewer(
-    State(state): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
-    headers: axum::http::HeaderMap,
-    body: axum::body::Body,
-) -> StatusCode {
-    let client = post_client(peer, &headers);
-    let now = wall_clock_ms();
-    let text = match capped_body(body, state.lifecycle.budget(), &client, "panel beat").await {
-        Ok(text) => text,
-        Err(_) => return StatusCode::NO_CONTENT,
-    };
-    if viewer_beat(&state.presence, &text, &client, now) {
-        state.previews.viewer_seen(now);
-    }
-    StatusCode::NO_CONTENT
-}
-
-/// The pure half of the viewer beat: records a [`PanelBeat`] body in `presence`; whether the beat
-/// counts as a preview viewer (a visible page, or an older panel's empty body).
-pub fn viewer_beat(presence: &PresenceTable, body: &str, client: &str, now_ms: u64) -> bool {
-    if body.trim().is_empty() {
-        return true;
-    }
-    match serde_json::from_str::<bkshading_proto::presence::PanelBeat>(body) {
-        Ok(beat) => {
-            if let Err(r) = presence.beat(&beat, client, now_ms) {
-                tracing::warn!(client, refusal = r.text(), "panel beat refused");
-            }
-            beat.visible
-        }
-        Err(e) => {
-            tracing::warn!(client, error = %e, "panel beat: not a beat, counted as a viewer");
-            true
-        }
-    }
-}
-
-/// `GET /api/panels` (shading#68): every panel heard in the last 10 minutes.
-async fn get_panels(State(state): State<AppState>) -> Response {
-    Json(state.presence.list(wall_clock_ms())).into_response()
-}
-
-/// `GET /api/presets` (shading#69): the venue's presets.
-async fn get_presets(State(state): State<AppState>) -> Response {
-    Json(state.presets.list()).into_response()
-}
-
-fn preset_error(e: PresetError) -> Response {
-    match e {
-        // A refusal is an ANSWER, 200 with its word (Chromium logs every 4xx as a console error).
-        PresetError::Refused(r) => Json(serde_json::json!({ "error": r.text() })).into_response(),
-        PresetError::Write(_) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": "write" })),
-        )
-            .into_response(),
-    }
-}
-
-/// `PUT /api/presets/:name` (shading#69): saves the CURRENT values of every controllable camera
-/// (the service's own live view, never the panel's) as `name`; a preset of that name is replaced.
-/// 200 `{saved, overwritten, missing}`; a refusal 200 `{error}`; 500 `{error: "write"}`.
-async fn save_preset(
-    State(state): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
-    Path(name): Path<String>,
-) -> Response {
-    let views = state.live.borrow().cameras.clone();
-    let store = state.presets.clone();
-    let peer = peer.to_string();
-    let saved = tokio::task::spawn_blocking(move || {
-        let (cameras, missing) = bkshading_proto::preset::capture(&views);
-        store
-            .save(&name, cameras, &peer, wall_clock_ms())
-            .map(|(saved, overwritten)| bkshading_proto::preset::SaveAnswer {
-                saved,
-                overwritten,
-                missing,
-            })
-    })
-    .await;
-    match saved {
-        Ok(Ok(answer)) => Json(answer).into_response(),
-        Ok(Err(e)) => preset_error(e),
-        Err(e) => {
-            tracing::error!(error = %e, "presets: the save task failed");
-            preset_error(PresetError::Write(e.to_string()))
-        }
-    }
-}
-
-/// `DELETE /api/presets/:name` (shading#69): 200 `{deleted}`; 200 `{error: "not-found"}`.
-async fn delete_preset(
-    State(state): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
-    Path(name): Path<String>,
-) -> Response {
-    let store = state.presets.clone();
-    let peer = peer.to_string();
-    let n = name.clone();
-    match tokio::task::spawn_blocking(move || store.delete(&n, &peer)).await {
-        Ok(Ok(())) => Json(serde_json::json!({ "deleted": name.trim() })).into_response(),
-        Ok(Err(e)) => preset_error(e),
-        Err(e) => preset_error(PresetError::Write(e.to_string())),
-    }
-}
-
-/// `POST /api/presets/:name/recall {all | cameras, confirmPgm}` (shading#69): writes each target
-/// camera ITS OWN stored values through the same path as a panel press (`forward_set` + the
-/// immediate push), cameras in parallel. A camera in PGM keeps its iris unless `confirmPgm` names
-/// it; an unknown, offline or absent camera is skipped and named. Always 200: `{preset, results}`
-/// or `{error}`.
-async fn recall_preset(
-    State(state): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
-    Path(name): Path<String>,
-    Json(req): Json<bkshading_proto::preset::RecallRequest>,
-) -> Response {
-    use bkshading_proto::preset::{not_applied_of, plan_recall, RecallAnswer, RecallResult};
-    let Some(preset) = state.presets.get(&name) else {
-        tracing::warn!(peer = %peer, name, "presets: recall of an unknown preset");
-        return Json(serde_json::json!({ "error": "not-found" })).into_response();
-    };
-    let views = state.live.borrow().cameras.clone();
-    let plan = match plan_recall(&preset, &views, &req) {
-        Ok(plan) => plan,
-        Err(r) => return Json(serde_json::json!({ "error": r.text() })).into_response(),
-    };
-    tracing::info!(peer = %peer, preset = %preset.name, all = req.all, cameras = ?req.cameras,
-        confirm_pgm = ?req.confirm_pgm, "presets: recall");
-    let writes = plan.into_iter().map(|step| {
-        let state = state.clone();
-        async move {
-            let write = match step.write {
-                Err(skip) => return RecallResult::skipped(&step.id, skip, step.skipped),
-                Ok(w) => w,
-            };
-            let Some(cam) = state.config.cameras.iter().find(|c| c.id == step.id) else {
-                return RecallResult::skipped(
-                    &step.id,
-                    bkshading_proto::preset::RecallSkip::UnknownCamera,
-                    step.skipped,
-                );
-            };
-            match state.agg.forward_set(cam, &write).await {
-                Ok(relay_state) => {
-                    let not_applied = relay_state
-                        .as_ref()
-                        .map(|rs| not_applied_of(&write, &rs.not_applied))
-                        .unwrap_or_default();
-                    if let Some(rs) = relay_state {
-                        push_camera_update(&state, cam, rs);
-                    }
-                    RecallResult::written(&step.id, step.skipped, not_applied)
-                }
-                Err(e) => {
-                    let reason = e
-                        .downcast_ref::<ForwardError>()
-                        .and_then(|fe| fe.reason.clone())
-                        .unwrap_or_else(|| e.to_string());
-                    RecallResult::failed(&step.id, step.skipped, reason)
-                }
-            }
-        }
-    });
-    let results = futures::future::join_all(writes).await;
-    for r in &results {
-        tracing::info!(preset = %preset.name, camera = %r.id, outcome = ?r.outcome, skip = ?r.skip,
-            skipped = ?r.skipped, not_applied = ?r.not_applied, reason = ?r.reason,
-            "presets: recall result");
-    }
-    Json(RecallAnswer {
-        preset: preset.name,
-        results,
-    })
-    .into_response()
 }
 
 /// The pure preview-endpoint decision (issue 808), split out so its status contract is Tier-0

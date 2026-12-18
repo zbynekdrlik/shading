@@ -177,6 +177,7 @@ fn a_recall_onto_all_gives_each_camera_its_own_values() {
             all: true,
             ..Default::default()
         },
+        TallyKnowledge::Known,
     )
     .unwrap();
     assert_eq!(plan.len(), 2);
@@ -207,6 +208,7 @@ fn a_recall_onto_one_camera_writes_only_that_one() {
             cameras: vec!["cam2".into(), "cam2".into()],
             ..Default::default()
         },
+        TallyKnowledge::Known,
     )
     .unwrap();
     assert_eq!(plan.len(), 1);
@@ -224,7 +226,7 @@ fn a_camera_in_pgm_keeps_its_iris_unless_confirmed() {
         all: true,
         ..Default::default()
     };
-    let plan = plan_recall(&scene(), &views, &all).unwrap();
+    let plan = plan_recall(&scene(), &views, &all, TallyKnowledge::Known).unwrap();
     let pgm = &plan[0];
     let w = pgm.write.as_ref().unwrap();
     assert_eq!(w.aperture_norm, None, "PGM iris must not move");
@@ -244,7 +246,7 @@ fn a_camera_in_pgm_keeps_its_iris_unless_confirmed() {
         confirm_pgm: vec!["cam1".into()],
         ..Default::default()
     };
-    let plan = plan_recall(&scene(), &views, &confirmed).unwrap();
+    let plan = plan_recall(&scene(), &views, &confirmed, TallyKnowledge::Known).unwrap();
     assert_eq!(
         plan[0].write.as_ref().unwrap().aperture_norm,
         Some(1.0 / 3.0)
@@ -262,7 +264,7 @@ fn absent_offline_and_unknown_cameras_are_skipped_and_named() {
         cameras: vec!["cam1".into(), "cam3".into(), "cam9".into()],
         ..Default::default()
     };
-    let plan = plan_recall(&scene(), &views, &req).unwrap();
+    let plan = plan_recall(&scene(), &views, &req, TallyKnowledge::Known).unwrap();
     assert_eq!(plan[0].write, Err(RecallSkip::Offline));
     assert_eq!(plan[1].write, Err(RecallSkip::NotInPreset));
     assert_eq!(plan[2].write, Err(RecallSkip::UnknownCamera));
@@ -290,6 +292,7 @@ fn a_pgm_camera_with_only_an_iris_stored_has_nothing_to_write() {
             all: true,
             ..Default::default()
         },
+        TallyKnowledge::Known,
     )
     .unwrap();
     assert_eq!(plan[0].write, Err(RecallSkip::NothingToWrite));
@@ -307,11 +310,11 @@ fn an_off_grid_fnumber_maps_onto_the_nearest_listed_stop_at_the_recall() {
         .unwrap()
         .caps
         .unwrap();
-    let (req, skipped) = recall_request(&values, Some(&caps), false);
+    let (req, skipped, _) = recall_request(&values, Some(&caps), None, false);
     // 4.4 is nearer 4.0 than 5.6 in stops.
     assert_eq!(req.aperture_norm, Some(1.0 / 3.0));
     assert!(skipped.is_empty());
-    let (req, skipped) = recall_request(&values, None, false);
+    let (req, skipped, _) = recall_request(&values, None, None, false);
     assert_eq!(req, SetRequest::default());
     assert_eq!(skipped[0].reason, KeySkip::NoGrid);
 }
@@ -319,7 +322,13 @@ fn an_off_grid_fnumber_maps_onto_the_nearest_listed_stop_at_the_recall() {
 #[test]
 fn an_empty_recall_is_refused() {
     assert_eq!(
-        plan_recall(&scene(), &[], &RecallRequest::default()).unwrap_err(),
+        plan_recall(
+            &scene(),
+            &[],
+            &RecallRequest::default(),
+            TallyKnowledge::Off
+        )
+        .unwrap_err(),
         PresetRefusal::NoTargets
     );
 }
@@ -338,9 +347,9 @@ fn only_this_writes_not_applied_keys_count() {
         "iso".to_string(),
     ];
     assert_eq!(not_applied_of(&w, &na), ["iso", "apertureNorm"]);
-    let ok = RecallResult::written("cam1", vec![], vec![]);
+    let ok = RecallResult::written("cam1", vec![], vec![], None);
     assert_eq!(ok.outcome, RecallOutcome::Applied);
-    let part = RecallResult::written("cam1", vec![], vec!["iso".into()]);
+    let part = RecallResult::written("cam1", vec![], vec!["iso".into()], None);
     assert_eq!(part.outcome, RecallOutcome::Partial);
 }
 
@@ -370,6 +379,7 @@ fn the_wire_shapes_are_camel_case_and_refusals_round_trip() {
         PresetRefusal::Full,
         PresetRefusal::NoValues,
         PresetRefusal::NoTargets,
+        PresetRefusal::Malformed,
     ] {
         assert_eq!(PresetRefusal::from_text(r.text()), Some(r));
     }
@@ -379,4 +389,141 @@ fn the_wire_shapes_are_camel_case_and_refusals_round_trip() {
 fn av_round_trips_to_the_fnumber() {
     assert_eq!(av_to_fnumber(av(5.6)), Some(5.6));
     assert_eq!(av_to_fnumber(f64::NAN), None);
+}
+
+#[test]
+fn an_unknown_tally_holds_every_iris_until_confirmed() {
+    // A configured tally that is failing: no camera carries `pgm`, but the one on air cannot be
+    // told, so no iris moves without the operator's confirmation.
+    let views = [
+        view("cam1", av(5.6), 200, None, true),
+        view("cam2", av(5.6), 200, None, true),
+    ];
+    let all = RecallRequest {
+        all: true,
+        confirm_pgm: vec!["cam2".into()],
+        ..Default::default()
+    };
+    let plan = plan_recall(&scene(), &views, &all, TallyKnowledge::Unknown).unwrap();
+    assert_eq!(plan[0].write.as_ref().unwrap().aperture_norm, None);
+    assert_eq!(plan[0].skipped[0].reason, KeySkip::TallyUnknown);
+    assert_eq!(plan[0].write.as_ref().unwrap().iso, Some(400));
+    assert_eq!(
+        plan[1].write.as_ref().unwrap().aperture_norm,
+        Some(1.0),
+        "confirmed"
+    );
+    // No tally configured: nothing to hold.
+    let plan = plan_recall(&scene(), &views, &all, TallyKnowledge::Off).unwrap();
+    assert_eq!(
+        plan[0].write.as_ref().unwrap().aperture_norm,
+        Some(1.0 / 3.0)
+    );
+    let r = RecallResult::written("cam1", plan[0].skipped.clone(), vec![], None);
+    assert!(r.awaits_pgm_confirm() == !plan[0].skipped.is_empty());
+}
+
+#[test]
+fn the_confirm_writes_only_the_iris_and_merges_into_the_answer() {
+    let views = [view("cam1", av(5.6), 200, Some(Tally::Pgm), true)];
+    let confirm = RecallRequest {
+        cameras: vec!["cam1".into()],
+        confirm_pgm: vec!["cam1".into()],
+        only_aperture: true,
+        ..Default::default()
+    };
+    let plan = plan_recall(&scene(), &views, &confirm, TallyKnowledge::Known).unwrap();
+    let w = plan[0].write.as_ref().unwrap();
+    assert_eq!(w.aperture_norm, Some(1.0 / 3.0));
+    assert_eq!(
+        (w.iso, w.shutter, w.kelvin, w.tint),
+        (None, None, None, None)
+    );
+
+    let first = RecallAnswer {
+        preset: "A".into(),
+        results: vec![
+            RecallResult::written(
+                "cam1",
+                vec![SkippedKey {
+                    key: "aperture".into(),
+                    reason: KeySkip::Pgm,
+                }],
+                vec!["iso".into()],
+                None,
+            ),
+            RecallResult::written("cam2", vec![], vec![], None),
+        ],
+    };
+    let confirmed = RecallAnswer {
+        preset: "A".into(),
+        results: vec![RecallResult::written("cam1", vec![], vec![], None)],
+    };
+    let merged = merge_results(&first, &confirmed);
+    assert_eq!(merged.results.len(), 2, "cam2's line stays");
+    assert_eq!(
+        merged.results[0].outcome,
+        RecallOutcome::Partial,
+        "the ISO was still not taken"
+    );
+    assert_eq!(merged.results[0].not_applied, ["iso"]);
+    assert!(merged.results[0].skipped.is_empty());
+    let clean = RecallAnswer {
+        preset: "A".into(),
+        results: vec![RecallResult::written("cam1", vec![], vec![], None)],
+    };
+    assert_eq!(
+        merge_results(&clean, &confirmed).results[0].outcome,
+        RecallOutcome::Applied
+    );
+}
+
+#[test]
+fn an_aperture_landing_on_another_stop_is_partial_with_both_values() {
+    let caps = view("cam1", 0.0, 0, None, true)
+        .state
+        .unwrap()
+        .caps
+        .unwrap();
+    let values = PresetValues {
+        f_number: Some(4.4),
+        ..Default::default()
+    };
+    let (_, _, rounded) = recall_request(&values, Some(&caps), None, false);
+    assert_eq!(
+        rounded,
+        Some(ApertureRounded {
+            stored: 4.4,
+            written: 4.0
+        })
+    );
+    let exact = PresetValues {
+        f_number: Some(4.02),
+        ..Default::default()
+    };
+    assert_eq!(recall_request(&exact, Some(&caps), None, false).2, None);
+    let r = RecallResult::written("cam1", vec![], vec![], rounded);
+    assert_eq!(r.outcome, RecallOutcome::Partial);
+    let v = serde_json::to_value(&r).unwrap();
+    assert_eq!(v["apertureRounded"]["stored"], 4.4);
+}
+
+#[test]
+fn a_newer_services_words_still_parse() {
+    let r: RecallResult = serde_json::from_str(
+        r#"{"id":"cam1","outcome":"later","skip":"new-skip","skipped":[{"key":"aperture","reason":"new"}]}"#,
+    )
+    .unwrap();
+    assert_eq!(r.outcome, RecallOutcome::Unknown);
+    assert_eq!(r.skip, Some(RecallSkip::Unknown));
+    assert_eq!(r.skipped[0].reason, KeySkip::Unknown);
+}
+
+#[test]
+fn a_recall_names_at_most_the_target_cap() {
+    let req = RecallRequest {
+        cameras: (0..200).map(|i| format!("cam{i}")).collect(),
+        ..Default::default()
+    };
+    assert_eq!(recall_targets(&[], &req).len(), MAX_RECALL_TARGETS);
 }

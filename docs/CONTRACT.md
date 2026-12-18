@@ -672,8 +672,9 @@ UseDomains=no
     preview viewer exactly as before. Lifecycle batches carry the optional `name` too (and its
     INFO line `name=<name>`, `-` without one).
   - NEW `GET /api/panels` answers `{panels: [{panel, name?, client, ageMs, visible, wsOpen,
-    live}]}`: every page heard in the last 10 minutes (memory only, at most 64), most recent
-    first. `live` = a beat younger than 10 s from a visible page.
+    live}]}`: every page heard in the last 10 minutes (memory only, at most 64, at most 8 per
+    client), most recent first, kept per (client, page): another host posting a page's id makes
+    its own entry. `live` = a beat younger than 10 s from a visible page.
   - `GET /api/status` gains `panels: {<name>: {live, obs?}}`: NAMED panels only (several pages of
     one name: live if any is), plus every configured `[[panel]]` that watches an OBS. Always
     present on the service (`{}` when nothing is named); the relay's `/api/status` has no
@@ -695,12 +696,18 @@ UseDomains=no
     shutter?, kelvin?, tint?}}}]}`. `PUT /api/presets/<name>` saves the CURRENT values of every
     camera the service sees online (a camera not reporting is left out and named in `missing`)
     -> `{saved, overwritten, missing}`. `DELETE /api/presets/<name>` -> `{deleted}`.
-    `POST /api/presets/<name>/recall {all: bool, cameras: [ids], confirmPgm: [ids]}` writes each
-    target camera its OWN stored values through `PUT /api/params` on its relay (the same write as
-    a panel press) -> `{preset, results: [{id, outcome: applied|partial|skipped|failed, skip?,
-    skipped?, notApplied?, reason?}]}`. A camera in PGM (tally) gets everything but its aperture
-    unless `confirmPgm` names it. A refusal is 200 `{"error": "invalid-name"|"not-found"|"full"|
-    "no-values"|"no-targets"}`; a failed file write 500 `{"error": "write"}`.
+    `POST /api/presets/<name>/recall {all: bool, cameras: [ids], confirmPgm: [ids],
+    onlyAperture: bool}` (the body read as JSON whatever its content type, at most 64 cameras)
+    writes each target camera its OWN stored values through `PUT /api/params` on its relay (the
+    same write as a panel press) -> `{preset, results: [{id, outcome:
+    applied|partial|skipped|failed, skip?, skipped?: [{key: "aperture", reason:
+    pgm|tally-unknown|no-grid}], notApplied?, apertureRounded?: {stored, written}, reason?}]}`.
+    A camera in PGM (tally) gets everything but its aperture unless `confirmPgm` names it; while
+    a configured `[tally]` is failing or has lost OBS, EVERY camera's aperture waits for
+    `confirmPgm` (`tally-unknown`). `onlyAperture` writes the iris alone (the panel's confirm).
+    The f-number goes onto the camera's nearest listed stop; another stop than the stored one is
+    `partial` with `apertureRounded`. A refusal is 200 `{"error": "invalid-name"|"not-found"|
+    "full"|"no-values"|"no-targets"|"malformed"}`; a failed file write 500 `{"error": "write"}`.
   - The NEW file `bkshading-presets.json` lives next to `--layout-file`, else next to `--config`
     (`--presets-file` moves it; none of the three = memory only). For camera-box: the strih unit's
     state directory gets one more file the service writes; nothing to provision.

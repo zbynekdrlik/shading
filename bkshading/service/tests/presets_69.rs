@@ -15,8 +15,8 @@ use bkshading::preview::store::PreviewStore;
 use bkshading::registry::RelayRegistry;
 use bkshading_proto::preset::{PresetList, PresetRefusal, PresetValues};
 use bkshading_proto::wire::{
-    Aggregate, CameraCaps, CameraView, ControlStatus, FpsSync, RelayState, SetRequest,
-    ShadingParams, Tally, Transport,
+    Aggregate, CameraCaps, CameraView, ControlStatus, FpsSync, RelayState, ShadingParams, Tally,
+    Transport,
 };
 use serde_json::{json, Value};
 
@@ -127,7 +127,11 @@ impl Rig {
 }
 
 async fn serve(addresses: &[(&str, &str)], store: PresetStore) -> Rig {
-    let mut toml = String::from("bind = \"127.0.0.1:0\"\n");
+    serve_with(addresses, store, "").await
+}
+
+async fn serve_with(addresses: &[(&str, &str)], store: PresetStore, extra: &str) -> Rig {
+    let mut toml = format!("bind = \"127.0.0.1:0\"\n{extra}\n");
     for (id, address) in addresses {
         toml.push_str(&format!(
             "\n[[camera]]\nid = \"{id}\"\nlabel = \"{id}\"\ntransport = \"cambox-relay\"\naddress = \"{address}\"\n"
@@ -428,15 +432,88 @@ fn a_failed_write_keeps_the_stored_presets() {
     assert!(store.list().presets.is_empty());
 }
 
-#[test]
-fn set_request_is_still_the_panel_write_shape() {
-    // The recall writes the panel's own SetRequest: an older relay parses every field it knows.
-    let w = SetRequest {
-        aperture_norm: Some(0.5),
-        iso: Some(400),
-        ..Default::default()
-    };
-    let v = serde_json::to_value(&w).unwrap();
-    assert_eq!(v["apertureNorm"], 0.5);
-    assert_eq!(v["iso"], 400);
+#[tokio::test]
+async fn a_body_that_is_not_a_recall_is_refused_in_the_body() {
+    let rig = serve(
+        &[("cam1", "127.0.0.1:9")],
+        PresetStore::with_list(None, Default::default()),
+    )
+    .await;
+    rig.set_views(vec![view("cam1", state(true, 4.0, 400), None)]);
+    call(
+        reqwest::Method::PUT,
+        format!("http://{}/api/presets/A", rig.addr),
+        None,
+    )
+    .await;
+    let http = reqwest::Client::new();
+    for body in ["garbage", "{\"all\": 3}"] {
+        let r = http
+            .post(format!("http://{}/api/presets/A/recall", rig.addr))
+            .header("content-type", "text/plain")
+            .body(body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 200, "never a 4xx");
+        let v: Value = r.json().await.unwrap();
+        assert_eq!(v["error"], "malformed", "{body}");
+    }
+    // text/plain with a good body is a recall like any other.
+    let r = http
+        .post(format!("http://{}/api/presets/A/recall", rig.addr))
+        .header("content-type", "text/plain")
+        .body("{\"cameras\": [\"cam9\"]}")
+        .send()
+        .await
+        .unwrap();
+    let v: Value = r.json().await.unwrap();
+    assert_eq!(v["results"][0]["skip"], "unknown-camera");
+}
+
+#[tokio::test]
+async fn a_configured_tally_that_is_not_known_holds_every_iris() {
+    let (w1, w2): (Writes, Writes) = Default::default();
+    let a1 = relay(w1.clone(), vec![]).await;
+    let a2 = relay(w2.clone(), vec![]).await;
+    // A tally url nothing answers: the service never learns the tally.
+    let rig = serve_with(
+        &[("cam1", &a1), ("cam2", &a2)],
+        PresetStore::with_list(None, Default::default()),
+        "[tally]\nurl = \"http://127.0.0.1:9/state\"",
+    )
+    .await;
+    rig.set_views(vec![
+        view("cam1", state(true, 4.0, 400), None),
+        view("cam2", state(true, 8.0, 800), None),
+    ]);
+    call(
+        reqwest::Method::PUT,
+        format!("http://{}/api/presets/A", rig.addr),
+        None,
+    )
+    .await;
+    let (_, ans) = call(
+        reqwest::Method::POST,
+        format!("http://{}/api/presets/A/recall", rig.addr),
+        Some(json!({"all": true, "confirmPgm": ["cam2"]})),
+    )
+    .await;
+    assert_eq!(ans["results"][0]["skipped"][0]["reason"], "tally-unknown");
+    assert_eq!(w1.lock().unwrap()[0]["apertureNorm"], Value::Null);
+    assert_eq!(w1.lock().unwrap()[0]["iso"], 400);
+    assert_eq!(ans["results"][1]["outcome"], "applied", "cam2 confirmed");
+    assert_eq!(w2.lock().unwrap()[0]["apertureNorm"], 1.0);
+
+    // The confirm button: iris only.
+    let (_, ans) = call(
+        reqwest::Method::POST,
+        format!("http://{}/api/presets/A/recall", rig.addr),
+        Some(json!({"cameras": ["cam1"], "confirmPgm": ["cam1"], "onlyAperture": true})),
+    )
+    .await;
+    assert_eq!(ans["results"][0]["outcome"], "applied");
+    let last = w1.lock().unwrap()[1].clone();
+    assert_eq!(last["apertureNorm"], 1.0 / 3.0);
+    assert_eq!(last["iso"], Value::Null, "only the iris");
 }
