@@ -634,3 +634,52 @@ fn an_older_running_record_does_not_prove_the_pair_request_arrived_45() {
     let failed = pairing("failed", Some("rejected"), 10);
     assert!(pair_request_seen(&failed, 50.0));
 }
+
+/// shading#45 (live cam4-shading 16.12.2026: two PIN posts 1.7 s apart for one code): once a
+/// code is out for the relay's wait, neither a second tap nor Enter sends again; a restart of an
+/// ended pairing is still offered, and so is a code the relay refused.
+#[test]
+fn a_code_goes_once_per_wait_45() {
+    let waiting = pairing("waiting-for-pin", None, 0);
+    let failed = pairing("failed", Some("other"), 0);
+    assert_eq!(
+        pair_send_once(Some(&waiting), "123456", false, false),
+        PairSend::Pin
+    );
+    // Sent: the panel's state still reads waiting-for-pin until the next push, the button waits.
+    assert_eq!(
+        pair_send_once(Some(&waiting), "123456", false, true),
+        PairSend::Wait
+    );
+    assert_eq!(
+        pair_send_once(Some(&waiting), "654321", false, true),
+        PairSend::Wait,
+        "another code for the same wait waits too"
+    );
+    // The pairing ended: starting it again is the operator's way on.
+    assert_eq!(
+        pair_send_once(Some(&failed), "123456", false, true),
+        PairSend::Restart
+    );
+    // Fewer digits and a request on its way are unchanged.
+    assert_eq!(
+        pair_send_once(Some(&waiting), "1234", false, false),
+        PairSend::Wait
+    );
+    assert_eq!(pair_send_once(None, "123456", true, false), PairSend::Wait);
+}
+
+#[test]
+fn only_a_code_the_relay_took_stays_out_45() {
+    assert!(code_still_out(Some(&BleActionAnswer::ok())));
+    assert!(!code_still_out(Some(&BleActionAnswer::refused(
+        BleRefusal::NotWaitingForPin
+    ))));
+    assert!(!code_still_out(Some(&BleActionAnswer::refused(
+        BleRefusal::BadPin
+    ))));
+    assert!(
+        !code_still_out(None),
+        "no answer: the operator may send again"
+    );
+}

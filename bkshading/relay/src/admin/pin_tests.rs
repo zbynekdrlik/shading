@@ -46,7 +46,11 @@ fn a_second_pin_while_one_is_queued_is_refused_and_never_replaces_it_45() {
         send(&admin, "123456"),
         (409, Some(BleRefusal::NotWaitingForPin))
     );
-    assert_eq!(admin.shared.lock().pin, Some(654_321), "the first PIN stays queued");
+    assert_eq!(
+        admin.shared.lock().pin,
+        Some(654_321),
+        "the first PIN stays queued"
+    );
     // The same code twice (a double tap) is refused the same way.
     assert_eq!(
         send(&admin, "654321"),
@@ -71,5 +75,9 @@ fn a_pin_after_the_wait_took_one_is_refused_45() {
         send(&admin, "123456"),
         (409, Some(BleRefusal::NotWaitingForPin))
     );
-    assert_eq!(admin.shared.lock().pin, None, "nothing queued behind the taken PIN");
+    assert_eq!(
+        admin.shared.lock().pin,
+        None,
+        "nothing queued behind the taken PIN"
+    );
 }
