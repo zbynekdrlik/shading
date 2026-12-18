@@ -392,3 +392,23 @@ fn panel_tables_are_checked_at_load() {
         assert!(ServiceConfig::from_toml_str(bad).is_err(), "{bad}");
     }
 }
+
+#[test]
+fn a_lifecycle_batch_keeps_the_panel_name() {
+    use bkshading_proto::lifecycle::{LifecycleBatch, LifecycleEvent, LifecycleKind};
+    let log = bkshading::lifecycle::LifecycleLog::new();
+    let batch = LifecycleBatch {
+        panel: "000000ffffff".into(),
+        name: Some("Grading-PP".into()),
+        age_ms: Some(10),
+        events: vec![LifecycleEvent {
+            kind: LifecycleKind::Start,
+            age_ms: 1,
+            seq: 1,
+            stalled_ms: None,
+            wall_gap_ms: None,
+        }],
+    };
+    log.record(&batch, "10.0.0.5", 1_000);
+    assert_eq!(log.list().events[0].name.as_deref(), Some("grading-pp"));
+}

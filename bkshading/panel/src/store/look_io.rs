@@ -23,7 +23,8 @@ fn storage() -> Option<web_sys::Storage> {
     }
 }
 
-fn read(key: &str) -> Option<String> {
+/// The stored value of `key` (none when missing or unreadable).
+pub fn read(key: &str) -> Option<String> {
     match storage()?.get_item(key) {
         Ok(v) => v,
         Err(e) => {
@@ -48,6 +49,16 @@ pub fn save(key: &str, word: &str) {
     };
     if let Err(e) = s.set_item(key, word) {
         leptos::logging::log!("[look] cannot store {key}={word}: {e:?}");
+    }
+}
+
+/// Forgets `key` on this device.
+pub fn remove(key: &str) {
+    let Some(s) = storage() else {
+        return;
+    };
+    if let Err(e) = s.remove_item(key) {
+        leptos::logging::log!("[look] cannot remove {key}: {e:?}");
     }
 }
 

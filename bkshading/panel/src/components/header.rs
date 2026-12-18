@@ -193,6 +193,17 @@ pub fn Header() -> impl IntoView {
                 </button>
                 <div class="seg" role="group" aria-label="Rozloženie" data-role="layout-pill">{layouts}</div>
                 <div class="seg" role="group" aria-label="Režim" data-role="mode-pill">{modes}</div>
+                // shading#69: the preset dialog.
+                <button
+                    type="button"
+                    class="presets-key"
+                    data-role="presets-open"
+                    aria-haspopup="dialog"
+                    title="Presety: uložiť a vyvolať hodnoty kamier"
+                    on:click=move |_| store.presets_open.set(true)
+                >
+                    "Presety"
+                </button>
                 <button
                     type="button"
                     class="arrange-key iconbtn"

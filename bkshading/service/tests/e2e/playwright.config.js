@@ -30,6 +30,10 @@ const FRESH_SVC_PORT = 8787;
 // USB-C / Bluetooth switch and the web pairing (bluetooth.spec.js).
 const BLE_STUB_PORT = 8778;
 const BLE_SVC_PORT = 8779;
+// shading#69: a service with three cameras, each on its OWN write-applying stub relay, for the
+// presets (presets.spec.js); the first stub also serves the tally.
+const PRESET_STUB_PORTS = [8772, 8773, 8774];
+const PRESET_SVC_PORT = 8775;
 const LAYOUT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "bkshading-e2e-layout-"));
 const layout = (name) => path.join(LAYOUT_DIR, `${name}.json`);
 // shading#43: each instance its own usage log (the default would be ONE file beside every layout).
@@ -45,6 +49,7 @@ const arrangeConfig = path.resolve(__dirname, "e2e-arrange-config.toml");
 const registerNextConfig = path.resolve(__dirname, "e2e-register-next-config.toml");
 const freshConfig = path.resolve(__dirname, "e2e-fresh-config.toml");
 const bleConfig = path.resolve(__dirname, "e2e-ble-config.toml");
+const presetsConfig = path.resolve(__dirname, "e2e-presets-config.toml");
 
 module.exports = defineConfig({
   testDir: ".",
@@ -109,6 +114,18 @@ module.exports = defineConfig({
     {
       command: `${BIN} --config ${bleConfig} --layout-file ${layout("ble")} --usage-file ${usage("ble")}`,
       url: `http://127.0.0.1:${BLE_SVC_PORT}/api/version`,
+      reuseExistingServer: false,
+      timeout: 30000,
+    },
+    ...PRESET_STUB_PORTS.map((port) => ({
+      command: `python3 ${stub} --port ${port} --apply-writes --apply-aperture`,
+      url: `http://127.0.0.1:${port}/__recorded`,
+      reuseExistingServer: false,
+      timeout: 20000,
+    })),
+    {
+      command: `${BIN} --config ${presetsConfig} --layout-file ${layout("presets")} --usage-file ${usage("presets")}`,
+      url: `http://127.0.0.1:${PRESET_SVC_PORT}/api/version`,
       reuseExistingServer: false,
       timeout: 30000,
     },

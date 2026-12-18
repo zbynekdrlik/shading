@@ -107,6 +107,7 @@ fn seq_ev(kind: LifecycleKind, seq: u64) -> LifecycleEvent {
 
 fn batch(panel: &str, events: Vec<LifecycleEvent>) -> LifecycleBatch {
     LifecycleBatch {
+        name: None,
         panel: panel.into(),
         age_ms: None,
         events,
@@ -124,6 +125,7 @@ async fn a_beacon_batch_is_logged_per_event_and_listed() {
     let url = format!("http://{addr}{LIFECYCLE_URL}");
 
     let body = serde_json::to_string(&LifecycleBatch {
+        name: None,
         panel: "0f3a9c".into(),
         age_ms: Some(60_000),
         events: vec![
@@ -236,6 +238,7 @@ fn the_list_keeps_the_last_200_events_oldest_first() {
     for panel in ["one", "two"] {
         log.record(
             &LifecycleBatch {
+                name: None,
                 panel: panel.into(),
                 age_ms: None,
                 events: events.clone(),

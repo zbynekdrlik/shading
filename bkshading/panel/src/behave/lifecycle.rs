@@ -129,10 +129,12 @@ impl LifecycleQueue {
     }
 }
 
-/// The `POST /api/panel/lifecycle` body of `events` from `panel`, sent at page age `age_ms`.
-pub fn body(panel: &str, age_ms: u64, events: Vec<LifecycleEvent>) -> String {
+/// The `POST /api/panel/lifecycle` body of `events` from `panel` (named `name`, shading#68), sent
+/// at page age `age_ms`.
+pub fn body(panel: &str, name: Option<&str>, age_ms: u64, events: Vec<LifecycleEvent>) -> String {
     serde_json::to_string(&LifecycleBatch {
         panel: panel.to_string(),
+        name: name.map(str::to_string),
         age_ms: Some(age_ms),
         events,
     })
@@ -391,7 +393,7 @@ mod tests {
         assert_eq!(panel_id(0.0, 1.0), "000000ffffff");
         let mut q = LifecycleQueue::default();
         q.push(LifecycleKind::Stall, 30_000, Some((12_000, 12_004)));
-        let b = parse_batch(&body(&id, 31_000, q.start_send().unwrap())).unwrap();
+        let b = parse_batch(&body(&id, None, 31_000, q.start_send().unwrap())).unwrap();
         assert_eq!(b.panel, id);
         assert_eq!(b.age_ms, Some(31_000));
         assert_eq!(b.events[0].stalled_ms, Some(12_000));

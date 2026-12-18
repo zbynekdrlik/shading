@@ -5,5 +5,6 @@ pub mod bluetooth;
 pub mod camera_block;
 pub mod control_info;
 pub mod header;
+pub mod presets;
 pub mod preview;
 pub mod stepper_row;

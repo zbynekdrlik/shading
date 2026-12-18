@@ -1,0 +1,27 @@
+# bkshading service config for the shading#69 presets E2E (presets.spec.js). Three cameras, each on
+# its OWN write-applying stub relay (--apply-writes --apply-aperture), so every camera has its own
+# values and a recall can be read back per camera. The tally comes from the first stub's `/tally`
+# (POST /__tally {"pgm": N} puts camN in program). playwright.config.js gives the instance a fresh
+# --layout-file (the presets file goes beside it).
+bind = "127.0.0.1:8775"
+
+[tally]
+url = "http://127.0.0.1:8772/tally"
+
+[[camera]]
+id = "cam1"
+label = "Cam 1"
+transport = "cambox-relay"
+address = "127.0.0.1:8772"
+
+[[camera]]
+id = "cam2"
+label = "Cam 2"
+transport = "cambox-relay"
+address = "127.0.0.1:8773"
+
+[[camera]]
+id = "cam4"
+label = "Cam 4"
+transport = "cambox-relay"
+address = "127.0.0.1:8774"

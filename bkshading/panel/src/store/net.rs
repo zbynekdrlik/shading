@@ -40,14 +40,28 @@ pub fn page_visible() -> bool {
         .is_none_or(|d| d.visibility_state() != web_sys::VisibilityState::Hidden)
 }
 
-/// Tells the service a visible panel watches the previews (`POST /api/preview/viewer`,
-/// shading#19), so it keeps the NDI receivers connected. A hidden page says nothing.
-fn announce_viewer() {
+/// The panel's beat (`POST /api/preview/viewer`, shading#19 + shading#68): the page's id, name,
+/// visibility and socket. The service keeps the NDI receivers connected while a VISIBLE panel
+/// beats, and lists the panel for `/api/panels` and `/api/status`. Sent every `VIEWER_MS` while
+/// visible (a hidden page stays quiet, shading#19) and at once on every visibility change, so a
+/// page going hidden says so once, at once.
+fn announce_viewer(store: Store) {
     if !page_visible() {
         return;
     }
-    spawn_local(async {
-        if let Err(e) = fetch("POST", "/api/preview/viewer", None, None).await {
+    send_beat(store);
+}
+
+/// One beat, whatever the visibility.
+fn send_beat(store: Store) {
+    let body = crate::behave::presence::beat_body(
+        &super::lifecycle_io::panel(),
+        super::presence_io::name().as_deref(),
+        page_visible(),
+        store.ws_open.try_get_untracked().unwrap_or(false),
+    );
+    spawn_local(async move {
+        if let Err(e) = fetch("POST", "/api/preview/viewer", Some(body), None).await {
             leptos::logging::log!("[preview] viewer call failed: {e}");
         }
     });
@@ -372,15 +386,15 @@ pub fn start(store: Store) {
         move || store.now.set(now_ms()),
         Duration::from_millis(u64::from(conn::TICK_MS)),
     );
-    // shading#19: the preview receivers run only while a visible panel says so; a page that
-    // becomes visible says it at once (the first picture follows the connect).
-    announce_viewer();
+    // shading#19 + #68: the beat; the preview receivers run only while a visible panel beats, and
+    // a visibility change is said at once (the first picture follows the connect).
+    announce_viewer(store);
     set_interval(
-        announce_viewer,
+        move || announce_viewer(store),
         Duration::from_millis(u64::from(crate::behave::preview::VIEWER_MS)),
     );
     if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
-        let on_change = Closure::<dyn Fn()>::new(announce_viewer);
+        let on_change = Closure::<dyn Fn()>::new(move || send_beat(store));
         let _ = doc.add_event_listener_with_callback(
             "visibilitychange",
             on_change.as_ref().unchecked_ref(),
