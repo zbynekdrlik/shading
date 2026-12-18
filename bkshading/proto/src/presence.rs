@@ -38,7 +38,7 @@ pub fn clean_panel_name(raw: &str) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
-/// A panel's beat (`POST /api/preview/viewer` body, since v0.2.37). An older panel sends no body
+/// A panel's beat (`POST /api/preview/viewer` body, since v0.2.38). An older panel sends no body
 /// at all; the service then counts it as a preview viewer only.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

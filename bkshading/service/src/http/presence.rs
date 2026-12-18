@@ -12,7 +12,7 @@ use crate::presence::PresenceTable;
 use crate::preview::store::wall_clock_ms;
 
 /// `POST /api/preview/viewer` (shading#19, shading#68): a panel's 2 s beat. The body (since
-/// v0.2.37) is a [`bkshading_proto::presence::PanelBeat`]: the page's id, name, visibility and
+/// v0.2.38) is a [`bkshading_proto::presence::PanelBeat`]: the page's id, name, visibility and
 /// socket, kept for `GET /api/panels` and `/api/status`. A VISIBLE beat, or an older panel's empty
 /// body, counts as a preview viewer (the NDI receivers connect only while someone can see the
 /// pictures). Always `204`: a refused beat is logged, never a 4xx (Chromium logs those).
