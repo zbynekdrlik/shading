@@ -242,13 +242,19 @@ bkshading_sbc_bluez_package() { printf '%s\n' bluez; }
 bkshading_sbc_bluetooth_unit() { printf '%s\n' bluetooth.service; }
 bkshading_sbc_bluetooth_state_dir() { printf '%s\n' /var/lib/bluetooth; }
 
-# Debian's bluetooth.service has ProtectSystem=strict: bluetoothd then holds its own read-only bind mount
-# of /var/lib/bluetooth in a private mount namespace, which the relay's `mount -o remount,rw /` window
-# never reaches, so the pairing ends BondNotStored (shading#45, live-proven on cam3-shading 15.12.2026).
-# `full` keeps /usr, /boot and /etc read-only for it but gives /var no mount of its own. A write probe from
-# the host passes either way; only one inside bluetoothd's namespace (`nsenter -t <pid> -m`) proves it.
+# Debian's bluetooth.service has ProtectSystem=strict + StateDirectory=bluetooth: systemd gives bluetoothd a
+# private mount namespace and bind-mounts /var/lib/bluetooth into it at START, with the root's ro flag of
+# that moment. Every boot starts it on the read-only root, so the relay's `mount -o remount,rw /` window
+# never reaches that mount and the pairing ends BondNotStored (`store_services() ... Failed to create
+# file`; shading#45, live cam3-shading 15.12. and cam4-shading 16.12.2026). The first drop-in
+# (`ProtectSystem=full`) kept the namespace and with it the read-only StateDirectory mount: inside it
+# `findmnt /var/lib/bluetooth` read `ro,nosuid`. So the drop-in removes the namespace altogether
+# (design 7782210354, approach 1): no ProtectSystem, ProtectHome or PrivateTmp, and StateDirectory is
+# then the plain host path the rw window reaches. The board's root is read-only anyway; the sandbox is
+# given up on a single-purpose appliance. A write probe from the host passes either way; only
+# bluetoothd's own mount namespace (--check: the same as PID 1's) proves it.
 bkshading_sbc_bluetooth_dropin_path() { printf '%s\n' bluetooth.service.d/bkshading-bond-storage.conf; }
-bkshading_sbc_bluetooth_dropin_text() { printf '%s\n' '[Service]' 'ProtectSystem=full'; }
+bkshading_sbc_bluetooth_dropin_text() { printf '%s\n' '[Service]' 'ProtectSystem=no' 'ProtectHome=no' 'PrivateTmp=no'; }
 
 # bkshading_sbc_bluez_installed DPKG_QUERY -> rc 0 when dpkg says the bluez package is installed.
 bkshading_sbc_bluez_installed() {
@@ -291,19 +297,44 @@ bkshading_sbc_bluetooth_install() {
     { mkdir -p "${dropin%/*}" && bkshading_sbc_bluetooth_dropin_text >"$dropin.new" \
       && chmod 0644 "$dropin.new" && mv -fT "$dropin.new" "$dropin"; } \
       || { rm -f "$dropin.new"; echo "ERROR: could not write $dropin" >&2; return 1; }
-    echo "  wrote $dropin (ProtectSystem=full: bluetoothd can store a bond in the relay's rw window)"
+    echo "  wrote $dropin (no private mount namespace for bluetoothd: it stores a bond in the relay's rw window; active from the next boot, bluetoothd is not restarted)"
   fi
   "$systemctl" enable "$unit" || { echo "ERROR: systemctl enable $unit failed" >&2; return 1; }
   echo "  enabled $unit (NOT started -- reboot to take effect; the relay pairs through it)"
 }
 
-# bkshading_sbc_bluetooth_check SYSTEMCTL DPKG_QUERY FINDMNT UNIT_DIR -> an OK row, or a FAIL row on stderr,
-# for each of: bluez installed, bluetooth.service enabled, the bond-storage drop-in byte-identical, the
-# mount holding /var/lib/bluetooth (`findmnt --target`)
-# keeps a bond across a reboot. rc 1 on any FAIL. bluetoothd's ACTIVE state is not graded (enable-only; the
-# relay's RelayState.bluetooth.supported shows it live).
+# bkshading_sbc_bluetooth_ns_row SYSTEMCTL PROC -> the live half of row (8) (shading#45): bluetoothd runs
+# (MainPID of bluetooth.service) in the HOST's mount namespace (`readlink PROC/<pid>/ns/mnt` = PID 1's),
+# so a pairing in the relay's rw window can store its bond. An OK row, or a FAIL row on stderr + rc 1:
+# bluetoothd not running, its namespace unreadable (--check runs as root), or its own namespace (the
+# drop-in is not active yet: reboot after --install). PROC is /proc, a fake tree in the tests.
+bkshading_sbc_bluetooth_ns_row() {
+  local systemctl="$1" proc="$2" unit pid own init
+  unit="$(bkshading_sbc_bluetooth_unit)"
+  pid="$("$systemctl" show -p MainPID --value "$unit" 2>/dev/null || true)"
+  if ! [[ "$pid" =~ ^[0-9]+$ ]] || [ "$pid" = 0 ]; then
+    echo "FAIL: bluetoothd is not running ($unit MainPID=${pid:-<none>}) -- the relay's Bluetooth needs it; reboot (the unit is enabled)" >&2
+    return 1
+  fi
+  own="$(readlink "$proc/$pid/ns/mnt" 2>/dev/null || true)"
+  init="$(readlink "$proc/1/ns/mnt" 2>/dev/null || true)"
+  if [ -z "$own" ] || [ -z "$init" ]; then
+    echo "FAIL: cannot read the mount namespace of bluetoothd (pid $pid) or PID 1 under $proc -- run --check as root" >&2
+    return 1
+  fi
+  if [ "$own" != "$init" ]; then
+    echo "FAIL: bluetoothd (pid $pid) runs in its own mount namespace ($own, PID 1: $init): a pairing cannot store its bond -- reboot after --install" >&2
+    return 1
+  fi
+  echo "OK: bluetoothd (pid $pid) shares the host's mount namespace (a pairing stores its bond in the relay's rw window)"
+}
+
+# bkshading_sbc_bluetooth_check SYSTEMCTL DPKG_QUERY FINDMNT UNIT_DIR PROC -> an OK row, or a FAIL row on
+# stderr, for each of: bluez installed, bluetooth.service enabled, the bond-storage drop-in
+# byte-identical, bluetoothd running in the host's mount namespace (bkshading_sbc_bluetooth_ns_row), the
+# mount holding /var/lib/bluetooth (`findmnt --target`) keeps a bond across a reboot. rc 1 on any FAIL.
 bkshading_sbc_bluetooth_check() {
-  local systemctl="$1" dpkg="$2" findmnt="$3" dropin="$4/" pkg unit dir en fs fail=0
+  local systemctl="$1" dpkg="$2" findmnt="$3" dropin="$4/" proc="$5" pkg unit dir en fs fail=0
   dropin+="$(bkshading_sbc_bluetooth_dropin_path)"
   pkg="$(bkshading_sbc_bluez_package)"
   unit="$(bkshading_sbc_bluetooth_unit)"
@@ -322,11 +353,12 @@ bkshading_sbc_bluetooth_check() {
     fail=1
   fi
   if [ "$(cat "$dropin" 2>/dev/null || true)" = "$(bkshading_sbc_bluetooth_dropin_text)" ]; then
-    echo "OK: $dropin (bluetoothd can store a bond in the relay's rw window)"
+    echo "OK: $dropin (no private mount namespace for bluetoothd)"
   else
     echo "FAIL: $dropin missing or differs (bluetoothd could not store the camera's bond) -- re-run --install" >&2
     fail=1
   fi
+  bkshading_sbc_bluetooth_ns_row "$systemctl" "$proc" || fail=1
   fs="$("$findmnt" -n -o FSTYPE --target "$dir" 2>/dev/null || true)"
   if bkshading_sbc_bt_state_fs_ok "$fs"; then
     echo "OK: $dir is on $fs (a Bluetooth bond the relay pairs survives the reboot)"

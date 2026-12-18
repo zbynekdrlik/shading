@@ -465,6 +465,9 @@ def _fake_systemctl(record_path, fail_on=None, disabled_units=(), failed_units=(
     # issue 808 --check masked rows: a unit this fake masked earlier answers like a real masked
     # unit ("masked", exit 1)
     masked = (f'if [ "$1" = "is-enabled" ] && grep -qxF "mask $2" "{record_path}"; then echo masked; exit 1; fi\n')
+    # shading#45: bluetoothd's MainPID (FAKE_BT_MAINPID, set by _run_provision; 0 = not running)
+    masked += ('if [ "$*" = "show -p MainPID --value bluetooth.service" ]; then '
+               'echo "${FAKE_BT_MAINPID:-0}"; exit 0; fi\n')
     with open(p, "w", encoding="utf-8") as f:
         f.write(
             "#!/usr/bin/env bash\n"
@@ -579,6 +582,11 @@ def _fake_mount(dirpath, record_path):
     return p
 
 
+# shading#45: the mount namespace links a fake /proc carries (`readlink /proc/<pid>/ns/mnt`)
+HOST_MNT_NS = "mnt:[4026531841]"
+PRIVATE_MNT_NS = "mnt:[4026532218]"
+
+
 def _sbc_paths(root):
     return {
         "fstab": os.path.join(root, "etc", "fstab"),
@@ -640,7 +648,7 @@ def _run_provision(mode, root, bin_machine=AARCH64, make_bin=True, net_ifaces=No
                    netplan_files=None, net_state=None, disabled_units=(), netplan_other=None,
                    env_extra=None, ju_present=True, stdin_text=None, stdin=None,
                    bluez_present=True, udc=("musb-hdrc.4.auto",), swap_active=True,
-                   failed_units=()):
+                   failed_units=(), bt_mainpid="4242", bt_mnt_ns=HOST_MNT_NS):
     sysd = os.path.join(root, "systemd-system")
     binp = os.path.join(root, "bin", "bkshading-relay")
     calls = os.path.join(root, "systemctl-calls.log")
@@ -714,6 +722,19 @@ def _run_provision(mode, root, bin_machine=AARCH64, make_bin=True, net_ifaces=No
     os.makedirs(paths["udc"])
     for name in udc:
         os.makedirs(os.path.join(paths["udc"], name))
+    # shading#45: a fake /proc with PID 1's and bluetoothd's mount namespace links (readlink only;
+    # `None` = no ns link, an unreadable namespace)
+    proc = os.path.join(root, "fake-proc")
+    shutil.rmtree(proc, ignore_errors=True)
+    for pid, ns in (("1", HOST_MNT_NS), (bt_mainpid, bt_mnt_ns)):
+        if pid and pid != "0" and ns is not None:
+            os.makedirs(os.path.join(proc, pid, "ns"), exist_ok=True)
+            link = os.path.join(proc, pid, "ns", "mnt")
+            if not os.path.lexists(link):
+                os.symlink(ns, link)
+                # the link's target exists, so a walk over the test root can open it (the real
+                # ns link is a magic link; only its text, readlink, is read)
+                open(os.path.join(proc, pid, "ns", ns), "w").close()
     timedatectl, apt_get, dpkg_query = _fake_board_tools(tools, paths["apt_log"], paths["ju_bin"],
                                                          paths["bluez_marker"])
     env = dict(
@@ -754,6 +775,8 @@ def _run_provision(mode, root, bin_machine=AARCH64, make_bin=True, net_ifaces=No
         BKSHADING_SBC_UDC_SYSFS=paths["udc"],
         BKSHADING_SBC_SWAPON=swapon,
         BKSHADING_SBC_SWAP_DIR=os.path.join(root, "usr", "local", "sbin"),
+        BKSHADING_SBC_PROC=proc,
+        FAKE_BT_MAINPID=bt_mainpid,
     )
     env.update(env_extra or {})
     # issue 1595: --wifi-add reads the new WiFi on stdin (stdin_text), or a test hands it a tty (stdin)

@@ -383,6 +383,17 @@ USB-C, so that ONE handheld's Orange Pi relay talks to the camera over Bluetooth
   `/var/lib/bluetooth/<adapter>` BEFORE asking the PIN and fails after pairing unless the device
   `info` has a `[LongTermKey]` `Key=` (`bond_stored`). Never restart bluetoothd on a box whose
   bond is only in memory: the bond is gone. Pairing needs the Orange within ~30 cm of the camera.
+  **The rw window must reach bluetoothd's own view of the root (shading#45, v0.2.34).** Debian's
+  unit (`ProtectSystem=strict` + `StateDirectory=bluetooth`) bind-mounts `/var/lib/bluetooth` into
+  bluetoothd's private mount namespace at START with the root's ro flag; every boot starts it on the
+  ro root, so the relay's host `remount,rw /` never reached that mount and the pairing ended
+  `BondNotStored` (`store_services() ... Failed to create file`), also with the first drop-in
+  `ProtectSystem=full` (namespace kept; inside it `findmnt /var/lib/bluetooth` = `ro,nosuid`). The SBC
+  install's drop-in is now `ProtectSystem=no` `ProtectHome=no` `PrivateTmp=no` (no namespace, active
+  from the next boot, never a restart from `--install`), and `--check` row (8) compares bluetoothd's
+  `/proc/<pid>/ns/mnt` with PID 1's (`bkshading-sbc.md`). After `--install` a board pairs only after
+  its reboot. A bluetoothd restart inside a rw window also works (live 16.12.2026) but is not the
+  design: never on a box whose bond is only in memory.
 - **Web pairing + the USB-C/Bluetooth switch from the panel (v0.2.24, owner ROZHODNUTÉ
   14.12.2026: "vo webke zadáme heslo a bežíme").** No terminal ritual any more:
   - **Relay** `relay/src/admin.rs` (`BleAdmin`) + `relay/src/admin/rootfs.rs` (the seam):
