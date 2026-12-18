@@ -518,17 +518,17 @@ fn run_source_reports_why_it_ended_and_whether_it_stored_a_frame_3() {
     assert_eq!(end.error, "feed ended");
 }
 
-fn never_found(_: &str) -> anyhow::Result<Box<dyn PreviewSource>> {
+fn never_found(_: &str, _: &PreviewConfig) -> anyhow::Result<Box<dyn PreviewSource>> {
     anyhow::bail!("NDI source 'CAM9' not found within 5s")
 }
 
-fn found_then_broken(_: &str) -> anyhow::Result<Box<dyn PreviewSource>> {
+fn found_then_broken(_: &str, _: &PreviewConfig) -> anyhow::Result<Box<dyn PreviewSource>> {
     Ok(Box::new(BrokenFrames {
         answers: Vec::new(),
     }))
 }
 
-fn found_and_working(_: &str) -> anyhow::Result<Box<dyn PreviewSource>> {
+fn found_and_working(_: &str, _: &PreviewConfig) -> anyhow::Result<Box<dyn PreviewSource>> {
     Ok(Box::new(FastFeed {
         calls: 0,
         limit: 3,

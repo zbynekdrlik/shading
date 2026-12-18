@@ -455,7 +455,7 @@ unsafe impl Send for NdiPreviewSource {}
 impl NdiPreviewSource {
     /// Find `source_name` (substring match, e.g. `"CAM1 (usb)"`) and connect a LOWEST-bandwidth
     /// receiver. Bounded find (~5 s) so a missing source becomes an error the worker retries.
-    pub fn connect(source_name: &str) -> Result<Self> {
+    pub fn connect(source_name: &str, _fps: f64) -> Result<Self> {
         // Process-shared runtime (never a fresh per-connect load — see the module doc).
         let lib = NdiLib::shared()?;
 

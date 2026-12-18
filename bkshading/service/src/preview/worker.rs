@@ -21,8 +21,10 @@ use crate::preview::source::PreviewSource;
 use crate::preview::store::{wall_clock_ms, PreviewStore};
 use crate::preview::{PreviewConfig, PREVIEW_DEMAND_POLL_MS};
 
-/// A source builder: NDI-source-name → a boxed [`PreviewSource`] (or an error to retry).
-pub type SourceBuilder = fn(&str) -> anyhow::Result<Box<dyn PreviewSource>>;
+/// A source builder: NDI-source-name + the preview config → a boxed [`PreviewSource`] (or an
+/// error to retry). The config carries the preview rate the NDI snapshot cadence follows
+/// (shading#44).
+pub type SourceBuilder = fn(&str, &PreviewConfig) -> anyhow::Result<Box<dyn PreviewSource>>;
 
 /// Spawn the preview loop for one camera on its own OS thread. `build` selects the source
 /// (stub by default, real NDI with `--features ndi`) and is retried on failure.
@@ -118,7 +120,7 @@ pub fn cycle(
     if resumed {
         tracing::info!(cam = %cam_id, source = %source_name, "preview resumed: a viewer is back");
     }
-    match build(source_name) {
+    match build(source_name, cfg) {
         Ok(mut src) => {
             let was_failing = trouble.in_streak();
             if was_failing {

@@ -84,13 +84,19 @@ impl PreviewSource for StubSource {
 /// low bandwidth; a connect failure is propagated so the worker backs off and retries (a
 /// cambox NDI feed that comes and goes must self-heal) rather than silently faking a feed.
 #[cfg(not(feature = "ndi"))]
-pub fn build_default_source(source_name: &str) -> anyhow::Result<Box<dyn PreviewSource>> {
+pub fn build_default_source(
+    source_name: &str,
+    _cfg: &crate::preview::PreviewConfig,
+) -> anyhow::Result<Box<dyn PreviewSource>> {
     Ok(Box::new(StubSource::new(source_name)))
 }
 
 #[cfg(feature = "ndi")]
-pub fn build_default_source(source_name: &str) -> anyhow::Result<Box<dyn PreviewSource>> {
+pub fn build_default_source(
+    source_name: &str,
+    cfg: &crate::preview::PreviewConfig,
+) -> anyhow::Result<Box<dyn PreviewSource>> {
     Ok(Box::new(
-        crate::preview::ndi_source::NdiPreviewSource::connect(source_name)?,
+        crate::preview::ndi_source::NdiPreviewSource::connect(source_name, cfg.fps)?,
     ))
 }

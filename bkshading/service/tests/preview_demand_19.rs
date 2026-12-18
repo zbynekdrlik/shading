@@ -143,7 +143,7 @@ fn the_session_parks_when_the_viewer_leaves_19() {
 
 static BUILDS: AtomicU32 = AtomicU32::new(0);
 
-fn counted(_: &str) -> anyhow::Result<Box<dyn PreviewSource>> {
+fn counted(_: &str, _: &PreviewConfig) -> anyhow::Result<Box<dyn PreviewSource>> {
     BUILDS.fetch_add(1, Ordering::SeqCst);
     Ok(Box::new(SlowFeed {
         calls: 0,
@@ -232,7 +232,7 @@ async fn the_panel_viewer_call_wakes_the_previews_19() {
     assert!(store.wanted(wall_clock_ms()), "a visible panel is a viewer");
 }
 
-fn one_frame(_: &str) -> anyhow::Result<Box<dyn PreviewSource>> {
+fn one_frame(_: &str, _: &PreviewConfig) -> anyhow::Result<Box<dyn PreviewSource>> {
     Ok(Box::new(SlowFeed {
         calls: 0,
         limit: 1000,
