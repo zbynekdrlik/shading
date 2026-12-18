@@ -427,3 +427,59 @@ test("after the code the block reads pripája sa until the camera is linked (sha
   await expect(dot).toHaveClass(/\bon\b/);
   gate.assertClean();
 });
+
+test("the code goes to the Orange once: more taps and Enter send nothing until the relay answers the pairing (shading#45, live 16.12.2026)", async ({ page, request }) => {
+  // Live cam4-shading: one pairing got two PIN posts 1.7 s apart (both 202) and the camera refused.
+  // The 202 came back at once while the panel's state still read waiting-for-pin (the next push is
+  // ~2 s away), so the button was live again for a second tap.
+  const gate = consoleGate(page);
+  await page.goto(BLE_PANEL);
+  const dialog = await openBluetooth(page);
+  const k6 = row(dialog, POCKET_6K);
+  await k6.locator('[data-role="ble-camera-pick"]').click();
+  const strip = k6.locator('[data-role="ble-pair-strip"]');
+  await expect(strip.locator('[data-role="ble-pair-wait"]')).toContainText("Kamera čaká na kód ešte");
+  const send = strip.locator('[data-role="ble-pair-send"]');
+  const code = strip.locator('[data-role="ble-code"]');
+  await code.fill("123456");
+  await expect(send).toBeEnabled();
+  await send.click();
+  // The operator taps again and presses Enter while the panel still shows the camera waiting.
+  for (let i = 0; i < 6; i++) {
+    await send.click({ force: true });
+    await code.press("Enter");
+    await page.waitForTimeout(250);
+  }
+  await expect(send).toBeDisabled();
+  await expect(dialog.locator('[data-role="ble-status"]')).toHaveText(
+    "Orange sa reštartuje alebo neodpovedá, čakám…",
+    AFTER_RESTART
+  );
+  await expect(k6.locator('[data-role="ble-badge"]')).toHaveText("používa sa", AFTER_RESTART);
+  const pins = (await seen(request)).filter((c) => c[0] === "/api/ble/pin");
+  expect(pins).toEqual([["/api/ble/pin", { pin: "123456" }]]);
+  gate.assertClean();
+});
+
+test("a code the Orange refused can be sent again (shading#45)", async ({ page, request }) => {
+  const gate = consoleGate(page);
+  await page.goto(BLE_PANEL);
+  const dialog = await openBluetooth(page);
+  const k6 = row(dialog, POCKET_6K);
+  await k6.locator('[data-role="ble-camera-pick"]').click();
+  const strip = k6.locator('[data-role="ble-pair-strip"]');
+  await expect(strip.locator('[data-role="ble-pair-wait"]')).toContainText("Kamera čaká na kód ešte");
+  // The relay refuses the first PIN (409 not-waiting-for-pin) while the phase stays: nothing was
+  // taken, so the same code may go again.
+  await request.post(`${BLE_STUB}/__ble`, { data: { pinLate: true } });
+  const send = strip.locator('[data-role="ble-pair-send"]');
+  await strip.locator('[data-role="ble-code"]').fill("123456");
+  await send.click();
+  await expect(dialog.locator('[data-role="ble-note"]')).toHaveText("Kamera teraz kód nečaká. Spusti párovanie znova.");
+  await expect(send).toBeEnabled();
+  await send.click();
+  await expect(k6.locator('[data-role="ble-badge"]')).toHaveText("používa sa", AFTER_RESTART);
+  const pins = (await seen(request)).filter((c) => c[0] === "/api/ble/pin");
+  expect(pins).toHaveLength(2);
+  gate.assertClean();
+});

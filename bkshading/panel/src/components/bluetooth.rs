@@ -14,12 +14,13 @@ use leptos::task::spawn_local;
 
 use crate::behave::block::is_online;
 use crate::behave::bluetooth::{
-    answer_note, badge, camera_sub, camera_title, code_digits, configured_name, connect_text,
-    controls, dialog_state, dialog_title, link_state, own_pairing, pair_request_seen, pair_send,
-    paired_now, pairing_of, pairing_tone, pairing_wait_text, row_action, signal_bars, signal_title,
-    starts_connecting, usb_note, wrong_code, Action, Link, PairRequests, PairSend, RowAction, Tone,
-    AWAY_TEXT, CANCEL, CODE_CHANGES, CONNECT, DIALOG_SUB, PAIR_AND_CONNECT, PAIR_STEPS, RANGE_HINT,
-    RENAME_TITLE, SAVE, SCANNING, SCANNING_ROW, SCAN_AGAIN, TO_USB, WRONG_CODE,
+    answer_note, badge, camera_sub, camera_title, code_digits, code_still_out, configured_name,
+    connect_text, controls, dialog_state, dialog_title, link_state, own_pairing, pair_request_seen,
+    pair_send_once, paired_now, pairing_of, pairing_tone, pairing_wait_text, row_action,
+    signal_bars, signal_title, starts_connecting, usb_note, wrong_code, Action, Link, PairRequests,
+    PairSend, RowAction, Tone, AWAY_TEXT, CANCEL, CODE_CHANGES, CONNECT, DIALOG_SUB,
+    PAIR_AND_CONNECT, PAIR_STEPS, RANGE_HINT, RENAME_TITLE, SAVE, SCANNING, SCANNING_ROW,
+    SCAN_AGAIN, TO_USB, WRONG_CODE,
 };
 use crate::store::{net, Store};
 
@@ -48,6 +49,9 @@ struct Ui {
     pair_reqs: StoredValue<PairRequests>,
     /// The operator's code went to the running pairing (a `rejected` is then a wrong code).
     pin_sent: RwSignal<bool>,
+    /// A code went to the relay's current wait and was not refused: the button waits until the
+    /// pairing restarts or the row closes (`pair_send_once`, one code per wait, shading#45).
+    code_out: RwSignal<bool>,
     code: RwSignal<String>,
     /// The code shown is the one the camera refused (red until the operator edits it).
     code_bad: RwSignal<bool>,
@@ -150,6 +154,7 @@ impl Ui {
         self.pair_requested.set(true);
         self.pair_asked_at.set(net::perf_now());
         self.pin_sent.set(false);
+        self.code_out.set(false);
         let Some(id) = self.id() else {
             return;
         };
@@ -205,6 +210,7 @@ impl Ui {
         let requested = self.pair_requested.get_untracked();
         self.pair_requested.set(false);
         self.pin_sent.set(false);
+        self.code_out.set(false);
         // Also right after the request, before the relay's state reached the panel (~2 s):
         // the relay set `starting` before it answered, and a cancel is idempotent.
         let running = requested
@@ -266,6 +272,7 @@ pub fn BluetoothDialog() -> impl IntoView {
         pair_asked_at: RwSignal::new(0.0),
         pair_reqs: StoredValue::new(PairRequests::default()),
         pin_sent: RwSignal::new(false),
+        code_out: RwSignal::new(false),
         code: RwSignal::new(String::new()),
         code_bad: RwSignal::new(false),
         renaming: RwSignal::new(None),
@@ -516,13 +523,17 @@ fn CameraRow(ui: Ui, cam: BleCamera) -> impl IntoView {
     };
     let send_code = move |_| {
         let digits = ui.code.get_untracked();
-        match pair_send(
+        match pair_send_once(
             pairing().as_ref(),
             &digits,
             ui.pair_requested.get_untracked(),
+            ui.code_out.get_untracked(),
         ) {
             PairSend::Pin => {
+                // Out from this moment: a second tap or Enter before the answer sends nothing.
+                ui.code_out.set(true);
                 ui.code_bad.set(false);
+                leptos::logging::log!("[bluetooth] {}: code sent", address.get_value());
                 ui.act(
                     Action::Pin,
                     "POST",
@@ -530,8 +541,11 @@ fn CameraRow(ui: Ui, cam: BleCamera) -> impl IntoView {
                     serde_json::json!({ "pin": digits }),
                     // Only a code the relay took counts (a late one is refused 409).
                     move |a| {
-                        if a.is_some_and(|a| a.ok) {
+                        if a.as_ref().is_some_and(|a| a.ok) {
                             let _ = ui.pin_sent.try_set(true);
+                        }
+                        if !code_still_out(a.as_ref()) {
+                            let _ = ui.code_out.try_set(false);
                         }
                     },
                 );
@@ -687,7 +701,12 @@ fn CameraRow(ui: Ui, cam: BleCamera) -> impl IntoView {
                                 ui.sending.get()
                                     || !ui.live()
                                     || ui.code.with(|c| {
-                                        pair_send(pairing().as_ref(), c, ui.pair_requested.get())
+                                        pair_send_once(
+                                            pairing().as_ref(),
+                                            c,
+                                            ui.pair_requested.get(),
+                                            ui.code_out.get(),
+                                        )
                                     }) == PairSend::Wait
                             }
                             on:click=send_code

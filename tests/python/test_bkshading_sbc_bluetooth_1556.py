@@ -23,6 +23,7 @@ import pytest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from bkshading_sbc_fakes_808 import (
+    PRIVATE_MNT_NS,
     REPO,
     _read,
     _run_provision,
@@ -30,6 +31,16 @@ from bkshading_sbc_fakes_808 import (
 )
 
 BT_LIB = os.path.join(REPO, "scripts", "lib", "bkshading-sbc-bluetooth.sh")
+# shading#45 (design 7782210354): no private mount namespace for bluetoothd, so its StateDirectory is
+# the host path the relay's rw window reaches (ProtectSystem=full kept the namespace: BondNotStored)
+DROPIN = ("[Service]\nProtectSystem=no\nProtectHome=no\nPrivateTmp=no\nProtectKernelTunables=no\n"
+          "ProtectControlGroups=no\n")
+# The sandbox keys of bluez's own bluetooth.service (upstream src/bluetooth.service.in at 5.82, the
+# Debian trixie package; the same in Ubuntu 5.72) that each give the unit a private mount namespace
+# (systemd exec_needs_mount_namespace). The review of shading#45 found the first cut reset only three:
+# ProtectKernelTunables and ProtectControlGroups alone keep the namespace, so the bond stays unwritable.
+BLUEZ_MOUNT_NS_KEYS = ("ProtectHome", "ProtectSystem", "PrivateTmp", "ProtectKernelTunables",
+                       "ProtectControlGroups")
 CONTRACT = os.path.join(REPO, "docs", "CONTRACT.md")
 
 
@@ -71,7 +82,7 @@ def test_install_lets_bluetoothd_write_the_bond_in_the_relays_rw_window_45(tmp_p
     root = str(tmp_path)
     r, calls, _b = _run_provision("--install", root)
     assert r.returncode == 0, (r.stdout, r.stderr)
-    assert _read(_bond_dropin(root)) == "[Service]\nProtectSystem=full\n"
+    assert _read(_bond_dropin(root)) == DROPIN
     assert os.stat(_bond_dropin(root)).st_mode & 0o777 == 0o644
     # the drop-in is loaded by the daemon-reload of the install, after it was written; nothing restarts
     log = _read(calls).splitlines()
@@ -89,10 +100,10 @@ def test_install_rerun_keeps_the_bond_dropin_45(tmp_path):
     r, _c, _b = _run_provision("--install", root)
     assert r.returncode == 0, (r.stdout, r.stderr)
     assert "bkshading-bond-storage.conf already in place" in r.stdout, r.stdout
-    assert _read(_bond_dropin(root)) == "[Service]\nProtectSystem=full\n"
+    assert _read(_bond_dropin(root)) == DROPIN
 
 
-@pytest.mark.parametrize("text", [None, "[Service]\nProtectSystem=strict\n", ""])
+@pytest.mark.parametrize("text", [None, "[Service]\nProtectSystem=strict\n", "[Service]\nProtectSystem=full\n", ""])
 def test_check_fails_without_the_bond_storage_dropin_45(tmp_path, text):
     root = str(tmp_path)
     r, _c, _b = _run_provision("--install", root)
@@ -179,3 +190,77 @@ def test_the_check_reads_the_mount_holding_the_bond_dir_1556():
     text = _read(BT_LIB)
     assert re.search(r'-n -o FSTYPE --target "\$dir"', text), "the check must read the holding mount"
     assert "/var/lib/bluetooth" in text
+
+
+def test_check_passes_when_bluetoothd_shares_the_hosts_mount_namespace_45(tmp_path):
+    root = str(tmp_path)
+    assert _run_provision("--install", root)[0].returncode == 0
+    r, _c, _b = _run_provision("--check", root)
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert "OK: bluetoothd (pid 4242) shares the host's mount namespace" in r.stdout, r.stdout
+
+
+def test_check_fails_bluetoothd_in_its_own_mount_namespace_45(tmp_path):
+    # live cam4-shading 16.12.2026: the drop-in was there, bluetoothd (started on the ro root at boot)
+    # still ran in its own namespace with a read-only /var/lib/bluetooth: BondNotStored
+    root = str(tmp_path)
+    assert _run_provision("--install", root)[0].returncode == 0
+    r, _c, _b = _run_provision("--check", root, bt_mnt_ns=PRIVATE_MNT_NS)
+    assert r.returncode == 1, (r.stdout, r.stderr)
+    assert re.search(
+        r"FAIL: bluetoothd \(pid 4242\) runs in its own mount namespace \(mnt:\[4026532218\], PID 1: "
+        r"mnt:\[4026531841\]\): a pairing cannot store its bond -- reboot after --install",
+        r.stderr,
+    ), r.stderr
+    # the drop-in row itself stays OK: the namespace is the live half
+    assert re.search(r"OK: .*bkshading-bond-storage\.conf", r.stdout), r.stdout
+
+
+def test_check_fails_when_bluetoothd_is_not_running_45(tmp_path):
+    root = str(tmp_path)
+    assert _run_provision("--install", root)[0].returncode == 0
+    r, _c, _b = _run_provision("--check", root, bt_mainpid="0")
+    assert r.returncode == 1, (r.stdout, r.stderr)
+    assert "FAIL: bluetoothd is not running (bluetooth.service MainPID=0)" in r.stderr, r.stderr
+
+
+def test_check_fails_an_unreadable_namespace_45(tmp_path):
+    root = str(tmp_path)
+    assert _run_provision("--install", root)[0].returncode == 0
+    r, _c, _b = _run_provision("--check", root, bt_mnt_ns=None)
+    assert r.returncode == 1, (r.stdout, r.stderr)
+    assert "FAIL: cannot read the mount namespace of bluetoothd (pid 4242)" in r.stderr, r.stderr
+    assert "run --check as root" in r.stderr, r.stderr
+
+
+def test_the_check_reads_bluetoothds_main_pid_and_its_mount_namespace_45():
+    text = _read(BT_LIB)
+    assert '"$systemctl" show -p MainPID --value "$unit"' in text
+    assert 'readlink "$proc/$pid/ns/mnt"' in text and 'readlink "$proc/1/ns/mnt"' in text
+
+
+def test_the_rules_describe_the_namespace_free_dropin_45():
+    sbc = _read(os.path.join(REPO, ".claude", "rules", "bkshading-sbc.md"))
+    assert "`ProtectSystem=no` `ProtectHome=no` `PrivateTmp=no`" in sbc
+    assert "= `[Service]` `ProtectSystem=full`" not in sbc
+    main = _read(os.path.join(REPO, ".claude", "rules", "bkshading.md"))
+    assert "StateDirectory=bluetooth" in main
+
+
+def test_the_dropin_resets_every_mount_namespace_key_of_the_bluez_unit_45(tmp_path):
+    root = str(tmp_path)
+    assert _run_provision("--install", root)[0].returncode == 0
+    lines = _read(_bond_dropin(root)).splitlines()
+    assert lines[0] == "[Service]", lines
+    for key in BLUEZ_MOUNT_NS_KEYS:
+        assert f"{key}=no" in lines, (key, lines)
+
+
+def test_check_without_bluez_fails_once_not_again_for_bluetoothd_45(tmp_path):
+    root = str(tmp_path)
+    assert _run_provision("--install", root)[0].returncode == 0
+    os.remove(_sbc_paths(root)["bluez_marker"])
+    r, _c, _b = _run_provision("--check", root, bluez_present=False, bt_mainpid="0")
+    assert r.returncode == 1, (r.stdout, r.stderr)
+    assert "FAIL: bluez not installed" in r.stderr, r.stderr
+    assert "bluetoothd is not running" not in r.stderr, r.stderr

@@ -628,15 +628,28 @@ impl BleAdmin {
             .pairing
             .as_ref()
             .is_some_and(|p| p.phase == PairingPhase::WaitingForPin);
-        // A canceled pairing keeps `waiting-for-pin` until its job ends it: a PIN then is refused,
-        // never accepted and dropped.
-        if !waiting || g.cancel {
+        // One PIN per wait (shading#45, live 16.12.2026: two posts 1.7 s apart for one code, the
+        // second replaced the first and the camera refused): a PIN already queued for this wait
+        // stays, a second one is refused, and so is one after the wait took its PIN (the wait
+        // leaves `waiting-for-pin` under the same lock that takes it).
+        let past_wait = g
+            .pairing
+            .as_ref()
+            .is_some_and(|p| p.phase == PairingPhase::Checking);
+        let why = if g.pin.is_some() {
+            Some("pin: a PIN is already queued for this wait (the first one stays)")
+        } else if past_wait {
+            Some("pin: the pairing is past its PIN wait (it took a PIN, or the wait ran out)")
+        } else if !waiting || g.cancel {
+            // A canceled pairing keeps `waiting-for-pin` until its job ends it: a PIN then is
+            // refused, never accepted and dropped.
+            Some("pin: no pairing waits for one")
+        } else {
+            None
+        };
+        if let Some(why) = why {
             drop(g);
-            return refuse(
-                409,
-                BleRefusal::NotWaitingForPin,
-                "pin: no pairing waits for one",
-            );
+            return refuse(409, BleRefusal::NotWaitingForPin, why);
         }
         g.pin = Some(pin);
         drop(g);
@@ -953,3 +966,7 @@ fn refuse(status: u16, refusal: BleRefusal, why: &str) -> (u16, BleActionAnswer)
     tracing::warn!(status, ?refusal, why, "Bluetooth action refused");
     (status, BleActionAnswer::refused(refusal))
 }
+
+#[cfg(test)]
+#[path = "admin/pin_tests.rs"]
+mod pin_tests;

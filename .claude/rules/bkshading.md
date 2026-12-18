@@ -383,6 +383,18 @@ USB-C, so that ONE handheld's Orange Pi relay talks to the camera over Bluetooth
   `/var/lib/bluetooth/<adapter>` BEFORE asking the PIN and fails after pairing unless the device
   `info` has a `[LongTermKey]` `Key=` (`bond_stored`). Never restart bluetoothd on a box whose
   bond is only in memory: the bond is gone. Pairing needs the Orange within ~30 cm of the camera.
+  **The rw window must reach bluetoothd's own view of the root (shading#45, v0.2.34).** Debian's
+  unit (`ProtectSystem=strict` + `StateDirectory=bluetooth`) bind-mounts `/var/lib/bluetooth` into
+  bluetoothd's private mount namespace at START with the root's ro flag; every boot starts it on the
+  ro root, so the relay's host `remount,rw /` never reached that mount and the pairing ended
+  `BondNotStored` (`store_services() ... Failed to create file`), also with the first drop-in
+  `ProtectSystem=full` (namespace kept; inside it `findmnt /var/lib/bluetooth` = `ro,nosuid`). The SBC
+  install's drop-in now resets every mount-namespace key of bluez's unit (`ProtectSystem`,
+  `ProtectHome`, `PrivateTmp`, `ProtectKernelTunables`, `ProtectControlGroups` = `no`; no namespace, active
+  from the next boot, never a restart from `--install`), and `--check` row (8) compares bluetoothd's
+  `/proc/<pid>/ns/mnt` with PID 1's (`bkshading-sbc.md`). After `--install` a board pairs only after
+  its reboot. A bluetoothd restart inside a rw window also works (live 16.12.2026) but is not the
+  design: never on a box whose bond is only in memory.
 - **Web pairing + the USB-C/Bluetooth switch from the panel (v0.2.24, owner ROZHODNUTÉ
   14.12.2026: "vo webke zadáme heslo a bežíme").** No terminal ritual any more:
   - **Relay** `relay/src/admin.rs` (`BleAdmin`) + `relay/src/admin/rootfs.rs` (the seam):
@@ -470,6 +482,16 @@ USB-C, so that ONE handheld's Orange Pi relay talks to the camera over Bluetooth
     dialog or another camera never loses it):
     two parallel requests through the service can reach the relay cancel-first, and the pairing
     then runs (rw window open) until its 120 s PIN timeout. A PIN after a cancel is refused 409.
+  - **One code per wait (v0.2.34, live cam4-shading 16.12.2026: two PIN posts 1.7 s apart, both
+    202, the camera refused).** There was no auto-send and no Enter handler: the relay answers the
+    PIN at once while the panel's cached state reads `waiting-for-pin` until the next push (~2 s),
+    so the button was live again. `pair_send_once` + `Ui.code_out` hold the button from the send
+    until the relay REFUSES the code (`code_still_out`: a refusal or no answer frees it), the
+    pairing restarts (`pair()`) or the row closes. The relay's `BleAdmin::pin` refuses 409
+    `not-waiting-for-pin` (+ a named WARN) a PIN while one is queued for the wait, and one after the
+    wait took its PIN (the phase is `checking`); the queued PIN is never replaced. Tests:
+    `relay/src/admin/pin_tests.rs`, `behave/bluetooth_tests.rs`, E2E "the code goes to the Orange
+    once…" (the stub records every PIN post) and "a code the Orange refused can be sent again".
     `pin_sent` counts only a PIN the relay took. A request with no answer cancels only if no newer
     one was taken (the relay's cancel ends whatever runs). Known: tapping the SAME unpaired row
     again while its first request is on its way cancels the first and the second answers `busy`;
