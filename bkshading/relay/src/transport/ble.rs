@@ -73,6 +73,9 @@ pub struct BleTiming {
     pub no_state_retry: Duration,
     /// A dump is complete after this long without a packet.
     pub dump_quiet: Duration,
+    /// A dump is over this long after its link up even when the camera never goes quiet (it keeps
+    /// sending packets after its dump): the confirming and periodic reconnects wait for its end.
+    pub dump_max: Duration,
     /// A link up with no packet at all within this long logs "no state dump".
     pub dump_absent: Duration,
     /// The after-write reconnect-dump comes at most once per this long (an operator pressing every
@@ -97,6 +100,7 @@ impl Default for BleTiming {
             periodic: Duration::from_millis(BLE_DUMP_PERIOD_MS),
             no_state_retry: Duration::from_millis(10_000),
             dump_quiet: Duration::from_millis(BLE_DUMP_QUIET_MS),
+            dump_max: Duration::from_millis(BLE_DUMP_MAX_MS),
             dump_absent: Duration::from_millis(5_000),
             min_reconnect_gap: Duration::from_millis(10_000),
             refresh_stale: Duration::from_millis(60_000),
@@ -114,6 +118,10 @@ pub const BLE_DUMP_PERIOD_MS: u64 = 45_000;
 /// the dump started is dropped, so a dump packet the camera generated before the write never
 /// overwrites the written value (a SET does not wait for the quiet, shading#45 line e).
 pub const BLE_DUMP_QUIET_MS: u64 = 150;
+/// A dump is over this long after its link up, quiet or not (shading#45 line e review: the live
+/// camera keeps sending packets after its dump, so quiet alone may never end the watch, and while it
+/// is open no reconnect may start). A whole dump is a few dozen packets, far inside it.
+pub const BLE_DUMP_MAX_MS: u64 = 2_000;
 /// A SET's wait for a reconnect in progress; under the service's 10 s write client.
 pub const BLE_WRITE_WAIT_MS: u64 = 8_000;
 
@@ -174,6 +182,9 @@ struct DumpWatch {
     /// Parameters reported since the link came up: the dump carries each once, so only the FIRST
     /// report of a parameter can be the dump's own (pre-write) value; a later one is a push.
     seen: BTreeSet<Param>,
+    /// The link came up with no values (a new link after a lost one): a SET waits for this dump
+    /// (bounded), so it never plans on half of it.
+    fresh: bool,
 }
 
 /// A value the relay wrote and the camera has not reported since (it does not echo writes).
@@ -292,7 +303,16 @@ impl LinkState {
         let Some(d) = &self.dump else { return };
         if d.packets > 0 {
             let last = self.last_update.unwrap_or(d.since);
-            if now.saturating_duration_since(last) >= t.dump_quiet {
+            if now.saturating_duration_since(d.since) >= t.dump_max {
+                tracing::info!(
+                    reason = d.reason,
+                    packets = d.packets,
+                    params = d.params,
+                    ms = t.dump_max.as_millis() as u64,
+                    "camera state dump over at its bound (the camera kept sending)"
+                );
+                self.dump = None;
+            } else if now.saturating_duration_since(last) >= t.dump_quiet {
                 tracing::info!(
                     reason = d.reason,
                     packets = d.packets,
@@ -413,6 +433,7 @@ impl BleSink {
             packets: 0,
             params: 0,
             seen: BTreeSet::new(),
+            fresh: !s.has_state(),
         });
         drop(s);
         self.shared.changed.notify_all();
@@ -761,8 +782,9 @@ impl BleSession {
         loop {
             let now = Instant::now();
             s.settle_dump(now, &t);
+            let fresh_dump = s.dump.as_ref().is_some_and(|d| d.fresh);
             if s.connected && s.refresh.is_none() {
-                if s.has_state() {
+                if s.has_state() && (!fresh_dump || now >= deadline) {
                     break;
                 }
                 if s.dump.is_none() {

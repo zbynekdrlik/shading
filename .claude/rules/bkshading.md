@@ -348,7 +348,11 @@ USB-C, so that ONE handheld's Orange Pi relay talks to the camera over Bluetooth
     dump's FIRST report of a parameter the relay wrote AFTER that dump started is dropped
     (`LinkState::stale_dump_report`, `DumpWatch.seen`): it is the pre-write value (no echo); a later
     report of it in the same watch is another controller's push and is applied (review finding:
-    dropping every report lost such pushes while a chattering watch stayed open). A new link with no
+    dropping every report lost such pushes while a chattering watch stayed open). A dump watch also ends
+    `BLE_DUMP_MAX_MS` (2 s) after its link up, quiet or not (`BleTiming.dump_max`; review round 2:
+    no reconnect may start while a watch is open, so an endless one blocked every confirming and
+    periodic dump). A SET on a NEW link (it came up with no values, `DumpWatch.fresh`) waits for that
+    dump (bounded) so it never plans on half of it; any other dump is never waited for. A new link with no
     shading value yet waits for its first dump (bounded) instead of a 502. The
     link down = 502 `camera-offline` "nothing written"; a link gone after part of the writes =
     `LostAfterWrite` (502 `camera-offline`, never "nothing written"); a refused GATT write = 502

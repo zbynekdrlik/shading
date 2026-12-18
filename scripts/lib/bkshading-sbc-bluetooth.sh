@@ -136,8 +136,8 @@ bkshading_sbc_machine_addresses() {
 # (one per line, as found) are not a set the relay accepts, or nothing (rc 0) when they are (none, or a
 # valid name with or without valid addresses); rc 1 with the reason. The relay's rule: the name non-empty
 # after a trim; every address a bkshading_sbc_rig_address_ok one; a line of addresses without a name is
-# refused (the relay ignores it). Each line must begin with its key and `=`, and a value with a quote or a
-# backslash is refused: systemd's EnvironmentFile rewrites those, so the relay would read another value.
+# refused (the relay ignores it). Each line must begin with its key and `=`, and a value with a quote, a
+# backslash or a `$` is refused: systemd's EnvironmentFile rewrites those (unquoting, escapes, $VAR), so the relay would read another value.
 # One line per key. Pure.
 bkshading_sbc_relay_env_machine_problem() {
   local line key value addr seen="" name=0 addrs=""
@@ -160,8 +160,8 @@ bkshading_sbc_relay_env_machine_problem() {
     esac
     seen="$seen $key"
     case "$value" in
-      *[\"\'\\]*)
-        printf "'%s' is malformed (no quotes or backslashes: systemd would change the value the relay reads)\n" "$line"
+      *[\"\'\\\$]*)
+        printf "'%s' is malformed (no quotes, backslashes or \$: systemd would change the value the relay reads)\n" "$line"
         return 1
         ;;
     esac

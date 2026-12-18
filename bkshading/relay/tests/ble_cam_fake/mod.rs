@@ -342,7 +342,7 @@ pub fn timing() -> BleTiming {
         refresh_stale: Duration::from_millis(400),
         write_wait: Duration::from_millis(800),
         pending_max: Duration::from_secs(60),
-        ..BleTiming::default()
+        dump_max: Duration::from_millis(300),
     }
 }
 
