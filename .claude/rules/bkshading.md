@@ -1056,31 +1056,47 @@ was reused.
 - `Closes #N` in a dev commit closes the ticket at merge, before camera-box deploys. Reopen it
   and close with the live read from camera-box.
 
-### NDI preview SNAPSHOT mode — one frame per tick (shading#44, v0.2.36)
+### NDI preview SNAPSHOT mode — one receiver per tick (shading#44, v0.2.36, v0.2.37)
 camera-box's vcapture senders (standard SDK, uncompressed UYVY) serve NO proxy stream, so
 `NDIlib_recv_bandwidth_lowest` is the full 1080p60 stream (~60 Mbit/s per camera; strih-pp
 18.12.2026: service on 1872 vs off 1640 Mbit/s rx, the senders blocked 37-62 ms, cam6/cam7 lost
 frames). The decimator only saved the conversion: a CONNECTED receiver is sent every frame.
-- `preview/snapshot.rs` `SnapshotGate` (pure, period = the decimator's 1000/fps): `Capture` while
-  connected, `Connect` when the next tick is due (last connect + period, or at once after a slow
-  one: no backlog), else `Wait(ms)` bounded by the capture timeout (the worker checks its viewer
-  between calls). A KEPT frame disconnects (`kept`).
-- `ndi_source.rs::snapshot_frame` wraps `capture_frame`; `NdiRecv::connect(on)` =
-  `NDIlib_recv_connect(recv, &source | NULL)` (the receiver stays; the found source's name + URL
-  are owned copies for every reconnect). A not-due frame is freed and the receiver stays connected.
+- **`NDIlib_recv_connect(recv, NULL)` does NOT stop the sender (live strih-pp 18.12.2026,
+  v0.2.36, systemd IPAccounting on the service, fps 1):** ingress started at 60-84 Mbit/s and
+  ramped within ~2 min back to the continuous ~245 Mbit/s, whatever `Processing.NDI.Recv.h` says
+  about a NULL connect. Measure such a change with IPAccounting over >= 3 min, never a 30 s window.
+- **Since v0.2.37 a receiver exists only for its tick:** `NdiPreviewSource::connect` finds the
+  source ONCE and keeps an owned descriptor (name + URL CStrings; no find per tick); at each tick
+  `NdiRecv::open` = `NDIlib_recv_create_v3` from it, one kept frame (freed first), then
+  `NdiRecv::close` = `NDIlib_recv_destroy`. Between ticks the handle is null (`SdkRecv.receiver`
+  borrows the source's handle; `capture` never passes a null instance to the SDK). `Drop` destroys
+  only a live handle; every error path closes before returning.
+- `preview/snapshot.rs` `SnapshotGate` (pure): starts with NO receiver; ticks sit on a grid of the
+  process-wide clock (`ndi_source.rs` `PROCESS_EPOCH`), `k * period + phase`, the phase per source
+  from `stagger_phase(stagger_slot(name), period)` (slot = the NDI name's first-build index, kept
+  across rebuilds; golden-ratio sequence: 4 at 1 s = 0, 618, 236, 854 ms), so the cameras never
+  create their receivers at the same instant. A receiver slower
+  than the period is followed by the next at once (no backlog). `Wait(ms)` is bounded by the
+  capture timeout (the worker checks its viewer between calls).
+- **In snapshot mode the tick's first USABLE frame is kept whatever the worker's decimator says**
+  (`snapshot_frame`'s `tick_keep`: `keep()` is still called for the worker's arrival stamp). The
+  decimator measures from frame ARRIVAL, so a tick whose receiver answered a few ms faster than the
+  last one's read "not due" and kept the receiver (the full stream) alive another frame (the
+  real-decimator test saw it at 4 of 6 ticks). An unusable frame leaves the receiver for the next.
 - The source builder gets the camera's `PreviewConfig` (`SourceBuilder = fn(&str, &PreviewConfig)`).
-- A connection with no kept frame for `LOST_REBUILD_AFTER_MS` (3 s, `SnapshotGate::stalled`) ends
-  the source with an error, so the worker rebuilds it (a fresh find: the sender may have moved).
-- `[preview] snapshot = false` (default true) = the v0.2.35 continuous receiver, a rollback
-  without a release if the senders pay for the reconnects.
-- Logs: `NDI preview receiver created in snapshot mode` + `first NDI preview snapshot after a
-  reconnect connect_to_frame_ms=` (INFO, once per receiver: the live RECONNECT latency; the very
-  first frame measures the creation), each later one at debug. UNVERIFIED: whether
-  `recv_connect(NULL)` flushes a frame queued during the kept frame's conversion (the disconnect
-  comes after it); a queued old frame at the next tick would read ~0 ms and is usually not due. UNVERIFIED live: the connect latency (if it exceeds the period the cadence is
-  1/(latency + frame), still inside the 3 s staleness floor) and the senders' cost of 3 connects/s
-  per camera (camera-box re-measures send blocking). Tests: `snapshot.rs` unit tests, the
-  `_44` cases in `ndi_source_tests.rs` (fake receiver logs connect/disconnect).
+- A receiver with no kept frame for `LOST_REBUILD_AFTER_MS` (3 s, `SnapshotGate::stalled`) is
+  destroyed and the source ends with an error, so the worker rebuilds it (a fresh find).
+- `[preview] snapshot = false` (default true) = the v0.2.35 continuous receiver (created at the
+  first call, kept), a rollback without a release.
+- Logs: `NDI preview source found, snapshot mode ...` at build; `first NDI preview snapshot after a
+  reconnect (receiver created at the tick) connect_to_frame_ms=` (INFO once per source, from the
+  2nd tick: the live create-to-frame latency), later ones at debug; **once a minute per source**
+  `NDI preview snapshot minute ... receivers_created= frames_kept= period_ms=` (`MinuteStats`;
+  equal counts = one receiver per kept frame). UNVERIFIED live: the senders' cost of a receiver
+  create per tick (camera-box re-measures send blocking) and the create latency.
+- Tests: `snapshot.rs` unit tests (grid, phase, stagger, minute stats), the `_44` cases in
+  `ndi_source_tests.rs` (the fake logs create/destroy, tracks `open`, fails a create on request;
+  `snapshot_ticks_with_the_workers_real_decimator_44` asserts no receiver alive between ticks).
 
 ### NDI receivers run only while someone watches (shading#19, v0.2.14)
 Live strih-pp (v0.2.13, no operator): service 22-23 % of a core = the four NDI receivers (the SDK

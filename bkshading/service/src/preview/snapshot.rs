@@ -1,51 +1,64 @@
-//! NDI preview snapshot mode (shading#44, v0.2.36): when to connect the preview receiver.
+//! NDI preview snapshot mode (shading#44): when a preview receiver exists.
 //!
 //! camera-box's NDI senders serve no low-bandwidth proxy, so a receiver asking
 //! `NDIlib_recv_bandwidth_lowest` gets the FULL stream (~60 Mbit/s per 1080p60 camera; strih-pp
-//! 18.12.2026: the service's four previews pulled ~235 Mbit/s and the senders blocked). A
-//! connected receiver is sent every frame whatever the decimator keeps, so the receiver connects
-//! once per preview tick, takes ONE frame and disconnects (`NDIlib_recv_connect(recv, NULL)`):
-//! the average pull is about `fps` frames a second per camera. Pure: the caller passes the time.
+//! 18.12.2026: the service's four previews pulled ~235 Mbit/s and the senders blocked). A live
+//! receiver is sent every frame whatever the decimator keeps. v0.2.36 kept one receiver and
+//! switched it off with `NDIlib_recv_connect(recv, NULL)`, but live (IPAccounting, fps 1) the pull
+//! ramped back to the continuous level within ~2 min: the NULL connect does not stop the sender.
+//! Since v0.2.37 a receiver exists only from a tick's `NDIlib_recv_create_v3` until its one kept
+//! frame, then `NDIlib_recv_destroy`; between ticks there is none.
+//!
+//! Ticks sit on a grid of the process-wide monotonic clock (`k * period + phase`), each source
+//! with its own phase ([`stagger_phase`]), so several cameras never create their receivers at
+//! the same instant. Pure: the caller passes the time.
 
 use crate::preview::decimate::Decimator;
 
 /// What the source does before its next capture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SnapStep {
-    /// The receiver is connected: capture.
+    /// A receiver exists: capture.
     Capture,
-    /// The next tick is due: connect the receiver, then capture.
+    /// The next tick is due: create the receiver, then capture.
     Connect,
-    /// Disconnected and the next tick is this many ms away (bounded by the caller's wait).
+    /// No receiver and the next tick is this many ms away (bounded by the caller's wait).
     Wait(u64),
 }
 
-/// The snapshot cadence of one receiver.
+/// The snapshot cadence of one source.
 #[derive(Debug, Clone)]
 pub struct SnapshotGate {
     period_ms: u64,
+    /// This source's offset on the shared tick grid ([`stagger_phase`]).
+    phase_ms: u64,
+    /// A receiver exists.
     connected: bool,
-    last_connect_ms: u64,
-    /// A tick reconnected the receiver at least once (its snapshots measure the reconnect).
-    reconnected: bool,
-    /// `[preview] snapshot = false` turns the mode off (the receiver stays connected).
+    /// When the last receiver was created (`None` before the first).
+    last_connect_ms: Option<u64>,
+    /// Receivers created by this gate.
+    connects: u64,
+    /// `[preview] snapshot = false` turns the mode off: one receiver, kept.
     enabled: bool,
 }
 
 impl SnapshotGate {
-    /// A receiver just created WITH its source (connected at `now_ms`), ticking at `fps` (the
-    /// worker's decimation period, so a frame taken at a tick is due).
-    pub fn new(fps: f64, now_ms: u64) -> Self {
+    /// A source with no receiver yet, ticking at `fps` (the worker's decimation period, so a frame
+    /// taken at a tick is due) on the grid offset `phase_ms` (reduced into the period).
+    pub fn new(fps: f64, phase_ms: u64) -> Self {
+        let period_ms = Decimator::new(fps).min_interval_ms();
         Self {
-            period_ms: Decimator::new(fps).min_interval_ms(),
-            connected: true,
-            last_connect_ms: now_ms,
-            reconnected: false,
+            period_ms,
+            phase_ms: phase_ms % period_ms,
+            connected: false,
+            last_connect_ms: None,
+            connects: 0,
             enabled: true,
         }
     }
 
-    /// Snapshot mode off (`[preview] snapshot = false`): the caller captures continuously.
+    /// Snapshot mode off (`[preview] snapshot = false`): the first call creates the receiver and
+    /// it stays for the source's life (the v0.2.35 continuous receiver).
     pub fn continuous() -> Self {
         Self {
             enabled: false,
@@ -57,46 +70,130 @@ impl SnapshotGate {
         self.enabled
     }
 
+    /// The first grid point at or after `t`.
+    fn grid_at_or_after(&self, t: u64) -> u64 {
+        if t <= self.phase_ms {
+            return self.phase_ms;
+        }
+        let k = (t - self.phase_ms).div_ceil(self.period_ms);
+        self.phase_ms
+            .saturating_add(k.saturating_mul(self.period_ms))
+    }
+
     /// The step before a capture at `now_ms`; a `Wait` is at most `max_wait_ms`.
     pub fn next(&mut self, now_ms: u64, max_wait_ms: u64) -> SnapStep {
         if self.connected {
             return SnapStep::Capture;
         }
-        // The tick follows the last connect; a connect slower than the period makes the next one
-        // start at once (never a backlog of ticks).
-        let due = self.last_connect_ms.saturating_add(self.period_ms);
+        // The first tick at or after now; later ones the first grid point after the last create,
+        // so a receiver slower than the period is followed by the next one at once (never a
+        // backlog of ticks).
+        let due = match self.last_connect_ms {
+            _ if !self.enabled => now_ms,
+            None => self.grid_at_or_after(now_ms),
+            Some(last) => self.grid_at_or_after(last.saturating_add(1)),
+        };
         if now_ms >= due {
             self.connected = true;
-            self.last_connect_ms = now_ms;
-            self.reconnected = true;
+            self.last_connect_ms = Some(now_ms);
+            self.connects += 1;
             SnapStep::Connect
         } else {
             SnapStep::Wait((due - now_ms).min(max_wait_ms.max(1)))
         }
     }
 
-    /// The worker kept a frame at `now_ms`: disconnect until the next tick. `Some(ms since the
-    /// connect)` when the receiver was connected (the caller disconnects it), else `None`.
+    /// The worker kept a frame at `now_ms`: in snapshot mode the receiver ends until the next
+    /// tick. `Some(ms since its create)` when the caller must destroy it, else `None`.
     pub fn kept(&mut self, now_ms: u64) -> Option<u64> {
-        if !std::mem::replace(&mut self.connected, false) {
+        if !self.enabled || !std::mem::replace(&mut self.connected, false) {
             return None;
         }
-        Some(now_ms.saturating_sub(self.last_connect_ms))
+        Some(now_ms.saturating_sub(self.last_connect_ms.unwrap_or(now_ms)))
     }
 
-    /// Connected for `limit_ms` with no kept frame: the connection brings no video (the sender
-    /// moved, its URL is stale). The caller rebuilds the receiver (a fresh find).
+    /// The receiver was destroyed without a kept frame (an error path): none exists now.
+    pub fn closed(&mut self) {
+        self.connected = false;
+    }
+
+    /// A receiver alive for `limit_ms` with no kept frame: it brings no video (the sender moved,
+    /// its URL is stale). The caller rebuilds the source (a fresh find).
     pub fn stalled(&self, now_ms: u64, limit_ms: u64) -> bool {
-        self.connected && now_ms.saturating_sub(self.last_connect_ms) >= limit_ms
+        self.connected
+            && self
+                .last_connect_ms
+                .is_some_and(|at| now_ms.saturating_sub(at) >= limit_ms)
     }
 
-    /// A tick has reconnected the receiver: a kept frame now measures the reconnect latency.
+    /// More than one receiver was created: a kept frame now measures a tick's create latency
+    /// (the first one also paid the source's find).
     pub fn reconnected(&self) -> bool {
-        self.reconnected
+        self.connects >= 2
     }
 
     pub fn period_ms(&self) -> u64 {
         self.period_ms
+    }
+
+    pub fn phase_ms(&self) -> u64 {
+        self.phase_ms
+    }
+}
+
+/// The tick phase of the `k`-th source (by first build), in `0..period_ms`: the golden-ratio
+/// sequence, so any number of cameras spreads over the period (4 at 1 s: 0, 618, 236, 854 ms)
+/// and their receivers are never created at the same instant. Pure.
+pub fn stagger_phase(k: u64, period_ms: u64) -> u64 {
+    if period_ms == 0 {
+        return 0;
+    }
+    const GOLDEN_FRACTION: f64 = 0.618_033_988_749_895;
+    let f = (k as f64 * GOLDEN_FRACTION).fract();
+    ((f * period_ms as f64) as u64).min(period_ms - 1)
+}
+
+/// How long one receiver report covers.
+pub const MINUTE_MS: u64 = 60_000;
+
+/// Receivers created and frames kept per minute: the live check that a receiver lives only for
+/// its tick (one INFO line a minute per source). Pure: the caller passes the time.
+#[derive(Debug, Default, Clone)]
+pub struct MinuteStats {
+    start_ms: Option<u64>,
+    created: u64,
+    kept: u64,
+    last: Option<(u64, u64)>,
+}
+
+impl MinuteStats {
+    pub fn created(&mut self) {
+        self.created += 1;
+    }
+
+    pub fn kept(&mut self) {
+        self.kept += 1;
+    }
+
+    /// At `now_ms`: `Some((created, kept))` once a minute (then counted from zero again); the
+    /// first call starts the minute.
+    pub fn tick(&mut self, now_ms: u64) -> Option<(u64, u64)> {
+        let start = *self.start_ms.get_or_insert(now_ms);
+        if now_ms.saturating_sub(start) < MINUTE_MS {
+            return None;
+        }
+        let report = (
+            std::mem::take(&mut self.created),
+            std::mem::take(&mut self.kept),
+        );
+        self.start_ms = Some(now_ms);
+        self.last = Some(report);
+        Some(report)
+    }
+
+    /// The last minute reported.
+    pub fn last_report(&self) -> Option<(u64, u64)> {
+        self.last
     }
 }
 

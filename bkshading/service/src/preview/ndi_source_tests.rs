@@ -509,3 +509,15 @@ fn snapshot_off_keeps_one_receiver_44() {
     assert_eq!(snaps(&recv, "destroy"), 0);
     assert!(recv.open);
 }
+
+#[test]
+fn a_source_keeps_its_stagger_slot_across_rebuilds_44() {
+    let a = stagger_slot("TEST-44 stagger A");
+    let b = stagger_slot("TEST-44 stagger B");
+    assert_ne!(a, b);
+    assert_eq!(
+        stagger_slot("TEST-44 stagger A"),
+        a,
+        "a rebuild keeps the phase"
+    );
+}
