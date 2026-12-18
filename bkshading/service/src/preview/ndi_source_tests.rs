@@ -486,7 +486,7 @@ fn the_minute_report_counts_receivers_and_kept_frames_44() {
         recv.script.push_back((FRAME_TYPE_VIDEO, bgra(4, 2, 16)));
         snap(&mut recv, &mut st, &mut gate, &mut || true).unwrap();
     }
-    // Each frame arrives at its tick (0 ms alive): created == kept, duty 0.
+    // Each frame arrives at its create (0 ms alive): created == kept, no alive time.
     clock.store(120_000, Ordering::SeqCst);
     let r = st.minute.tick(120_000).expect("the second minute");
     assert_eq!(
@@ -494,6 +494,7 @@ fn the_minute_report_counts_receivers_and_kept_frames_44() {
         (1, 1),
         "the call at 60 s opened the 2nd minute"
     );
+    assert_eq!(r.alive_ms, 0, "each frame came at its create");
 }
 
 #[test]
@@ -562,6 +563,11 @@ fn a_lost_link_after_the_create_destroys_the_receiver_44() {
     };
     assert!(format!("{e:#}").contains("lost"), "{e:#}");
     assert!(!recv.open, "the lost receiver was left alive");
+    assert!(!gate.connected(), "the gate still counts a receiver");
+    assert!(
+        st.minute.tick(60_000).expect("a minute").alive_ms >= LOST_REBUILD_AFTER_MS,
+        "the lost receiver's time is counted"
+    );
     assert_eq!(snaps(&recv, "create"), 1);
     assert_eq!(snaps(&recv, "destroy"), 1);
 }
@@ -588,4 +594,29 @@ fn after_a_failed_create_no_capture_runs_without_a_receiver_44() {
         .is_some());
     assert_eq!(recv.captured_closed, 0, "{:?}", recv.log);
     assert_eq!(recv.log.first(), Some(&"create"), "{:?}", recv.log);
+}
+
+#[test]
+fn a_receiver_as_slow_as_the_tick_warns_once_44() {
+    let clock = clock_at(0);
+    let mut st = state(clock.clone());
+    let mut gate = SnapshotGate::new(1.0, 0); // a 1 s tick
+    let mut recv = FakeRecv::default();
+    let mut frame_after = |t0: u64, ms: u64, st: &mut RecvState| {
+        clock.store(t0, Ordering::SeqCst);
+        snap(&mut recv, st, &mut gate, &mut || true).unwrap();
+        clock.store(t0 + ms, Ordering::SeqCst);
+        recv.script.push_back((FRAME_TYPE_VIDEO, bgra(4, 2, 16)));
+        assert!(snap(&mut recv, st, &mut gate, &mut || true)
+            .unwrap()
+            .is_some());
+    };
+    frame_after(0, 300, &mut st);
+    assert!(!st.slow_warned, "300 ms of a 1000 ms tick is not slow");
+    frame_after(1000, 999, &mut st);
+    assert!(!st.slow_warned, "999 ms is still inside the tick");
+    frame_after(2000, 1000, &mut st);
+    assert!(st.slow_warned, "a whole tick period to the frame");
+    frame_after(3000, 200, &mut st);
+    assert!(st.slow_warned, "warned once per source, never reset");
 }

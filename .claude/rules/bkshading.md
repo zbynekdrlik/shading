@@ -1099,8 +1099,8 @@ frames). The decimator only saved the conversion: a CONNECTED receiver is sent e
   whole tick period or more to its frame (receivers back to back); **once a minute per source**
   `NDI preview snapshot minute ... receivers_created= frames_kept= receivers_alive_ms= duty_pct=`
   (`MinuteStats`/`MinuteReport`). Equal counts only prove one receiver per kept frame; `duty_pct`
-  (share of the minute some receiver was alive) is what the sender's bandwidth follows (100 = the
-  continuous pull). UNVERIFIED live: the senders' cost of a receiver
+  (share of the minute some receiver was alive; a lost or stalled receiver counts too, in the
+  minute it ended) is what the sender's bandwidth follows (100 = the continuous pull). UNVERIFIED live: the senders' cost of a receiver
   create per tick (camera-box re-measures send blocking) and the create latency.
 - Tests: `snapshot.rs` unit tests (grid, phase, stagger, minute stats), the `_44` cases in
   `ndi_source_tests.rs` (the fake logs create/destroy, tracks `open`, fails a create on request;

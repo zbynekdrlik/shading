@@ -38,7 +38,7 @@ pub(super) fn snapshot_frame(
         }
         SnapStep::Connect => {
             if let Err(e) = recv.open() {
-                gate.closed();
+                gate.closed(now_ms);
                 return Err(e.context(format!("NDI preview receiver for '{}'", st.name)));
             }
             st.minute.created();
@@ -58,7 +58,9 @@ pub(super) fn snapshot_frame(
         Ok(got) => got,
         Err(e) => {
             recv.close();
-            gate.closed();
+            if let Some(alive) = gate.closed((st.clock)()) {
+                st.minute.ended(alive);
+            }
             return Err(e);
         }
     };
@@ -67,7 +69,9 @@ pub(super) fn snapshot_frame(
         // A receiver that brings no video: rebuild (a fresh find), never wait forever.
         if gate.enabled() && gate.stalled(now_ms, LOST_REBUILD_AFTER_MS) {
             recv.close();
-            gate.closed();
+            if let Some(alive) = gate.closed(now_ms) {
+                st.minute.ended(alive);
+            }
             anyhow::bail!(
                 "NDI preview snapshot: no video from '{}' {LOST_REBUILD_AFTER_MS} ms after creating the receiver",
                 st.name

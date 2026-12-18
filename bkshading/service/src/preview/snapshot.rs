@@ -113,8 +113,17 @@ impl SnapshotGate {
     }
 
     /// The receiver was destroyed without a kept frame (an error path): none exists now.
-    pub fn closed(&mut self) {
-        self.connected = false;
+    /// `Some(ms it was alive)` when one existed.
+    pub fn closed(&mut self, now_ms: u64) -> Option<u64> {
+        if !std::mem::replace(&mut self.connected, false) {
+            return None;
+        }
+        Some(now_ms.saturating_sub(self.last_connect_ms.unwrap_or(now_ms)))
+    }
+
+    /// A receiver exists.
+    pub fn connected(&self) -> bool {
+        self.connected
     }
 
     /// A receiver alive for `limit_ms` with no kept frame: it brings no video (the sender moved,
@@ -172,7 +181,8 @@ pub struct MinuteReport {
 }
 
 impl MinuteReport {
-    /// The share of the span some receiver was alive, in percent (100 = the continuous pull).
+    /// The share of the span some receiver was alive, in percent (100 = the continuous pull). A
+    /// receiver is counted in the minute it ended, so a minute can read slightly above 100.
     pub fn duty_pct(&self) -> u64 {
         self.alive_ms.saturating_mul(100) / self.span_ms.max(1)
     }
@@ -196,6 +206,12 @@ impl MinuteStats {
     /// A frame was kept from a receiver alive `alive_ms` (create to frame); it ends now.
     pub fn kept(&mut self, alive_ms: u64) {
         self.kept += 1;
+        self.alive_ms = self.alive_ms.saturating_add(alive_ms);
+    }
+
+    /// A receiver alive `alive_ms` ended with no kept frame (a lost link, a stall): it pulled
+    /// the stream all the same.
+    pub fn ended(&mut self, alive_ms: u64) {
         self.alive_ms = self.alive_ms.saturating_add(alive_ms);
     }
 
