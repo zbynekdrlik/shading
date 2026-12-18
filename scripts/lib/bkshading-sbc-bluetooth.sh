@@ -23,6 +23,11 @@
 # the relay registers under instead of the hostname (cam4-shading's hostname is handheld-1). --install keeps
 # a valid one (the relay's and the service's `valid_relay_id`: 1-64 of [A-Za-z0-9._-]); an invalid or a
 # repeated one is dropped with a WARNING, and the relay then registers under the hostname.
+# A fourth kind (shading#45 line d): the board's power machine, `BKSHADING_MACHINE_NAME=<name>` and
+# `BKSHADING_MACHINE_ADDRESSES=<IPv4,...>`, which the relay reports in GET /api/status when no
+# /etc/mediabox/machine.json names one (relay/src/main.rs, relay/src/power.rs `machine_from_env`; live on
+# cam3-shading 18.12.2026). --install keeps a valid set (the relay's own rule, bkshading_sbc_relay_env_machine_problem)
+# and drops an invalid or repeated one with a WARNING; the id and the transport lines are judged apart.
 
 # bkshading_sbc_relay_env_is_relay_line LINE -> rc 0 when LINE carries one of the relay's own keys, whatever
 # its value (the key = the text before the first `=`, trimmed: the relay's own reading of the file).
@@ -79,9 +84,140 @@ bkshading_sbc_relay_env_id_words() {
   fi
 }
 
+# bkshading_sbc_relay_env_is_machine_line LINE -> rc 0 when LINE carries one of the board's power-machine
+# keys (`BKSHADING_MACHINE_NAME`, `BKSHADING_MACHINE_ADDRESSES`; the key read like
+# bkshading_sbc_relay_env_is_relay_line), whatever its value.
+bkshading_sbc_relay_env_is_machine_line() {
+  local key="${1%%=*}"
+  key="${key#"${key%%[![:space:]]*}"}"
+  key="${key%"${key##*[![:space:]]}"}"
+  case "$key" in
+    BKSHADING_MACHINE_NAME | BKSHADING_MACHINE_ADDRESSES) return 0 ;;
+  esac
+  return 1
+}
+
+# bkshading_sbc_rig_address_ok ADDR -> rc 0 when ADDR is one the relay accepts as a rig address
+# (proto/src/rig.rs `rig_address`): a dotted-quad IPv4 exactly as Rust's Ipv4Addr parses it (four decimal
+# octets 0-255, no leading zero, no sign, no blank) that is not loopback (127/8), link-local (169.254/16)
+# or unspecified (0.0.0.0). Pure.
+bkshading_sbc_rig_address_ok() {
+  local LC_ALL=C o='(0|[1-9][0-9]{0,2})' a b c d
+  [[ "$1" =~ ^$o\.$o\.$o\.$o$ ]] || return 1
+  a="${BASH_REMATCH[1]}" b="${BASH_REMATCH[2]}" c="${BASH_REMATCH[3]}" d="${BASH_REMATCH[4]}"
+  [ "$a" -le 255 ] && [ "$b" -le 255 ] && [ "$c" -le 255 ] && [ "$d" -le 255 ] || return 1
+  [ "$a" != 127 ] || return 1
+  [ "$a.$b" != 169.254 ] || return 1
+  [ "$1" != 0.0.0.0 ]
+}
+
+# bkshading_sbc_trim TEXT -> TEXT without leading and trailing blanks (Rust's str::trim, for ASCII). Pure.
+bkshading_sbc_trim() {
+  local t="$1"
+  t="${t#"${t%%[![:space:]]*}"}"
+  printf '%s\n' "${t%"${t##*[![:space:]]}"}"
+}
+
+# bkshading_sbc_machine_addresses VALUE -> VALUE's addresses one per line, as the relay splits them
+# (power.rs `machine_from_env`: split on `,`, each trimmed, empty items skipped). Pure.
+bkshading_sbc_machine_addresses() {
+  local item
+  local -a items
+  IFS=, read -r -a items <<<"$1,"
+  for item in "${items[@]}"; do
+    item="$(bkshading_sbc_trim "$item")"
+    [ -z "$item" ] || printf '%s\n' "$item"
+  done
+}
+
+# bkshading_sbc_relay_env_machine_problem MACHINE_LINES -> the first reason the board's power-machine lines
+# (one per line, as found) are not a set the relay accepts, or nothing (rc 0) when they are (none, or a
+# valid name with or without valid addresses); rc 1 with the reason. The relay's rule: the name non-empty
+# after a trim; every address a bkshading_sbc_rig_address_ok one; a line of addresses without a name is
+# refused (the relay ignores it). Each line must begin with its key and `=`, and a value with a quote or a
+# backslash is refused: systemd's EnvironmentFile rewrites those, so the relay would read another value.
+# One line per key. Pure.
+bkshading_sbc_relay_env_machine_problem() {
+  local line key value addr seen="" name=0 addrs=""
+  [ -n "$1" ] || return 0
+  while IFS= read -r line; do
+    key="${line%%=*}"
+    value="${line#*=}"
+    case "$line" in
+      BKSHADING_MACHINE_NAME=* | BKSHADING_MACHINE_ADDRESSES=*) ;;
+      *)
+        printf "'%s' is malformed (the line must begin with its key and '=')\n" "$line"
+        return 1
+        ;;
+    esac
+    case " $seen " in
+      *" $key "*)
+        printf '%s twice (one line per key)\n' "$key"
+        return 1
+        ;;
+    esac
+    seen="$seen $key"
+    case "$value" in
+      *[\"\'\\]*)
+        printf "'%s' is malformed (no quotes or backslashes: systemd would change the value the relay reads)\n" "$line"
+        return 1
+        ;;
+    esac
+    if [ "$key" = BKSHADING_MACHINE_NAME ]; then
+      if [ -z "$(bkshading_sbc_trim "$value")" ]; then
+        printf "'%s' is malformed (the machine name is empty)\n" "$line"
+        return 1
+      fi
+      name=1
+    else
+      addrs="$line"
+      while IFS= read -r addr; do
+        [ -n "$addr" ] || continue
+        if ! bkshading_sbc_rig_address_ok "$addr"; then
+          printf "'%s' is malformed ('%s' is not a rig IPv4 address: the relay takes dotted-quad IPv4, never loopback, link-local or 0.0.0.0)\n" "$line" "$addr"
+          return 1
+        fi
+      done <<<"$(bkshading_sbc_machine_addresses "$value")"
+    fi
+  done <<<"$1"
+  if [ "$name" = 0 ] && [ -n "$addrs" ]; then
+    printf 'BKSHADING_MACHINE_ADDRESSES without a BKSHADING_MACHINE_NAME line (the relay ignores it)\n'
+    return 1
+  fi
+}
+
+# bkshading_sbc_relay_env_machine_ordered MACHINE_LINES -> a valid set's lines in their written order:
+# the name, then the addresses. Pure.
+bkshading_sbc_relay_env_machine_ordered() {
+  local line
+  while IFS= read -r line; do
+    case "$line" in BKSHADING_MACHINE_NAME=*) printf '%s\n' "$line" ;; esac
+  done <<<"$1"
+  while IFS= read -r line; do
+    case "$line" in BKSHADING_MACHINE_ADDRESSES=*) printf '%s\n' "$line" ;; esac
+  done <<<"$1"
+}
+
+# bkshading_sbc_relay_env_machine_words MACHINE_LINES -> the machine of a valid set for an OK row:
+# `<name> (<addr>, ...)`, `<name> (no addresses)`, or `none (no BKSHADING_MACHINE_NAME line)`. Pure.
+bkshading_sbc_relay_env_machine_words() {
+  local line name="" list=""
+  while IFS= read -r line; do
+    case "$line" in
+      BKSHADING_MACHINE_NAME=*) name="$(bkshading_sbc_trim "${line#*=}")" ;;
+      BKSHADING_MACHINE_ADDRESSES=*) list="$(bkshading_sbc_machine_addresses "${line#*=}" | paste -sd, - | sed 's/,/, /g')" ;;
+    esac
+  done <<<"$1"
+  if [ -z "$name" ]; then
+    printf '%s\n' 'none (no BKSHADING_MACHINE_NAME line)'
+  else
+    printf '%s (%s)\n' "$name" "${list:-no addresses}"
+  fi
+}
+
 # bkshading_sbc_relay_env_split TEXT -> TEXT's lines, each prefixed `relay|` (one of the relay's keys),
-# `id|` (the board's relay id) or `cbx|` (any other line: camera-box's, or one nobody owns), in file
-# order. Pure.
+# `id|` (the board's relay id), `machine|` (the board's power machine) or `cbx|` (any other line:
+# camera-box's, or one nobody owns), in file order. Pure.
 bkshading_sbc_relay_env_split() {
   local line
   while IFS= read -r line || [ -n "$line" ]; do
@@ -89,6 +225,8 @@ bkshading_sbc_relay_env_split() {
       printf 'relay|%s\n' "$line"
     elif bkshading_sbc_relay_env_is_id_line "$line"; then
       printf 'id|%s\n' "$line"
+    elif bkshading_sbc_relay_env_is_machine_line "$line"; then
+      printf 'machine|%s\n' "$line"
     else
       printf 'cbx|%s\n' "$line"
     fi
@@ -127,7 +265,7 @@ bkshading_sbc_relay_env_problem() {
 }
 
 # bkshading_sbc_relay_env_lines PREFIX SPLIT -> the lines of SPLIT (bkshading_sbc_relay_env_split output)
-# that carry PREFIX (`relay`, `id` or `cbx`), the prefix removed. Pure.
+# that carry PREFIX (`relay`, `id`, `machine` or `cbx`), the prefix removed. Pure.
 bkshading_sbc_relay_env_lines() {
   local line
   while IFS= read -r line; do
@@ -158,16 +296,17 @@ bkshading_sbc_relay_env_words() {
   fi
 }
 
-# bkshading_sbc_relay_env_install PATH -> write PATH = camera-box's lines + the board's relay id line and
-# the relay's own lines found in the current PATH, each kept when valid (temp file + rename, 0644): a
-# valid id even when the transport set is invalid, and the other way round. An invalid set and every line
+# bkshading_sbc_relay_env_install PATH -> write PATH = camera-box's lines + the board's relay id line, its
+# power-machine lines (name, then addresses) and the relay's own lines found in the current PATH, each
+# kept when valid (temp file + rename, 0644): each set is judged apart, a bad one never drops another. An invalid set and every line
 # that is none of the three kinds is dropped, each named on stderr. rc 1 on a write failure.
 bkshading_sbc_relay_env_install() {
-  local path="$1" old="" split relay id foreign why line kept="" kept_id=""
+  local path="$1" old="" split relay id machine foreign why line kept="" kept_id="" kept_machine=""
   [ ! -r "$path" ] || old="$(<"$path")"
   split="$(bkshading_sbc_relay_env_split "$old")"
   relay="$(bkshading_sbc_relay_env_lines relay "$split")"
   id="$(bkshading_sbc_relay_env_lines id "$split")"
+  machine="$(bkshading_sbc_relay_env_lines machine "$split")"
   foreign="$(bkshading_sbc_relay_env_foreign_lines "$(bkshading_sbc_relay_env_lines cbx "$split")")"
   while IFS= read -r line; do
     [ -z "$line" ] || echo "  NOTE: dropped a line of $path that is not camera-box's or the relay's: '$line'" >&2
@@ -180,6 +319,14 @@ bkshading_sbc_relay_env_install() {
       echo "  WARNING: dropped '$line' (write a valid BKSHADING_RELAY_ID line back by hand if the board needs its own id)" >&2
     done <<<"$id"
   fi
+  if why="$(bkshading_sbc_relay_env_machine_problem "$machine")"; then
+    kept_machine="$(bkshading_sbc_relay_env_machine_ordered "$machine")"
+  else
+    echo "  WARNING: $path: $why -- dropped the power-machine lines, the relay names no machine from relay.env after the reboot" >&2
+    while IFS= read -r line; do
+      echo "  WARNING: dropped '$line' (write valid BKSHADING_MACHINE_NAME / BKSHADING_MACHINE_ADDRESSES lines back by hand if the board needs them)" >&2
+    done <<<"$machine"
+  fi
   if why="$(bkshading_sbc_relay_env_problem "$relay")"; then
     kept="$relay"
   else
@@ -190,17 +337,18 @@ bkshading_sbc_relay_env_install() {
   fi
   mkdir -p "$(dirname "$path")" || return 1
   { bkshading_sbc_relay_env_text && { [ -z "$kept_id" ] || printf '%s\n' "$kept_id"; } \
+    && { [ -z "$kept_machine" ] || printf '%s\n' "$kept_machine"; } \
     && { [ -z "$kept" ] || printf '%s\n' "$kept"; }; } >"$path.new" \
     && chmod 0644 "$path.new" && mv -f "$path.new" "$path" \
     || { rm -f "$path.new"; echo "ERROR: could not write $path" >&2; return 1; }
-  echo "  wrote $path (the relay registers with $(bkshading_sbc_register_url) as $(bkshading_sbc_relay_env_id_words "$kept_id"); the relay's own lines: $(bkshading_sbc_relay_env_words "$kept"))"
+  echo "  wrote $path (the relay registers with $(bkshading_sbc_register_url) as $(bkshading_sbc_relay_env_id_words "$kept_id"); the power machine: $(bkshading_sbc_relay_env_machine_words "$kept_machine"); the relay's own lines: $(bkshading_sbc_relay_env_words "$kept"))"
 }
 
-# bkshading_sbc_relay_env_check PATH -> one OK row (naming the relay id and the relay's own lines), or a
+# bkshading_sbc_relay_env_check PATH -> one OK row (naming the relay id, the power machine and the relay's own lines), or a
 # FAIL row per gap on stderr; rc 1 on any FAIL. camera-box's lines are graded byte for byte, the id and the
 # relay's lines against the contract.
 bkshading_sbc_relay_env_check() {
-  local path="$1" text split cbx relay id foreign why line fail=0
+  local path="$1" text split cbx relay id machine foreign why line fail=0
   if [ ! -r "$path" ]; then
     echo "FAIL: $path missing or differs (the relay would not announce itself to the shading service) -- re-run --install" >&2
     return 1
@@ -210,6 +358,7 @@ bkshading_sbc_relay_env_check() {
   cbx="$(bkshading_sbc_relay_env_lines cbx "$split")"
   relay="$(bkshading_sbc_relay_env_lines relay "$split")"
   id="$(bkshading_sbc_relay_env_lines id "$split")"
+  machine="$(bkshading_sbc_relay_env_lines machine "$split")"
   if [ "$cbx" != "$(bkshading_sbc_relay_env_text)" ]; then
     echo "FAIL: $path missing or differs (the relay would not announce itself to the shading service) -- re-run --install" >&2
     foreign="$(bkshading_sbc_relay_env_foreign_lines "$cbx")"
@@ -222,12 +371,16 @@ bkshading_sbc_relay_env_check() {
     echo "FAIL: $path: the relay id: $why -- fix the line by hand, or re-run --install (drops it: the relay registers under the hostname)" >&2
     fail=1
   fi
+  if ! why="$(bkshading_sbc_relay_env_machine_problem "$machine")"; then
+    echo "FAIL: $path: the power machine: $why -- fix the lines by hand, or re-run --install (drops them: no machine from relay.env)" >&2
+    fail=1
+  fi
   if ! why="$(bkshading_sbc_relay_env_problem "$relay")"; then
     echo "FAIL: $path: the relay's own lines: $why -- switch the transport again from the shading panel, or re-run --install (drops them: USB-C)" >&2
     fail=1
   fi
   [ "$fail" = 0 ] || return 1
-  echo "OK: $path registers the relay with $(bkshading_sbc_register_url) as $(bkshading_sbc_relay_env_id_words "$id"); the relay's own lines: $(bkshading_sbc_relay_env_words "$relay")"
+  echo "OK: $path registers the relay with $(bkshading_sbc_register_url) as $(bkshading_sbc_relay_env_id_words "$id"); the power machine: $(bkshading_sbc_relay_env_machine_words "$machine"); the relay's own lines: $(bkshading_sbc_relay_env_words "$relay")"
 }
 
 # --- bluetoothd on the board + the bond on the read-only root (issue 1556) ---

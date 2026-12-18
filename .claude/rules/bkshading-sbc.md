@@ -496,6 +496,18 @@ pripajat na shading bridge a nie bridge na shading pc".
   transport set are judged apart: a bad one never drops the other. `--check`'s OK row names the id
   (`as cam4-shading (BKSHADING_RELAY_ID)`, or `as the hostname (no BKSHADING_RELAY_ID line)`) and FAILs
   a bad or repeated id, named. Tests: `test_bkshading_sbc_relay_id_45.py`.
+- **The board's power machine is the fourth kind (shading#45 line d, v0.2.35).** The relay names its
+  machine in `GET /api/status` from `/etc/mediabox/machine.json`, else from relay.env's
+  `BKSHADING_MACHINE_NAME=<name>` + `BKSHADING_MACHINE_ADDRESSES=<IPv4,...>` (cam3-shading carries
+  `cam3-shading` / `10.77.9.197`, live 18.12.2026). v0.2.34's `--install` dropped both as unknown lines
+  (a NOTE). Now it keeps a valid set, written name then addresses, after the id and before the transport
+  lines. Valid = the relay's own rule (`power.rs::machine_from_env` + `proto::rig::rig_address`): the
+  name non-empty after a trim; addresses split on `,`, trimmed, empties skipped, each a dotted-quad IPv4
+  as Rust parses it (no leading zero) and not loopback / link-local / 0.0.0.0; addresses without a
+  name refused (the relay ignores them); no quote or backslash (systemd's EnvironmentFile would rewrite
+  the value); one line per key. An invalid set is dropped whole with a WARNING per line; the id and the
+  transport set stay. `--check`'s OK row names it (`the power machine: cam3-shading (10.77.9.197)` /
+  `none (no BKSHADING_MACHINE_NAME line)`) and FAILs a bad set. Tests: `test_bkshading_sbc_machine_45.py`.
 - **Bluetooth on the board (issue 1556; settled with shading 14.12.2026).** The relay needs
   `bluetoothd` on the system D-Bus (its libdbus is vendored). `--install` installs `bluez` when
   `dpkg-query -W -f='${db:Status-Status}' bluez` is not `installed` (checked again after apt) and
