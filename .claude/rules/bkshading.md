@@ -341,9 +341,13 @@ USB-C, so that ONE handheld's Orange Pi relay talks to the camera over Bluetooth
     baseline the dump then "changes"); so they never read as outside changes, and a kept aperture
     shows only as the panel value. A step at the
     lens end is no longer reported `lens-end` at once (unknown before the dump).
-  - **A SET waits (bounded `BLE_WRITE_WAIT_MS` 8 s) while a reconnect or its dump is in
-    progress** (a dump is complete after `BLE_DUMP_QUIET_MS` 150 of quiet, absent after 5 s): a
-    dump packet the camera generated before the write must not overwrite the written value. The
+  - **A SET waits (bounded `BLE_WRITE_WAIT_MS` 8 s) only while a reconnect is in progress** (the
+    link is down then). It never waits for a state dump to go quiet (shading#45 line e, v0.2.35:
+    live cam4 every press waited the whole 8 s, `waited_ms=8000`, because the camera keeps sending
+    packets after its dump and 150 ms of quiet never came). Instead, while a dump watch is open, a
+    report of a parameter the relay wrote AFTER that dump started is dropped
+    (`LinkState::stale_dump_report`): it is the pre-write value (no echo). A new link with no
+    shading value yet waits for its first dump (bounded) instead of a 502. The
     link down = 502 `camera-offline` "nothing written"; a link gone after part of the writes =
     `LostAfterWrite` (502 `camera-offline`, never "nothing written"); a refused GATT write = 502
     `camera-not-answering`. `BleLinkError::NoState` is gone (nothing waits for state).
@@ -357,7 +361,19 @@ USB-C, so that ONE handheld's Orange Pi relay talks to the camera over Bluetooth
   absolute aperture = 0.2 (AV) of the grid choice, ISO 1.14, shutter 1.12 or 1.11 by whichever the
   camera last reported, WB 1.2 `[kelvin, tint]` (tint alone repeats the camera's kelvin), auto WB
   1.3. fps (1.9) read-only: no choices, a SET is 422. Focus 0.0 read-only. ND 1.16 logged, not on
-  the wire. `irisRangePos` null (0.3's meaning unverified).
+  the wire. `irisRangePos` from 0.3 stays unused (0.3's meaning unverified).
+- **The lens's ends over BLE are LEARNED (shading#45 line e, v0.2.35; live cam4 18.12.2026: three
+  "-" at f/4.0 wide open changed nothing and the panel never showed "min").** The session keeps a
+  `LensMemory` (the REST relay's `transport/lens_memory.rs`, keyed by the 0.7 zoom mm, else one key)
+  in `LinkState`. An aperture step's `Pending.step` holds its direction + the f-number before it (the
+  first of same-way steps before a report; mixed directions = unknown); when the camera's report
+  shows the SAME f-number (centi-stop), `note_end`. Every reported f-number is a `note_stop` (a stop
+  past an end drops it: zoom, the body's dial). `state_of` sets `irisRangePos` 0 / 1 on a learned end
+  (the panel already gates on it); a step toward a learned end writes no packet and answers
+  `notApplied: apertureStep` + `lens-end`. Cleared with the link (`forget_camera`). The end shows
+  only after the confirming dump (2 s after the burst, `min_reconnect_gap` 10 s), so the first press
+  at the end still goes out. Tests: `relay/tests/ble_iris_end_45.rs` (the fake camera is the shared
+  `relay/tests/ble_cam_fake/`; its `chatter` keeps packets coming after the dump, as live).
 - **BlueZ link** `relay/src/transport/ble/bluez.rs` (feature `ble`, default on): `bluer` 0.17 +
   `dbus` with `vendored` (libdbus from source; the aarch64 cross-build needs only
   `CC_aarch64_unknown_linux_gnu`/`AR_…`, CI checks the binary has no `libdbus` NEEDED). Reconnect
