@@ -146,8 +146,9 @@ pub fn ble_fnumber_grid(seen: Option<(f64, f64)>) -> Vec<f64> {
 /// - `iso` = 1.14, `kelvin`/`tint` = 1.2, `fps100`/`sensorFps100` = 1.9;
 /// - shutter = 1.12 (1/N), or 1.11 converted at the project fps when the camera reports angles;
 /// - `focusNorm` = 0.0 (read only);
-/// - `irisRangePos` stays `None`: the meaning of 0.3's ends on a live lens is not verified yet,
-///   and a wrong end would disable a panel button.
+/// - `irisRangePos` stays `None` here: the meaning of 0.3's ends on a live lens is not verified
+///   yet, and a wrong end would disable a panel button. The relay's BLE session sets 0 / 1 on an
+///   end it LEARNED from a step that did not move the iris (shading#45 line e).
 ///
 /// Caps: BLE lists no choices, so ISO is the standard Pocket list, the shutter list follows the
 /// fps, Kelvin the fallback range, and NO frame rates (an `fps` write is refused, see

@@ -19,11 +19,24 @@
 //! - it pushes changes made by another controller (REST, its menu), so those show unasked.
 //!
 //! A read is the last value per parameter ([`BleModel`]): no polling, no read floor.
+//!
+//! shading#45 line (e), live cam4-shading 18.12.2026:
+//! - the lens's ends are LEARNED, as the REST relay learns them ([`super::LensMemory`]): BLE gives
+//!   no lens range (0.3's ends are unverified, `fNumberChoices` is the body's list), so two
+//!   aperture steps the same way whose confirming reports show the same f-number found that end
+//!   (one alone may be a write the camera ignored for another reason). `irisRangePos`
+//!   then reads 0 / 1 there (the panel's min/max), and a further step toward it writes nothing
+//!   (`notApplied: apertureStep`, `lens-end`);
+//! - a SET waits only for a link that is UP, never for a state dump to go quiet (the camera keeps
+//!   sending packets after its dump: the wait ran into its 8 s bound on every press). While a dump
+//!   is open, its FIRST report of a parameter the relay wrote after that dump started is not
+//!   applied: it is the camera's value from before the write (the camera never echoes a write); a
+//!   later report of it is another controller's push and is applied.
 
 #[cfg(all(feature = "ble", target_os = "linux"))]
 pub mod bluez;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -32,7 +45,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use bkshading_proto::ble_read::{
     ble_fnumber_grid, ble_fps_supported, ble_has_shading_state, ble_params_and_caps,
-    plan_ble_writes, BleModel, BleWriteBasis,
+    plan_ble_writes, BleModel, BleWrite, BleWriteBasis,
 };
 use bkshading_proto::ccp::{self, decode_all, params, Param, Value};
 use bkshading_proto::read::not_applied_keys;
@@ -43,6 +56,7 @@ use bkshading_proto::wire::{
 use super::drift::{self, DriftTracker, Unsettled};
 use super::reads::wall_clock_ms;
 use super::ApplyOutcome;
+use super::{FocalKey, LensMemory};
 
 /// When the relay asks the camera for a fresh state dump (shading#45, live test comment
 /// 7701821769). The camera sends its whole state ONLY on a NEW connection (a re-subscribe on a live
@@ -59,6 +73,9 @@ pub struct BleTiming {
     pub no_state_retry: Duration,
     /// A dump is complete after this long without a packet.
     pub dump_quiet: Duration,
+    /// A dump is over this long after its link up even when the camera never goes quiet (it keeps
+    /// sending packets after its dump): the confirming and periodic reconnects wait for its end.
+    pub dump_max: Duration,
     /// A link up with no packet at all within this long logs "no state dump".
     pub dump_absent: Duration,
     /// The after-write reconnect-dump comes at most once per this long (an operator pressing every
@@ -69,7 +86,8 @@ pub struct BleTiming {
     /// summed bounds (two disconnects 2x5 s + connect 20 s + services 15 s = 45 s); a reconnect
     /// slower than that is declared offline first and comes back online at its link up.
     pub refresh_stale: Duration,
-    /// How long a SET waits for a reconnect or its dump in progress before it writes.
+    /// How long a SET waits for a reconnect in progress (the link is down meanwhile) before it
+    /// gives up. A state dump in progress is never waited for (shading#45 line e).
     pub write_wait: Duration,
     /// A written value no report confirmed within this long is logged "never confirmed".
     pub pending_max: Duration,
@@ -82,6 +100,7 @@ impl Default for BleTiming {
             periodic: Duration::from_millis(BLE_DUMP_PERIOD_MS),
             no_state_retry: Duration::from_millis(10_000),
             dump_quiet: Duration::from_millis(BLE_DUMP_QUIET_MS),
+            dump_max: Duration::from_millis(BLE_DUMP_MAX_MS),
             dump_absent: Duration::from_millis(5_000),
             min_reconnect_gap: Duration::from_millis(10_000),
             refresh_stale: Duration::from_millis(60_000),
@@ -95,9 +114,14 @@ impl Default for BleTiming {
 pub const BLE_DUMP_AFTER_WRITE_MS: u64 = 2_000;
 /// The periodic reconnect-dump. Outside changes arrive by push; this only re-reads everything.
 pub const BLE_DUMP_PERIOD_MS: u64 = 45_000;
-/// A dump is complete after this much quiet. A SET right after a link up waits for it, so a dump
-/// packet the camera generated before the write never overwrites the written value.
+/// A dump is complete after this much quiet. Until then a report of a value the relay wrote after
+/// the dump started is dropped, so a dump packet the camera generated before the write never
+/// overwrites the written value (a SET does not wait for the quiet, shading#45 line e).
 pub const BLE_DUMP_QUIET_MS: u64 = 150;
+/// A dump is over this long after its link up, quiet or not (shading#45 line e review: the live
+/// camera keeps sending packets after its dump, so quiet alone may never end the watch, and while it
+/// is open no reconnect may start). A whole dump is a few dozen packets, far inside it.
+pub const BLE_DUMP_MAX_MS: u64 = 2_000;
 /// A SET's wait for a reconnect in progress; under the service's 10 s write client.
 pub const BLE_WRITE_WAIT_MS: u64 = 8_000;
 
@@ -155,6 +179,12 @@ struct DumpWatch {
     since: Instant,
     packets: u32,
     params: usize,
+    /// Parameters reported since the link came up: the dump carries each once, so only the FIRST
+    /// report of a parameter can be the dump's own (pre-write) value; a later one is a push.
+    seen: BTreeSet<Param>,
+    /// The link came up with no values (a new link after a lost one): a SET waits for this dump
+    /// (bounded), so it never plans on half of it.
+    fresh: bool,
 }
 
 /// A value the relay wrote and the camera has not reported since (it does not echo writes).
@@ -163,6 +193,10 @@ struct Pending {
     /// The value written, or `None` when its result is unknown (an aperture step, auto WB).
     wrote: Option<Value>,
     at: Instant,
+    /// An aperture step: its direction and the f-number the iris stood at before it (the first
+    /// of several same-way steps before a report; `None` after mixed directions or an absolute
+    /// write). A report of that same f-number = the step found that end of the lens.
+    step: Option<(i64, f64)>,
 }
 
 #[derive(Debug, Default)]
@@ -191,11 +225,45 @@ struct LinkState {
     writing: bool,
     /// Written values the camera has not reported since, per reported parameter.
     pending: BTreeMap<Param, Pending>,
+    /// The lens's learned ends (and stops seen), per focal length; cleared with the link.
+    lens: LensMemory,
+    /// A first step that did not move the iris: (focal length, stop in hundredths, direction).
+    /// One such step is no proof (the camera may have ignored that write); a second one at the
+    /// same stop the same way is, and learns the end. Cleared by any other reported stop.
+    end_candidate: Option<(FocalKey, i64, i64)>,
 }
 
 impl LinkState {
     fn grid(&self) -> Vec<f64> {
         ble_fnumber_grid(self.seen_stops)
+    }
+
+    /// The lens memory's key: the zoom's focal length (0.7, mm) when the camera reports it.
+    fn focal(&self) -> FocalKey {
+        self.model.int(params::ZOOM_MM)
+    }
+
+    /// The link is gone or no longer trusted: what the camera reported, the written values it
+    /// never reported and the lens learned on it (another camera or lens may follow).
+    fn forget_camera(&mut self) {
+        self.model.clear();
+        self.pending.clear();
+        self.lens.clear();
+        self.end_candidate = None;
+    }
+
+    /// Whether a report of `p` arriving now is the open dump's value from BEFORE the relay's
+    /// write of `p`: the dump's FIRST report of `p` (the dump carries each parameter once) while a
+    /// write of `p` that went out after the dump started is pending (the camera never echoes a
+    /// write). A later report of `p` in the same watch is another controller's push: applied.
+    /// Records `p` as seen in the open dump.
+    fn stale_dump_report(&mut self, p: Param) -> bool {
+        let written_at = self.pending.get(&p).map(|w| w.at);
+        let Some(d) = self.dump.as_mut() else {
+            return false;
+        };
+        let first = d.seen.insert(p);
+        first && written_at.is_some_and(|at| at >= d.since)
     }
 
     /// Up, or reconnecting for a dump (the last values stay shown).
@@ -235,7 +303,16 @@ impl LinkState {
         let Some(d) = &self.dump else { return };
         if d.packets > 0 {
             let last = self.last_update.unwrap_or(d.since);
-            if now.saturating_duration_since(last) >= t.dump_quiet {
+            if now.saturating_duration_since(d.since) >= t.dump_max {
+                tracing::info!(
+                    reason = d.reason,
+                    packets = d.packets,
+                    params = d.params,
+                    ms = t.dump_max.as_millis() as u64,
+                    "camera state dump over at its bound (the camera kept sending)"
+                );
+                self.dump = None;
+            } else if now.saturating_duration_since(last) >= t.dump_quiet {
                 tracing::info!(
                     reason = d.reason,
                     packets = d.packets,
@@ -262,6 +339,29 @@ impl LinkState {
             return;
         };
         let age_ms = w.at.elapsed().as_millis() as u64;
+        if let (Some((dir, before)), Value::Fixed16(av)) = (w.step, got) {
+            let now = av.first().map(|a| 2f64.powf(a / 2.0));
+            let centi = (before * 100.0).round() as i64;
+            let focal = self.focal();
+            if now.is_some_and(|f| (f * 100.0).round() as i64 == centi) {
+                if self.end_candidate == Some((focal, centi, dir)) {
+                    self.end_candidate = None;
+                    self.lens.note_end(focal, before, dir);
+                    tracing::info!(
+                        dir, at = before, focal_mm = ?focal, age_ms,
+                        "a second aperture step did not move the iris: that end of the lens, learned"
+                    );
+                } else {
+                    self.end_candidate = Some((focal, centi, dir));
+                    tracing::info!(
+                        dir, at = before, focal_mm = ?focal, age_ms,
+                        "the aperture step did not move the iris: a lens end if the next step that way does not either"
+                    );
+                }
+            } else {
+                self.end_candidate = None;
+            }
+        }
         match &w.wrote {
             None => {
                 tracing::info!(param = %p, camera = ?got, age_ms, "camera reports the result of the relay's Bluetooth write")
@@ -332,6 +432,8 @@ impl BleSink {
             since: now,
             packets: 0,
             params: 0,
+            seen: BTreeSet::new(),
+            fresh: !s.has_state(),
         });
         drop(s);
         self.shared.changed.notify_all();
@@ -350,10 +452,9 @@ impl BleSink {
         }
         s.connected = false;
         s.status = None;
-        s.model.clear();
+        s.forget_camera();
         s.refresh = None;
         s.dump = None;
-        s.pending.clear();
         // The next link up brings a fresh dump anyway: no extra "confirm" reconnect after it.
         s.write_since_request = false;
         drop(s);
@@ -382,6 +483,13 @@ impl BleSink {
         for item in decode_all(bytes) {
             match item {
                 Ok(cmd) => {
+                    if s.stale_dump_report(cmd.param) {
+                        tracing::debug!(
+                            param = %cmd.param, value = ?cmd.value,
+                            "a dump report from before the relay's write: not applied"
+                        );
+                        continue;
+                    }
                     let before = s.model.arrived(cmd.param);
                     let changed = s.model.apply(&cmd);
                     if changed {
@@ -395,6 +503,14 @@ impl BleSink {
                     }
                     if cmd.param == params::APERTURE_FSTOP {
                         if let Some(f) = s.model.fnumber() {
+                            let focal = s.focal();
+                            s.lens.note_stop(focal, f);
+                            let c = (f * 100.0).round() as i64;
+                            if s.end_candidate
+                                .is_some_and(|(cf, cc, _)| cf != focal || cc != c)
+                            {
+                                s.end_candidate = None;
+                            }
                             s.seen_stops = Some(match s.seen_stops {
                                 Some((lo, hi)) => (lo.min(f), hi.max(f)),
                                 None => (f, f),
@@ -517,6 +633,12 @@ impl BleSession {
                 .unwrap_or_else(|| "Blackmagic camera".into()),
         );
         st.params = params;
+        // A learned end of the lens (shading#45 line e): the panel's min / max.
+        if let Some(f) = s.model.fnumber() {
+            if let Some(end) = s.lens.end_position(s.focal(), f) {
+                st.params.iris_range_pos = Some(end);
+            }
+        }
         st.caps = Some(caps);
         st.fps_supported = ble_fps_supported(&s.model);
         // shading#47: 1.15 Display LUT, as the camera last reported it.
@@ -582,8 +704,7 @@ impl BleSession {
                 );
                 s.refresh = None;
                 s.connected = false;
-                s.model.clear();
-                s.pending.clear();
+                s.forget_camera();
             }
         }
         let expired: Vec<Param> = s
@@ -627,8 +748,8 @@ impl BleSession {
     /// camera does not echo a write, so the written values go into the model at once ("written,
     /// unconfirmed") and the answer does not wait for the camera; the next reconnect-dump confirms
     /// them, and a value the camera did not take then reads as an outside change from the written
-    /// value. A SET that arrives while a reconnect or its dump is in progress waits for it
-    /// (bounded), so a dump the camera generated before the write never reads as its result.
+    /// value. A SET that arrives while a reconnect is in progress waits for the link (bounded); one
+    /// during a state dump writes at once, and the dump's reports of what it wrote are dropped.
     pub fn submit(&self, req: &SetRequest) -> Result<ApplyOutcome> {
         let _gate = lock(&self.write_gate);
         self.in_flight.store(true, Ordering::SeqCst);
@@ -647,8 +768,10 @@ impl BleSession {
         out
     }
 
-    /// Waits until the link is up with no reconnect or dump in progress (bounded by
-    /// [`BleTiming::write_wait`]), then marks the session writing.
+    /// Waits until the link is up (a reconnect in progress has no link to write to) and the camera
+    /// has reported a shading value, bounded by [`BleTiming::write_wait`], then marks the session
+    /// writing. A state dump in progress is NOT waited for (shading#45 line e): its reports of a
+    /// value written meanwhile are dropped ([`LinkState::stale_dump_report`]).
     fn wait_for_link(
         &self,
     ) -> std::result::Result<std::sync::MutexGuard<'_, LinkState>, BleLinkError> {
@@ -659,21 +782,18 @@ impl BleSession {
         loop {
             let now = Instant::now();
             s.settle_dump(now, &t);
-            if s.connected && s.refresh.is_none() && s.dump.is_none() {
-                if !s.has_state() {
+            let fresh_dump = s.dump.as_ref().is_some_and(|d| d.fresh);
+            if s.connected && s.refresh.is_none() {
+                if s.has_state() && (!fresh_dump || now >= deadline) {
+                    break;
+                }
+                if s.dump.is_none() {
                     // A link with no state yet (the panel shows it offline): nothing to plan on.
                     return Err(BleLinkError::NotConnected);
                 }
-                break;
+                // The first dump of a new link is on its way: its values are the plan's basis.
             }
-            if !s.link_usable() {
-                return Err(BleLinkError::NotConnected);
-            }
-            if now >= deadline {
-                if s.connected && s.refresh.is_none() {
-                    // A dump still trickling in: write anyway, the wait is bounded.
-                    break;
-                }
+            if !s.link_usable() || now >= deadline {
                 return Err(BleLinkError::NotConnected);
             }
             s = self
@@ -687,7 +807,7 @@ impl BleSession {
         if waited >= Duration::from_millis(50) {
             tracing::info!(
                 waited_ms = waited.as_millis() as u64,
-                "a SET waited for the Bluetooth reconnect and its state dump"
+                "a SET waited for the Bluetooth reconnect"
             );
         }
         s.writing = true;
@@ -696,10 +816,30 @@ impl BleSession {
 
     fn write(&self, req: &SetRequest) -> Result<ApplyOutcome> {
         let link = lock(&self.link).clone().ok_or(BleLinkError::NotConnected)?;
-        let (basis, grid) = {
+        let (basis, grid, at_end) = {
             let s = self.wait_for_link()?;
             let grid = s.grid();
-            (BleWriteBasis::from_model(&s.model, &grid), grid)
+            let dir = req.aperture_step.unwrap_or(0).signum();
+            let at = s.model.fnumber();
+            let at_end = dir != 0 && at.is_some_and(|f| s.lens.is_end(s.focal(), f, dir));
+            if at_end {
+                tracing::info!(
+                    dir, from = ?at, focal_mm = ?s.focal(),
+                    "aperture step refused: a learned end of the lens (Bluetooth)"
+                );
+            }
+            (BleWriteBasis::from_model(&s.model, &grid), grid, at_end)
+        };
+        // A step toward a learned end writes nothing (the REST relay's `lens-end`).
+        let req_owned;
+        let req = if at_end {
+            req_owned = SetRequest {
+                aperture_step: None,
+                ..req.clone()
+            };
+            &req_owned
+        } else {
+            req
         };
         let plan = plan_ble_writes(req, &basis)?;
         let t_all = Instant::now();
@@ -720,6 +860,18 @@ impl BleSession {
                 "Bluetooth write"
             );
             let mut s = lock(&self.shared.state);
+            // A step remembers where the iris stood (the first of same-way steps before a report),
+            // so its report can tell the lens's end. Read before an assumed value changes it.
+            let step = match w {
+                BleWrite::ApertureStep(d) => {
+                    let dir = i64::from(*d).signum();
+                    match s.pending.get(&params::APERTURE_FSTOP) {
+                        Some(p) => p.step.filter(|(pd, _)| *pd == dir),
+                        None => s.model.fnumber().map(|f| (dir, f)),
+                    }
+                }
+                _ => None,
+            };
             // An assumed absolute aperture does not widen the slider grid (`seen_stops`): only the
             // camera's own reports do, and the dump shows where the lens landed.
             let assumed = w.assumed();
@@ -732,6 +884,7 @@ impl BleSession {
                 Pending {
                     wrote: assumed.map(|c| c.value),
                     at: now,
+                    step,
                 },
             );
             s.last_write = Some(now);
@@ -752,6 +905,12 @@ impl BleSession {
                 .insert(k.clone(), NotAppliedReason::CameraKeptValue);
         }
         state.not_applied = not_applied;
+        if at_end {
+            state.not_applied.push("apertureStep".into());
+            state
+                .not_applied_reason
+                .insert("apertureStep".into(), NotAppliedReason::LensEnd);
+        }
         let stepped = req.aperture_step.is_some_and(|s| s != 0);
         let mut drift = lock(&self.drift);
         drift.rebase(

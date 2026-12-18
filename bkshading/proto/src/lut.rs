@@ -115,6 +115,40 @@ pub fn missing_displays(expected: &BTreeMap<String, bool>, lut: Option<&LutState
         .collect()
 }
 
+/// The kind of LUT a Bluetooth camera reports as selected (1.15 `selected`, shading#47). BLE names
+/// the kind, never a custom LUT's file name (and REST names neither).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BleLutKind {
+    None,
+    Custom,
+    FilmToVideo,
+    FilmToExtendedVideo,
+}
+
+impl BleLutKind {
+    /// The kind of a 1.15 `selected` value (0 none, 1 custom, 2 film to video, 3 film to
+    /// extended video); `None` for any other number (never a guessed kind).
+    pub fn from_selected(selected: i64) -> Option<Self> {
+        match selected {
+            0 => Some(Self::None),
+            1 => Some(Self::Custom),
+            2 => Some(Self::FilmToVideo),
+            3 => Some(Self::FilmToExtendedVideo),
+            _ => None,
+        }
+    }
+
+    /// Blackmagic's own name of the kind, as the camera's menu shows it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::None => "None",
+            Self::Custom => "Custom",
+            Self::FilmToVideo => "Film to Video",
+            Self::FilmToExtendedVideo => "Film to Extended Video",
+        }
+    }
+}
+
 /// The Bluetooth 1.15 Display LUT `[selected, enabled]` as a [`LutState`] under [`BLE_DISPLAY`].
 /// A LUT counts as applied only when it is enabled AND one is selected (selected 0 = none: an
 /// enabled "none" puts no LUT on the picture). `None` without both values.
@@ -201,6 +235,24 @@ mod tests {
         }
         assert_eq!(ble_lut_state(None, Some(1)), None);
         assert_eq!(ble_lut_state(Some(1), None), None);
+    }
+
+    #[test]
+    fn the_ble_lut_kinds_carry_blackmagics_names_and_nothing_is_guessed_47() {
+        let names: Vec<_> = (0..4)
+            .map(|n| BleLutKind::from_selected(n).map(BleLutKind::name))
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                Some("None"),
+                Some("Custom"),
+                Some("Film to Video"),
+                Some("Film to Extended Video")
+            ]
+        );
+        assert_eq!(BleLutKind::from_selected(4), None);
+        assert_eq!(BleLutKind::from_selected(-1), None);
     }
 
     #[test]
