@@ -21,6 +21,7 @@ pub mod frame;
 pub mod ndi_paths;
 pub mod pattern;
 pub mod shared_runtime;
+pub mod snapshot;
 pub mod source;
 pub mod store;
 pub mod worker;

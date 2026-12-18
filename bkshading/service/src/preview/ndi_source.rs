@@ -30,6 +30,7 @@ use crate::preview::convert::{bgra_to_rgb, rgba_to_rgb, uyvy_to_rgb};
 use crate::preview::frame::RawFrame;
 use crate::preview::ndi_paths::{current_ndi_os, ndi_search_candidates};
 use crate::preview::shared_runtime::SharedRuntime;
+use crate::preview::snapshot::{SnapStep, SnapshotGate};
 use crate::preview::source::PreviewSource;
 
 // --- FFI layout (recv subset, copied verbatim from the appliance src/ndi.rs) --------------
@@ -550,8 +551,11 @@ trait NdiRecv {
     fn capture(&mut self, vf: &mut NDIlibVideoFrameV2RecvT, timeout_ms: u32) -> c_int;
     /// `NDIlib_recv_free_video_v2`.
     fn free(&mut self, vf: &NDIlibVideoFrameV2RecvT);
-    /// The pause after a lost-link error.
+    /// The pause after a lost-link error, or until the next snapshot tick.
     fn wait(&mut self, d: Duration);
+    /// `NDIlib_recv_connect`: to the found source (`true`) or to nothing (`false`, the receiver
+    /// stays but nothing is sent to it; shading#44 snapshot mode).
+    fn connect(&mut self, on: bool);
 }
 
 struct SdkRecv<'a> {
@@ -579,6 +583,8 @@ impl NdiRecv for SdkRecv<'_> {
     fn wait(&mut self, d: Duration) {
         std::thread::sleep(d);
     }
+
+    fn connect(&mut self, _on: bool) {}
 }
 
 /// Per-receiver capture state: its name, the lost-link window and the clock that times it.
@@ -691,6 +697,18 @@ fn capture_frame(
         || recv.free(&vf),
     );
     Ok(rgb.map(|rgb| RawFrame::new(width as u32, height as u32, rgb)))
+}
+
+/// One snapshot-mode capture (shading#44): the gate says whether to wait for the next tick,
+/// connect, or capture; a kept frame disconnects the receiver.
+fn snapshot_frame(
+    recv: &mut dyn NdiRecv,
+    st: &mut RecvState,
+    _gate: &mut SnapshotGate,
+    timeout_ms: u32,
+    keep: &mut dyn FnMut() -> bool,
+) -> Result<Option<RawFrame>> {
+    capture_frame(recv, st, timeout_ms, keep)
 }
 
 impl Drop for NdiPreviewSource {
