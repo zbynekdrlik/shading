@@ -482,6 +482,16 @@ USB-C, so that ONE handheld's Orange Pi relay talks to the camera over Bluetooth
     dialog or another camera never loses it):
     two parallel requests through the service can reach the relay cancel-first, and the pairing
     then runs (rw window open) until its 120 s PIN timeout. A PIN after a cancel is refused 409.
+  - **One code per wait (v0.2.34, live cam4-shading 16.12.2026: two PIN posts 1.7 s apart, both
+    202, the camera refused).** There was no auto-send and no Enter handler: the relay answers the
+    PIN at once while the panel's cached state reads `waiting-for-pin` until the next push (~2 s),
+    so the button was live again. `pair_send_once` + `Ui.code_out` hold the button from the send
+    until the relay REFUSES the code (`code_still_out`: a refusal or no answer frees it), the
+    pairing restarts (`pair()`) or the row closes. The relay's `BleAdmin::pin` refuses 409
+    `not-waiting-for-pin` (+ a named WARN) a PIN while one is queued for the wait, and one after the
+    wait took its PIN (the phase is `checking`); the queued PIN is never replaced. Tests:
+    `relay/src/admin/pin_tests.rs`, `behave/bluetooth_tests.rs`, E2E "the code goes to the Orange
+    once…" (the stub records every PIN post) and "a code the Orange refused can be sent again".
     `pin_sent` counts only a PIN the relay took. A request with no answer cancels only if no newer
     one was taken (the relay's cancel ends whatever runs). Known: tapping the SAME unpaired row
     again while its first request is on its way cancels the first and the second answers `busy`;

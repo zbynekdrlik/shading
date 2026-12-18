@@ -144,9 +144,6 @@ struct Inner {
     gen: u64,
     pairing: Option<PairingRec>,
     pin: Option<u32>,
-    /// The current PIN wait took its PIN (a later one is refused, shading#45); reset by the next
-    /// wait.
-    pin_taken: bool,
     /// The running pairing is canceled (`POST /api/ble/cancel`).
     cancel: bool,
 }
@@ -316,7 +313,6 @@ impl PinGate {
         // reads `waiting-for-pin` is never cleared.
         let mut g = self.shared.lock();
         g.pin = None;
-        g.pin_taken = false;
         if let Some(p) = g.pairing.as_mut().filter(|p| p.gen == self.gen) {
             p.phase = PairingPhase::WaitingForPin;
             p.error = None;
@@ -330,7 +326,6 @@ impl PinGate {
                 return None;
             }
             if let Some(pin) = g.pin.take() {
-                g.pin_taken = true;
                 if let Some(p) = g.pairing.as_mut().filter(|p| p.gen == self.gen) {
                     p.phase = PairingPhase::Checking;
                     p.since = Instant::now();
@@ -574,7 +569,6 @@ impl BleAdmin {
         let reserved = self.reserve("pair: relay off or another action runs", |g| {
             g.gen += 1;
             g.pin = None;
-            g.pin_taken = false;
             g.cancel = false;
             g.pairing = Some(PairingRec {
                 gen: g.gen,
@@ -636,11 +630,16 @@ impl BleAdmin {
             .is_some_and(|p| p.phase == PairingPhase::WaitingForPin);
         // One PIN per wait (shading#45, live 16.12.2026: two posts 1.7 s apart for one code, the
         // second replaced the first and the camera refused): a PIN already queued for this wait
-        // stays, a second one is refused, and so is one after the wait took its PIN.
+        // stays, a second one is refused, and so is one after the wait took its PIN (the wait
+        // leaves `waiting-for-pin` under the same lock that takes it).
+        let past_wait = g
+            .pairing
+            .as_ref()
+            .is_some_and(|p| p.phase == PairingPhase::Checking);
         let why = if g.pin.is_some() {
             Some("pin: a PIN is already queued for this wait (the first one stays)")
-        } else if g.pin_taken {
-            Some("pin: this wait already took a PIN (the pairing checks it)")
+        } else if past_wait {
+            Some("pin: the pairing is past its PIN wait (it took a PIN, or the wait ran out)")
         } else if !waiting || g.cancel {
             // A canceled pairing keeps `waiting-for-pin` until its job ends it: a PIN then is
             // refused, never accepted and dropped.

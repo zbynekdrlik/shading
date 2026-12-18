@@ -162,3 +162,14 @@ def test_the_id_rule_is_the_relays_and_the_services_45():
         text = _read(os.path.join(repo, rel))
         assert "(1..=64).contains(&id.len())" in text, rel
         assert "c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')" in text, rel
+
+
+def test_install_keeps_an_id_of_exactly_64_characters_45(tmp_path):
+    # the upper bound of `valid_relay_id` is inclusive (`(1..=64)`)
+    root = str(tmp_path)
+    env = _install(root)
+    line = "BKSHADING_RELAY_ID=" + "a" * 64
+    _write(env, _camera_box_text() + line + "\n")
+    r, _c, _b = _run_provision("--install", root)
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert _read(env) == _camera_box_text() + line + "\n", _read(env)

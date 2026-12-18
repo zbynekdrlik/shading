@@ -344,11 +344,12 @@ bkshading_sbc_bluetooth_check() {
   pkg="$(bkshading_sbc_bluez_package)"
   unit="$(bkshading_sbc_bluetooth_unit)"
   dir="$(bkshading_sbc_bluetooth_state_dir)"
+  local bluez=1
   if bkshading_sbc_bluez_installed "$dpkg"; then
     echo "OK: $pkg installed (bluetoothd, for the relay's Bluetooth transport)"
   else
     echo "FAIL: $pkg not installed (the relay's Bluetooth transport needs bluetoothd) -- re-run --install" >&2
-    fail=1
+    fail=1 bluez=0
   fi
   en="$("$systemctl" is-enabled "$unit" 2>/dev/null || true)"
   if [ "$en" = enabled ]; then
@@ -363,7 +364,8 @@ bkshading_sbc_bluetooth_check() {
     echo "FAIL: $dropin missing or differs (bluetoothd could not store the camera's bond) -- re-run --install" >&2
     fail=1
   fi
-  bkshading_sbc_bluetooth_ns_row "$systemctl" "$proc" || fail=1
+  # no bluez = no bluetoothd: the package row already FAILed, no second FAIL for the same cause
+  [ "$bluez" = 0 ] || bkshading_sbc_bluetooth_ns_row "$systemctl" "$proc" || fail=1
   fs="$("$findmnt" -n -o FSTYPE --target "$dir" 2>/dev/null || true)"
   if bkshading_sbc_bt_state_fs_ok "$fs"; then
     echo "OK: $dir is on $fs (a Bluetooth bond the relay pairs survives the reboot)"

@@ -254,3 +254,13 @@ def test_the_dropin_resets_every_mount_namespace_key_of_the_bluez_unit_45(tmp_pa
     assert lines[0] == "[Service]", lines
     for key in BLUEZ_MOUNT_NS_KEYS:
         assert f"{key}=no" in lines, (key, lines)
+
+
+def test_check_without_bluez_fails_once_not_again_for_bluetoothd_45(tmp_path):
+    root = str(tmp_path)
+    assert _run_provision("--install", root)[0].returncode == 0
+    os.remove(_sbc_paths(root)["bluez_marker"])
+    r, _c, _b = _run_provision("--check", root, bluez_present=False, bt_mainpid="0")
+    assert r.returncode == 1, (r.stdout, r.stderr)
+    assert "FAIL: bluez not installed" in r.stderr, r.stderr
+    assert "bluetoothd is not running" not in r.stderr, r.stderr
