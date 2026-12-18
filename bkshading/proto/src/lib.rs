@@ -28,6 +28,8 @@ pub mod layout;
 pub mod lifecycle;
 pub mod lut;
 pub mod mapping;
+pub mod presence;
+pub mod preset;
 pub mod read;
 pub mod rest;
 pub mod rig;

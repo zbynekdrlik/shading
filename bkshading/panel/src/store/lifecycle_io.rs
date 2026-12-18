@@ -39,7 +39,8 @@ fn age_ms() -> u64 {
     net::perf_now().max(0.0) as u64
 }
 
-fn panel() -> String {
+/// The page's random id (also the beat's, shading#68).
+pub fn panel() -> String {
     PANEL.with(Clone::clone)
 }
 
@@ -93,7 +94,12 @@ fn flush() {
         return;
     };
     log_drops();
-    let text = body(&panel(), age_ms(), events);
+    let text = body(
+        &panel(),
+        super::presence_io::name().as_deref(),
+        age_ms(),
+        events,
+    );
     spawn_local(async move {
         let signal = ctrl.signal();
         let answer = net::fetch_text("POST", LIFECYCLE_URL, Some(text), Some(&signal)).await;
@@ -142,7 +148,12 @@ fn beacon() {
     log_drops();
     let mut events = in_flight;
     events.extend(queued.iter().cloned());
-    let text = body(&panel(), age_ms(), events);
+    let text = body(
+        &panel(),
+        super::presence_io::name().as_deref(),
+        age_ms(),
+        events,
+    );
     let sent = web_sys::window()
         .map(|w| w.navigator())
         .and_then(|n| n.send_beacon_with_opt_str(LIFECYCLE_URL, Some(&text)).ok())

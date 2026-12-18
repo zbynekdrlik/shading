@@ -7,11 +7,14 @@ pub mod conn;
 pub mod lifecycle_io;
 pub mod look_io;
 pub mod net;
+pub mod presence_io;
+pub mod presets_io;
 pub mod usage_io;
 
 use std::time::Duration;
 
 use bkshading_proto::layout::{hidden_count, LayoutDoc};
+use bkshading_proto::preset::{Preset, RecallAnswer};
 use bkshading_proto::wire::{Aggregate, CameraView, ServerMsg, TlsStatus};
 use leptos::prelude::*;
 
@@ -54,6 +57,16 @@ pub struct Store {
     pub tls: RwSignal<Option<TlsStatus>>,
     /// The service is switched off in dcontroller (shading#54): it polls no camera.
     pub service_off: RwSignal<bool>,
+    /// The cameras the operator selected on the cards (shading#69), in block order; per page.
+    pub selected: RwSignal<Vec<String>>,
+    /// Whether the preset dialog is open (shading#69).
+    pub presets_open: RwSignal<bool>,
+    /// The venue's presets as last read from the service.
+    pub presets: RwSignal<Vec<Preset>>,
+    /// The dialog's note (text, whether it is a refusal).
+    pub preset_note: RwSignal<Option<(String, bool)>>,
+    /// The last recall's answer, shown per camera.
+    pub recall: RwSignal<Option<RecallAnswer>>,
 }
 
 impl Store {
@@ -77,6 +90,11 @@ impl Store {
             theme_mode: RwSignal::new(ThemeMode::default()),
             tls: RwSignal::new(None),
             service_off: RwSignal::new(false),
+            selected: RwSignal::new(Vec::new()),
+            presets_open: RwSignal::new(false),
+            presets: RwSignal::new(Vec::new()),
+            preset_note: RwSignal::new(None),
+            recall: RwSignal::new(None),
         }
     }
 

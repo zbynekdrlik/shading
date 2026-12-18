@@ -662,6 +662,55 @@ UseDomains=no
     kind, ageMs, seq?, stalledMs?, wallGapMs?}]}`, the last 200 events in memory, in arrival
     order (gone at restart; a beacon can overtake a send in flight, `atMs` is the event's own
     time).
+- **Named panels and their machine's OBS in `GET /api/status` (since v0.2.38, shading#68, additive;
+  contract stays 2; requested by dcontroller#294).**
+  - A panel opened with `?panel=<name>` keeps the name in its browser (`localStorage`
+    `shading.panel`; lower case `[a-z0-9-]`, 32 characters; `?panel=` alone forgets it).
+  - `POST /api/preview/viewer` now carries a body `{"panel": <page id>, "name"?: <name>,
+    "visible": bool, "wsOpen": bool}`, sent every 2 s while the page is visible and once at every
+    visibility change; still `204`. A visible beat, or an older panel's empty body, counts as a
+    preview viewer exactly as before. Lifecycle batches carry the optional `name` too (and its
+    INFO line `name=<name>`, `-` without one).
+  - NEW `GET /api/panels` answers `{panels: [{panel, name?, client, ageMs, visible, wsOpen,
+    live}]}`: every page heard in the last 10 minutes (memory only, at most 64, at most 8 per
+    client), most recent first, kept per (client, page): another host posting a page's id makes
+    its own entry. `live` = a beat younger than 10 s from a visible page.
+  - `GET /api/status` gains `panels: {<name>: {live, obs?}}`: NAMED panels only (several pages of
+    one name: live if any is), plus every configured `[[panel]]` that watches an OBS. Always
+    present on the service (`{}` when nothing is named); the relay's `/api/status` has no
+    `panels`. A reader checks `panels.grading-pp.live`; a missing key = not live.
+  - `obs` = `{running, fps, renderSkippedPct, live, reason?}`: the service reads the panel
+    machine's OBS over obs-websocket v5 every 2 s (`GetStats` + `GetVideoSettings`). `running` =
+    OBS answered less than 10 s ago; `fps` = its active fps, `renderSkippedPct` = render frames
+    skipped % (both `null` when not running); `live` = running AND fps >= 0.9 x OBS's own video
+    fps; `reason` says why not live (a refused connection, a timeout, `authentication failed
+    (password refused)`, the fps below 90 %).
+  - NEW optional service config `[[panel]]` tables: `name` (as `?panel=` keeps it), `obs_url`
+    (`ws://<host>:4455`) and `obs_password_file` (both or neither; the file is mode 600, owned by
+    the service's user, read at every connect, never logged, never in any answer). A bad table is
+    refused at load (`--check-config` catches it). Without `[[panel]]` nothing is watched and no
+    `obs` key appears.
+- **Shading presets (since v0.2.38, shading#69, additive).** Service<->panel only; four NEW routes,
+  every existing route keeps its shape.
+  - `GET /api/presets` -> `{presets: [{name, savedAtMs, cameras: {<id>: {fNumber?, iso?,
+    shutter?, kelvin?, tint?}}}]}`. `PUT /api/presets/<name>` saves the CURRENT values of every
+    camera the service sees online (a camera not reporting is left out and named in `missing`)
+    -> `{saved, overwritten, missing}`. `DELETE /api/presets/<name>` -> `{deleted}`.
+    `POST /api/presets/<name>/recall {all: bool, cameras: [ids], confirmPgm: [ids],
+    onlyAperture: bool}` (the body read as JSON whatever its content type, at most 64 cameras)
+    writes each target camera its OWN stored values through `PUT /api/params` on its relay (the
+    same write as a panel press) -> `{preset, results: [{id, outcome:
+    applied|partial|skipped|failed, skip?, skipped?: [{key: "aperture", reason:
+    pgm|tally-unknown|no-grid}], notApplied?, apertureRounded?: {stored, written}, reason?}]}`.
+    A camera in PGM (tally) gets everything but its aperture unless `confirmPgm` names it; while
+    a configured `[tally]` is failing or has lost OBS, EVERY camera's aperture waits for
+    `confirmPgm` (`tally-unknown`). `onlyAperture` writes the iris alone (the panel's confirm).
+    The f-number goes onto the camera's nearest listed stop; another stop than the stored one is
+    `partial` with `apertureRounded`. A refusal is 200 `{"error": "invalid-name"|"not-found"|
+    "full"|"no-values"|"no-targets"|"malformed"}`; a failed file write 500 `{"error": "write"}`.
+  - The NEW file `bkshading-presets.json` lives next to `--layout-file`, else next to `--config`
+    (`--presets-file` moves it; none of the three = memory only). For camera-box: the strih unit's
+    state directory gets one more file the service writes; nothing to provision.
 
 ## Not shading's
 

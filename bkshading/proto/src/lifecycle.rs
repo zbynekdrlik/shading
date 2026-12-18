@@ -163,6 +163,9 @@ pub struct LifecycleBatch {
     /// (`received - (ageMs - event.ageMs)`). Absent = every event at the receive time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub age_ms: Option<u64>,
+    /// The panel's name (`?panel=`, shading#68), when it has one. Absent from an older panel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub events: Vec<LifecycleEvent>,
 }
 
@@ -227,6 +230,9 @@ pub struct LifecycleRecord {
     /// When the service received it.
     pub received_ms: u64,
     pub panel: String,
+    /// The panel's name (shading#68), when it sent one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// The client's IP address.
     pub client: String,
     pub kind: LifecycleKind,

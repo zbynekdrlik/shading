@@ -832,6 +832,13 @@ the house app stack airuleset#1333); mockup `docs/mockups/arrange-v1.html` appro
   (`trunk build --release --locked`) + `cargo build -p bkshading` first. `.gitignore` says
   `node_modules` (no slash) since then: `node_modules/` matched only a directory, and a symlink
   slipped into a commit (03ad558, untracked in b44d7fd).
+- **CI renders the bar in DejaVu Sans, wider than dev1's Noto Sans (shading#69, v0.2.38):** a new
+  bar control passed locally and overflowed CI's 701/1001 px checks by 47 px
+  (`theme.spec.js` "the top bar never scrolls"). Reproduce locally: a `fonts.conf` that includes
+  `/etc/fonts/fonts.conf` and prepends `DejaVu Sans` for `sans-serif`/`system-ui`/`Noto Sans`,
+  then `FONTCONFIG_FILE=<it> npx playwright test theme.spec.js` (same 47 px). The bar is full at
+  701 px: a new bar control must be icon-sized there (the presets key is the star alone below
+  1340 px).
 - **Local E2E binary gotcha (v0.2.10):** `cargo test -p bkshading --no-default-features` REBUILDS
   `target/debug/bkshading` WITHOUT `ndi`, whose preview source is the animated TEST PATTERN: the
   preview instance (:8782) then reports `previewLive` and serves frames, and "a preview camera with
@@ -928,6 +935,58 @@ keeps no log, so hidden vs frozen vs socket-down could not be told apart.
   - The outage: `route.abort("aborted")` on the normal POSTs (`resourceType() === "fetch"`);
     Chromium logs nothing for it, while a 503 or `abort("failed")` logs "Failed to load resource"
     (probed 16.12.2026), which the console gate would rightly fail.
+
+## Presets — a whole scene, recalled per camera (shading#69, v0.2.38)
+Owner ROZHODNUTÉ 18.12.2026: one name stores every camera's iris/ISO/shutter/kelvin+tint; a recall
+goes onto one camera, all, or the cameras selected on the cards, each camera getting ITS OWN values.
+- Pure rules `proto/src/preset.rs` (save capture from the live aggregate, `plan_recall`, the PGM
+  rule, result lines' data); store `service/src/presets.rs` (`bkshading-presets.json` beside the
+  layout file, `--presets-file`, atomic write, broken file -> `.bad`); routes in `http.rs`
+  (`/api/presets`, `/:name`, `/:name/recall`), every refusal 200 `{error}`.
+- The SERVICE captures the values (its own `live` aggregate), never the panel. The aperture is
+  stored as the f-number and mapped at the RECALL onto the camera's current `fNumberChoices`
+  (nearest listed stop: the relay's absolute write accepts only listed stops; a fine off-list stop
+  lands on the nearest listed one). A new `SetRequest` field for exact f-numbers was rejected: it
+  changes the relay contract and an older relay would silently drop the aperture.
+- Recall = `forward_set` + `push_camera_update` per camera (a panel press), cameras in parallel
+  (handlers in `service/src/http/presets.rs`, a child of `http.rs`, which is at its size budget).
+  A camera with `tally: pgm` gets everything but `apertureNorm` unless `confirmPgm` names it;
+  a CONFIGURED tally that is failing / lost OBS = `TallyKnowledge::Unknown` = every iris held
+  (`tally-unknown`; review: the on-air camera must never move on an unknown tally); offline /
+  not in the preset / unknown = `skipped` + why, never an error for the others. The panel's
+  confirm sends `onlyAperture` and merges its answer into the shown recall (`merge_results`).
+  A recall body is read as text (`capped_body`): a bad body is 200 `malformed`, never 4xx.
+  New wire enums carry `#[serde(other)] Unknown` (the ControlStatus lesson).
+- Panel: selection = `Store.selected` (per page, block order, `behave::presets::toggle`), the
+  card's `data-role="select"` toggle (fixed slot at the head's start: no layout shift), the
+  `Presety` header key and ONE `<dialog id="presets">` (`components/presets.rs`); every Slovak
+  text in `behave/presets.rs`. An empty name is refused in the panel (a `PUT /api/presets/` would
+  404 = a console error).
+- E2E `presets.spec.js`: three stubs `--apply-writes --apply-aperture` (:8772-8774, an absolute
+  `apertureNorm` moves the stub's iris) + service :8775 whose `[tally] url` is the first stub's
+  NEW `/tally` (`POST /__tally {"pgm": N}`). Delete leftover presets in `beforeEach`: the file
+  lives in the run's layout dir across tests.
+
+## Panel presence + the panel machine's OBS (shading#68, v0.2.38)
+dcontroller#294 readiness: "is the PP grading notebook's panel open and its OBS live?".
+- `?panel=<name>` -> `localStorage shading.panel` (`behave/presence.rs`, `store/presence_io.rs`,
+  `<html data-panel-name>`); sent in the `POST /api/preview/viewer` beat body (`PanelBeat`) and in
+  lifecycle batches (`name`). The beat goes every 2 s ONLY while visible (shading#19's E2E: a hidden
+  page stays quiet) plus once at every visibility change, so a hide is seen at once.
+- Service `presence.rs` (64 pages, 8 per client, keyed by client + page id like the lifecycle
+  log: another LAN host cannot hide or evict a named panel; 10 min forget, memory only),
+  `GET /api/panels`, `/api/status`
+  `panels.<name>.live` (= beat < 10 s AND visible; named pages only). `RigStatus.panels` is
+  `Option` (relay: absent); `RigStatus` lost its `Eq` (f64 inside).
+- OBS: `[[panel]] name/obs_url/obs_password_file` -> `service/src/obs.rs`, one task per panel,
+  ONE kept obs-websocket v5 connection (tokio-tungstenite, already in the tree via axum) asking
+  `GetStats` + `GetVideoSettings` every 2 s; reconnect after 5 s. Password read at each connect,
+  never logged/answered (a group/world-readable file = one WARN at start). Every send and
+  read is bounded (3 s). `obs.live` = answer < 10 s AND activeFps >= 0.9 x video fps. Auth math
+  unit-tested against the protocol doc's Hello example (expected value computed with Python
+  hashlib); `service/tests/presence_68.rs` runs a fake v5 server (auth, 4009 close, slow fps).
+- Enabling obs-websocket on the notebook and provisioning the password file is the main
+  session's rig step (fleet), not code.
 
 ## Workspace, version and release (shading#1)
 - Root `Cargo.toml` is a pure workspace: `members = ["bkshading/proto","bkshading/relay","bkshading/service","bkshading/panel"]`,

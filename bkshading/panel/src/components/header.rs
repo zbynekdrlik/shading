@@ -193,6 +193,20 @@ pub fn Header() -> impl IntoView {
                 </button>
                 <div class="seg" role="group" aria-label="Rozloženie" data-role="layout-pill">{layouts}</div>
                 <div class="seg" role="group" aria-label="Režim" data-role="mode-pill">{modes}</div>
+                // shading#69: the preset dialog.
+                <button
+                    type="button"
+                    class="presets-key"
+                    data-role="presets-open"
+                    aria-haspopup="dialog"
+                    title="Presety: uložiť a vyvolať hodnoty kamier"
+                    aria-label="Presety"
+                    on:click=move |_| store.presets_open.set(true)
+                >
+                    // On a narrower bar only the star shows (style.css: the bar must never scroll).
+                    <span class="pk-ico" aria-hidden="true">"★"</span>
+                    <span class="pk-txt">" Presety"</span>
+                </button>
                 <button
                     type="button"
                     class="arrange-key iconbtn"

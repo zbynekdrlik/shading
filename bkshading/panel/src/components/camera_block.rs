@@ -172,6 +172,8 @@ pub fn CameraBlock(id: String) -> impl IntoView {
 
     // Whether this block is a hidden camera's dashed place in ARRANGE: only while the mode is on.
     let ghost = Memo::new(move |_| store.arrange.with(|a| a.hidden_in_edit(&id.get_value())));
+    // shading#69: whether the operator selected this camera for a preset recall.
+    let selected = Memo::new(move |_| store.selected.with(|s| s.contains(&id.get_value())));
     let online = move || cam.with(|c| c.as_ref().is_some_and(is_online));
     let control = move || cam.with(|c| c.as_ref().map(control_word).unwrap_or_default());
     let label = move || cam.with(|c| c.as_ref().map(|c| c.label.clone()).unwrap_or_default());
@@ -280,6 +282,7 @@ pub fn CameraBlock(id: String) -> impl IntoView {
             node_ref=root
             class="cam"
             class:ghost=move || ghost.get()
+            class:selected=selected
             class:disabled=move || !online()
             class:pgm=move || cam.with(|c| c.as_ref().is_some_and(|c| has_tally(c, Tally::Pgm)))
             class:pvw=move || cam.with(|c| c.as_ref().is_some_and(|c| has_tally(c, Tally::Pvw)))
@@ -298,6 +301,21 @@ pub fn CameraBlock(id: String) -> impl IntoView {
                 <Preview id=id.get_value() live=live busy=preview_busy />
             </Show>
             <div class="head">
+                // shading#69: the camera selection a preset recall can target.
+                <button
+                    type="button"
+                    class="sel"
+                    data-role="select"
+                    aria-pressed=move || selected.get().to_string()
+                    title=crate::behave::presets::SELECT_TITLE
+                    on:click=move |_| {
+                        let order: Vec<String> = store.blocks().into_iter().map(|(id, _)| id).collect();
+                        let me = id.get_value();
+                        store.selected.update(|s| *s = crate::behave::presets::toggle(s, &me, &order));
+                    }
+                >
+                    {move || if selected.get() { "●" } else { "○" }}
+                </button>
                 <span class="num">{move || number_text(&id.get_value())}</span>
                 <span class="name" data-role="label">{label}</span>
                 {move || tally().map(|(class, text)| view! {

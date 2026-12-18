@@ -7,6 +7,7 @@ use crate::components::bluetooth::BluetoothDialog;
 use crate::components::camera_block::CameraBlock;
 use crate::components::control_info::ControlInfo;
 use crate::components::header::Header;
+use crate::components::presets::Presets;
 use crate::store::{conn, look_io, net, Store};
 
 /// The app.
@@ -16,6 +17,8 @@ pub fn App() -> impl IntoView {
     provide_context(store);
     // shading#44: the page's lifecycle (hidden, frozen, socket) reaches the service's journal;
     // started first, so the socket's first open is recorded.
+    // shading#68: the panel's name (`?panel=`), before anything sends it.
+    crate::store::presence_io::start();
     crate::store::lifecycle_io::start();
     net::start(store);
     // shading#43: every control's use, recorded generically (fleet rule airuleset#1450).
@@ -68,6 +71,7 @@ pub fn App() -> impl IntoView {
             </p>
             <ControlInfo />
             <BluetoothDialog />
+            <Presets />
         </div>
     }
 }

@@ -525,3 +525,54 @@ dialog.ble .dfoot button { margin-left: auto; }
     .menu .arrange-key { display: block; padding: 0 14px; }
     .menu .arrange-key::after { content: " ARRANGE"; font-size: 15px; font-weight: 600; }
 }
+
+/* shading#69: presets. The header key; the card's selection toggle (a fixed-size slot at the
+   head's start, so selecting moves nothing); the dialog. */
+.presets-key {
+    flex: none; min-height: 48px; padding: 0 14px; border-radius: 12px; border: 1px solid var(--line);
+    background: var(--btn); color: var(--btn-text); font-size: 16px; font-weight: 600; cursor: pointer;
+}
+/* Below 1340 px the bar has no room for the word (measured with DejaVu Sans, CI's font:
+   theme.spec.js "the top bar never scrolls the page sideways"): the key is the star alone, as
+   narrow as the ⇄ key; the title and aria-label still say "Presety". */
+@media (max-width: 1340px) {
+    .presets-key { min-width: 44px; padding: 0; }
+    .presets-key .pk-txt { display: none; }
+}
+@media (max-width: 700px) {
+    .menu .presets-key { padding: 0 14px; }
+    .menu .presets-key .pk-txt { display: inline; }
+}
+.head > .sel {
+    flex: none; width: calc(var(--s) * 34); height: calc(var(--s) * 34); justify-content: center;
+    padding: 0; border-radius: 50%; border: 1px solid var(--line); background: transparent;
+    color: var(--dim); font-size: calc(var(--s) * 20); cursor: pointer;
+}
+.head > .sel[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
+.cam.selected { box-shadow: inset 0 0 0 1px var(--line), 0 0 0 3px var(--accent); }
+dialog.presets { width: min(640px, calc(100vw - 32px)); max-width: none; }
+dialog.presets h2 { color: var(--text); }
+dialog.presets [hidden] { display: none !important; }
+dialog.presets .hint { margin: 0 0 12px; color: var(--label); font-size: 14px; }
+dialog.presets .psave { display: flex; gap: 8px; text-align: left; margin-bottom: 8px; }
+dialog.presets input[type="text"] {
+    flex: 1; min-width: 0; min-height: 48px; padding: 0 12px; border-radius: 12px;
+    border: 1px solid var(--line); background: var(--row); color: var(--text); font-size: 16px;
+}
+dialog.presets .pnote { min-height: 1.3em; margin: 0 0 8px; color: var(--ok); font-size: 14.5px; font-weight: 600; }
+dialog.presets .pnote.bad { color: var(--bad-text); }
+dialog.presets .psel { margin: 0 0 10px; color: var(--label); font-size: 14px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+dialog.presets ul { list-style: none; margin: 0 0 10px; padding: 0; }
+dialog.presets .preset { padding: 10px 0; border-top: 1px solid var(--line); }
+dialog.presets .pname { display: flex; gap: 10px; align-items: baseline; margin-bottom: 8px; }
+dialog.presets .pcams { color: var(--dim); font-size: 13px; }
+dialog.presets .pacts { display: flex; flex-wrap: wrap; gap: 8px; }
+dialog.presets select {
+    min-height: 48px; border-radius: 12px; border: 1px solid var(--line); background: var(--row);
+    color: var(--text); padding: 0 8px; font-size: 15px;
+}
+dialog.presets button:disabled { opacity: 0.45; cursor: default; }
+dialog.presets .del.armed { background: var(--bad-bg); color: var(--bad-text); border-color: var(--bad-text); }
+dialog.presets .presults li { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 4px 0; font-size: 14.5px; }
+dialog.presets .presults li[data-outcome="partial"], dialog.presets .presults li[data-outcome="skipped"] { color: var(--warn-text); }
+dialog.presets .presults li[data-outcome="failed"] { color: var(--bad-text); }
