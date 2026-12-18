@@ -929,7 +929,7 @@ keeps no log, so hidden vs frozen vs socket-down could not be told apart.
     Chromium logs nothing for it, while a 503 or `abort("failed")` logs "Failed to load resource"
     (probed 16.12.2026), which the console gate would rightly fail.
 
-## Presets — a whole scene, recalled per camera (shading#69, v0.2.37)
+## Presets — a whole scene, recalled per camera (shading#69, v0.2.38)
 Owner ROZHODNUTÉ 18.12.2026: one name stores every camera's iris/ISO/shutter/kelvin+tint; a recall
 goes onto one camera, all, or the cameras selected on the cards, each camera getting ITS OWN values.
 - Pure rules `proto/src/preset.rs` (save capture from the live aggregate, `plan_recall`, the PGM
@@ -960,7 +960,7 @@ goes onto one camera, all, or the cameras selected on the cards, each camera get
   NEW `/tally` (`POST /__tally {"pgm": N}`). Delete leftover presets in `beforeEach`: the file
   lives in the run's layout dir across tests.
 
-## Panel presence + the panel machine's OBS (shading#68, v0.2.37)
+## Panel presence + the panel machine's OBS (shading#68, v0.2.38)
 dcontroller#294 readiness: "is the PP grading notebook's panel open and its OBS live?".
 - `?panel=<name>` -> `localStorage shading.panel` (`behave/presence.rs`, `store/presence_io.rs`,
   `<html data-panel-name>`); sent in the `POST /api/preview/viewer` beat body (`PanelBeat`) and in

@@ -662,7 +662,7 @@ UseDomains=no
     kind, ageMs, seq?, stalledMs?, wallGapMs?}]}`, the last 200 events in memory, in arrival
     order (gone at restart; a beacon can overtake a send in flight, `atMs` is the event's own
     time).
-- **Named panels and their machine's OBS in `GET /api/status` (since v0.2.37, shading#68, additive;
+- **Named panels and their machine's OBS in `GET /api/status` (since v0.2.38, shading#68, additive;
   contract stays 2; requested by dcontroller#294).**
   - A panel opened with `?panel=<name>` keeps the name in its browser (`localStorage`
     `shading.panel`; lower case `[a-z0-9-]`, 32 characters; `?panel=` alone forgets it).
@@ -690,7 +690,7 @@ UseDomains=no
     the service's user, read at every connect, never logged, never in any answer). A bad table is
     refused at load (`--check-config` catches it). Without `[[panel]]` nothing is watched and no
     `obs` key appears.
-- **Shading presets (since v0.2.37, shading#69, additive).** Service<->panel only; four NEW routes,
+- **Shading presets (since v0.2.38, shading#69, additive).** Service<->panel only; four NEW routes,
   every existing route keeps its shape.
   - `GET /api/presets` -> `{presets: [{name, savedAtMs, cameras: {<id>: {fNumber?, iso?,
     shutter?, kelvin?, tint?}}}]}`. `PUT /api/presets/<name>` saves the CURRENT values of every
