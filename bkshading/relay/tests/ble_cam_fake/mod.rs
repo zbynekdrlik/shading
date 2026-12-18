@@ -51,6 +51,9 @@ pub struct Body {
     pub travel: Option<Duration>,
     /// Auto WB moves the white balance only `settle` after the write.
     pub wb_settle: Option<Duration>,
+    /// Packets the camera keeps sending after its dump (live: the dump is followed by more
+    /// traffic, so 150 ms of quiet rarely comes): this many repeats of the focus report.
+    pub chatter: usize,
 }
 
 pub struct FakeCam {
@@ -94,6 +97,12 @@ impl Body {
             ),
             report(params::FOCUS, Value::Fixed16(vec![0.25])),
         ]
+        .into_iter()
+        .chain(std::iter::repeat_n(
+            report(params::FOCUS, Value::Fixed16(vec![0.25])),
+            self.chatter,
+        ))
+        .collect()
     }
 
     pub fn set_iris(body: &Arc<Mutex<Body>>, i: usize) {
@@ -211,6 +220,7 @@ impl FakeCam {
                 hold: Vec::new(),
                 travel: None,
                 wb_settle: None,
+                chatter: 0,
             })),
             written: Mutex::new(Vec::new()),
             dumps: AtomicUsize::new(0),
