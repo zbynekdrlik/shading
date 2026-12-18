@@ -26,6 +26,10 @@ pub struct SnapshotGate {
     period_ms: u64,
     connected: bool,
     last_connect_ms: u64,
+    /// A tick reconnected the receiver at least once (its snapshots measure the reconnect).
+    reconnected: bool,
+    /// `[preview] snapshot = false` turns the mode off (the receiver stays connected).
+    enabled: bool,
 }
 
 impl SnapshotGate {
@@ -36,7 +40,21 @@ impl SnapshotGate {
             period_ms: Decimator::new(fps).min_interval_ms(),
             connected: true,
             last_connect_ms: now_ms,
+            reconnected: false,
+            enabled: true,
         }
+    }
+
+    /// Snapshot mode off (`[preview] snapshot = false`): the caller captures continuously.
+    pub fn continuous() -> Self {
+        Self {
+            enabled: false,
+            ..Self::new(1.0, 0)
+        }
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.enabled
     }
 
     /// The step before a capture at `now_ms`; a `Wait` is at most `max_wait_ms`.
@@ -50,6 +68,7 @@ impl SnapshotGate {
         if now_ms >= due {
             self.connected = true;
             self.last_connect_ms = now_ms;
+            self.reconnected = true;
             SnapStep::Connect
         } else {
             SnapStep::Wait((due - now_ms).min(max_wait_ms.max(1)))
@@ -63,6 +82,17 @@ impl SnapshotGate {
             return None;
         }
         Some(now_ms.saturating_sub(self.last_connect_ms))
+    }
+
+    /// Connected for `limit_ms` with no kept frame: the connection brings no video (the sender
+    /// moved, its URL is stale). The caller rebuilds the receiver (a fresh find).
+    pub fn stalled(&self, now_ms: u64, limit_ms: u64) -> bool {
+        self.connected && now_ms.saturating_sub(self.last_connect_ms) >= limit_ms
+    }
+
+    /// A tick has reconnected the receiver: a kept frame now measures the reconnect latency.
+    pub fn reconnected(&self) -> bool {
+        self.reconnected
     }
 
     pub fn period_ms(&self) -> u64 {
@@ -118,6 +148,19 @@ mod tests {
         let mut g = SnapshotGate::new(3.0, 0);
         assert_eq!(g.next(10, 1000), SnapStep::Capture);
         assert_eq!(g.next(30, 1000), SnapStep::Capture);
+    }
+
+    #[test]
+    fn a_connection_with_no_kept_frame_stalls_after_the_limit() {
+        let mut g = SnapshotGate::new(3.0, 0);
+        assert!(!g.stalled(2999, 3000));
+        assert!(g.stalled(3000, 3000));
+        g.kept(100);
+        assert!(!g.stalled(9000, 3000), "disconnected: nothing to stall");
+        assert_eq!(g.next(9000, 1000), SnapStep::Connect);
+        assert!(g.reconnected());
+        assert!(!g.stalled(11_999, 3000));
+        assert!(g.stalled(12_000, 3000));
     }
 
     #[test]

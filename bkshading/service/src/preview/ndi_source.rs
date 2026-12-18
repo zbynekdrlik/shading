@@ -472,7 +472,7 @@ unsafe impl Send for NdiPreviewSource {}
 impl NdiPreviewSource {
     /// Find `source_name` (substring match, e.g. `"CAM1 (usb)"`) and connect a LOWEST-bandwidth
     /// receiver. Bounded find (~5 s) so a missing source becomes an error the worker retries.
-    pub fn connect(source_name: &str, fps: f64) -> Result<Self> {
+    pub fn connect(source_name: &str, fps: f64, snapshot: bool) -> Result<Self> {
         // Process-shared runtime (never a fresh per-connect load — see the module doc).
         let lib = NdiLib::shared()?;
 
@@ -536,16 +536,24 @@ impl NdiPreviewSource {
             anyhow::bail!("NDIlib_recv_create_v3 returned null");
         }
 
-        tracing::info!(
-            source = %source_name, fps,
-            "NDI preview receiver created in snapshot mode: one frame per tick, disconnected in between"
-        );
+        if snapshot {
+            tracing::info!(
+                source = %source_name, fps,
+                "NDI preview receiver created in snapshot mode: one frame per tick, disconnected in between"
+            );
+        } else {
+            tracing::info!(source = %source_name, "NDI preview receiver created, continuous ([preview] snapshot = false)");
+        }
         Ok(Self {
             lib,
             receiver,
             source_name: source_name_c,
             source_url,
-            gate: SnapshotGate::new(fps, 0),
+            gate: if snapshot {
+                SnapshotGate::new(fps, 0)
+            } else {
+                SnapshotGate::continuous()
+            },
             state: RecvState::new(source_name, {
                 let opened = std::time::Instant::now();
                 Box::new(move || opened.elapsed().as_millis() as u64)
@@ -750,6 +758,10 @@ fn snapshot_frame(
     timeout_ms: u32,
     keep: &mut dyn FnMut() -> bool,
 ) -> Result<Option<RawFrame>> {
+    if !gate.enabled() {
+        // `[preview] snapshot = false`: the continuous receiver of v0.2.35 (the rollback).
+        return capture_frame(recv, st, timeout_ms, keep);
+    }
     match gate.next((st.clock)(), u64::from(timeout_ms)) {
         SnapStep::Wait(ms) => {
             // Back to the worker after it: it checks its viewer between calls (shading#19).
@@ -760,14 +772,26 @@ fn snapshot_frame(
         SnapStep::Capture => {}
     }
     let got = capture_frame(recv, st, timeout_ms, keep)?;
-    if got.is_some() {
-        if let Some(ms) = gate.kept((st.clock)()) {
-            recv.connect(false);
-            if !std::mem::replace(&mut st.snapshot_logged, true) {
-                tracing::info!(source = %st.name, connect_to_frame_ms = ms, period_ms = gate.period_ms(), "first NDI preview snapshot");
-            } else {
-                tracing::debug!(source = %st.name, connect_to_frame_ms = ms, "NDI preview snapshot");
-            }
+    let now_ms = (st.clock)();
+    if got.is_none() {
+        // A connection that brings no video: rebuild (a fresh find), never wait forever.
+        if gate.stalled(now_ms, LOST_REBUILD_AFTER_MS) {
+            anyhow::bail!(
+                "NDI preview snapshot: no video from '{}' {LOST_REBUILD_AFTER_MS} ms after connecting",
+                st.name
+            );
+        }
+        return Ok(None);
+    }
+    let reconnect = gate.reconnected();
+    if let Some(ms) = gate.kept(now_ms) {
+        recv.connect(false);
+        // The first snapshot of a RECONNECT at INFO: the live check of the cadence (the very
+        // first frame measures the receiver's creation, not a reconnect).
+        if reconnect && !std::mem::replace(&mut st.snapshot_logged, true) {
+            tracing::info!(source = %st.name, connect_to_frame_ms = ms, period_ms = gate.period_ms(), "first NDI preview snapshot after a reconnect");
+        } else {
+            tracing::debug!(source = %st.name, connect_to_frame_ms = ms, "NDI preview snapshot");
         }
     }
     Ok(got)

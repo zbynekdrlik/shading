@@ -337,3 +337,56 @@ fn a_connect_that_never_brings_video_rebuilds_the_receiver_44() {
     );
     assert!(format!("{e:#}").contains("no video"), "{e:#}");
 }
+
+#[test]
+fn snapshot_ticks_with_the_workers_real_decimator_44() {
+    // The worker's keep() is its Decimator: the first frame after each tick is due, so every
+    // tick takes one frame and disconnects; the receiver is never connected in between.
+    use crate::preview::decimate::Decimator;
+    let clock = clock_at(0);
+    let mut st = state(clock.clone());
+    let mut gate = SnapshotGate::new(3.0, 0);
+    let mut decim = Decimator::new(3.0);
+    let mut recv = FakeRecv::default();
+    let mut kept = 0;
+    for t in (0..2000).step_by(17) {
+        clock.store(t, Ordering::SeqCst);
+        recv.script.push_back((FRAME_TYPE_VIDEO, bgra(4, 2, 16)));
+        let mut keep = || {
+            let due = decim.is_due(t);
+            if due {
+                decim.mark_emitted(t);
+            }
+            due
+        };
+        if snapshot_frame(&mut recv, &mut st, &mut gate, 1000, &mut keep)
+            .unwrap()
+            .is_some()
+        {
+            kept += 1;
+        }
+    }
+    assert_eq!(kept, 6, "one frame per 333 ms tick over 2 s");
+    assert_eq!(snaps(&recv, "disconnect"), 6);
+    assert_eq!(snaps(&recv, "connect"), 5);
+    assert!(
+        snaps(&recv, "capture") <= 8,
+        "captured while it should be disconnected: {}",
+        snaps(&recv, "capture")
+    );
+}
+
+#[test]
+fn snapshot_off_is_the_continuous_receiver_44() {
+    let clock = clock_at(40);
+    let mut st = state(clock.clone());
+    let mut gate = SnapshotGate::continuous();
+    let mut recv = FakeRecv::default();
+    recv.script.push_back((FRAME_TYPE_VIDEO, bgra(4, 2, 16)));
+    assert!(
+        snapshot_frame(&mut recv, &mut st, &mut gate, 1000, &mut || true)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(snaps(&recv, "disconnect"), 0);
+}

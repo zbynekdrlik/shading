@@ -47,6 +47,9 @@ fn default_capture_timeout_ms() -> u64 {
 fn default_reconnect_backoff_ms() -> u64 {
     2000
 }
+fn default_snapshot() -> bool {
+    true
+}
 
 /// Preview tuning (the `[preview]` config table). All fields have sensible defaults, so the
 /// table is optional.
@@ -64,6 +67,11 @@ pub struct PreviewConfig {
     /// Backoff before rebuilding a source that failed / ended.
     #[serde(default = "default_reconnect_backoff_ms")]
     pub reconnect_backoff_ms: u64,
+    /// NDI snapshot mode (shading#44, v0.2.36): connect per preview tick, take one frame,
+    /// disconnect, because the senders serve no proxy stream. `false` = the continuous receiver of
+    /// v0.2.35 (a rollback without a release, should the senders pay for the reconnects).
+    #[serde(default = "default_snapshot")]
+    pub snapshot: bool,
 }
 
 /// The shortest capture wait the worker uses, whatever the config says: a 0 ms wait on a feed
@@ -91,6 +99,7 @@ impl Default for PreviewConfig {
             jpeg_quality: default_jpeg_quality(),
             capture_timeout_ms: default_capture_timeout_ms(),
             reconnect_backoff_ms: default_reconnect_backoff_ms(),
+            snapshot: default_snapshot(),
         }
     }
 }

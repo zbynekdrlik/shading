@@ -261,6 +261,9 @@ struct LinkState {
     /// One such step is no proof (the camera may have ignored that write); a second one at the
     /// same stop the same way is, and learns the end. Cleared by any other reported stop.
     end_candidate: Option<(FocalKey, i64, i64)>,
+    /// The f-number the camera last REPORTED (never an assumed write): the start stop of an
+    /// aperture write with no pending one before it (review round 2 of shading#45 line e2).
+    reported_f: Option<f64>,
     /// [`BleTiming::iris_settle`], kept here because the link's sink judges the reports. Set only
     /// by `BleSession::new` / `with_timing` (from the session's `BleTiming`).
     iris_settle: Duration,
@@ -283,6 +286,7 @@ impl LinkState {
         self.pending.clear();
         self.lens.clear();
         self.end_candidate = None;
+        self.reported_f = None;
     }
 
     /// Whether a report of `p` arriving now is the open dump's value from BEFORE the relay's
@@ -474,6 +478,7 @@ impl BleSink {
                     }
                     if cmd.param == params::APERTURE_FSTOP {
                         if let Some(f) = s.model.fnumber() {
+                            s.reported_f = Some(f);
                             let focal = s.focal();
                             s.lens.note_stop(focal, f);
                             let c = (f * 100.0).round() as i64;
@@ -836,7 +841,7 @@ impl BleSession {
             let from = (w.reported_as() == params::APERTURE_FSTOP)
                 .then(|| match prior {
                     Some(p) => p.from,
-                    None => s.model.fnumber(),
+                    None => s.reported_f,
                 })
                 .flatten();
             let step = match w {

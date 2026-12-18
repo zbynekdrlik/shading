@@ -97,6 +97,6 @@ pub fn build_default_source(
     cfg: &crate::preview::PreviewConfig,
 ) -> anyhow::Result<Box<dyn PreviewSource>> {
     Ok(Box::new(
-        crate::preview::ndi_source::NdiPreviewSource::connect(source_name, cfg.fps)?,
+        crate::preview::ndi_source::NdiPreviewSource::connect(source_name, cfg.fps, cfg.snapshot)?,
     ))
 }

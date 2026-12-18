@@ -1069,9 +1069,15 @@ frames). The decimator only saved the conversion: a CONNECTED receiver is sent e
   `NDIlib_recv_connect(recv, &source | NULL)` (the receiver stays; the found source's name + URL
   are owned copies for every reconnect). A not-due frame is freed and the receiver stays connected.
 - The source builder gets the camera's `PreviewConfig` (`SourceBuilder = fn(&str, &PreviewConfig)`).
-- Logs: `NDI preview receiver created in snapshot mode` + `first NDI preview snapshot
-  connect_to_frame_ms=` (INFO, once per receiver: the live connect latency), each later one at
-  debug. UNVERIFIED live: the connect latency (if it exceeds the period the cadence is
+- A connection with no kept frame for `LOST_REBUILD_AFTER_MS` (3 s, `SnapshotGate::stalled`) ends
+  the source with an error, so the worker rebuilds it (a fresh find: the sender may have moved).
+- `[preview] snapshot = false` (default true) = the v0.2.35 continuous receiver, a rollback
+  without a release if the senders pay for the reconnects.
+- Logs: `NDI preview receiver created in snapshot mode` + `first NDI preview snapshot after a
+  reconnect connect_to_frame_ms=` (INFO, once per receiver: the live RECONNECT latency; the very
+  first frame measures the creation), each later one at debug. UNVERIFIED: whether
+  `recv_connect(NULL)` flushes a frame queued during the kept frame's conversion (the disconnect
+  comes after it); a queued old frame at the next tick would read ~0 ms and is usually not due. UNVERIFIED live: the connect latency (if it exceeds the period the cadence is
   1/(latency + frame), still inside the 3 s staleness floor) and the senders' cost of 3 connects/s
   per camera (camera-box re-measures send blocking). Tests: `snapshot.rs` unit tests, the
   `_44` cases in `ndi_source_tests.rs` (fake receiver logs connect/disconnect).

@@ -118,17 +118,18 @@ impl LinkState {
         }
     }
 
-    /// Drops written values no report confirmed within `pending_max` OF A REQUEST covering them:
-    /// a write the operator's burst kept from its confirm-reconnect stays until one was asked for
-    /// (review of shading#45 line e2), so it is never "never reported" without a dump.
+    /// Drops written values no report confirmed within `pending_max` OF THE REQUEST covering them
+    /// (the last request, asked after the write): a write the operator's burst kept from its
+    /// confirm-reconnect stays until one was asked for and had its time (reviews of shading#45
+    /// line e2), so it is never "never reported" without a dump, nor while that dump runs.
     pub(super) fn expire_pending(&mut self, now: Instant, t: &BleTiming) {
         let last_request = self.last_request;
         let expired: Vec<Param> = self
             .pending
             .iter()
             .filter(|(_, w)| {
-                last_request.is_some_and(|r| r >= w.at)
-                    && now.saturating_duration_since(w.at) >= t.pending_max
+                last_request
+                    .is_some_and(|r| r >= w.at && now.saturating_duration_since(r) >= t.pending_max)
             })
             .map(|(p, _)| *p)
             .collect();
@@ -162,6 +163,9 @@ fn same_value(wrote: &Value, got: &Value) -> bool {
 /// still gets its ~7.5 s confirm-reconnect `after_write` (10 s) after the last press, and the
 /// periodic one comes 45 s after the last dump once the writes are quiet: a press landing in either
 /// waits for the link, logged with the reconnect's reason (`BleSession::wait_for_link`).
+/// Known (review round 2): a second aperture write sent while the first is `early` inherits the
+/// first's `from`, so the first's landing also resolves the second; for a step that only clears
+/// the end candidate (the next report or dump shows the true stop).
 pub(super) fn dump_due(s: &LinkState, now: Instant, t: &BleTiming) -> Option<&'static str> {
     if !s.connected || s.refresh.is_some() || s.dump.is_some() || s.writing {
         return None;
