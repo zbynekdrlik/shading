@@ -315,3 +315,112 @@ fn a_set_on_a_new_link_waits_for_the_values_it_plans_on_45() {
     assert_eq!(st.params.tint, Some(5));
     assert_eq!(st.params.kelvin, Some(5600));
 }
+
+// shading#45 line (e2), live cam4-shading 18.12.2026 (relay v0.2.35): ~2 s after each write the
+// relay dropped the link to "confirm the relay's writes" (a reconnect of ~7.5 s), and a press in
+// that window waited for the link (`waited_ms=5513`), although the camera had already reported
+// the aperture's result over the open link within 46-225 ms. And a first report can still carry
+// the f-number from before the move: two "+" at the wide end must not learn a CLOSED end there.
+
+fn move_to(s: &bkshading_relay::transport::ble::BleSession, cam: &FakeCam, i: usize) {
+    {
+        let mut b = cam.body.lock().unwrap();
+        b.iris = i;
+        b.av = av(b.ladder[i]);
+    }
+    cam.dump_now(s);
+}
+
+#[test]
+fn a_step_the_camera_reported_over_the_link_needs_no_reconnect_e2_45() {
+    let (s, cam) = online(); // f/5.6
+    s.read_state();
+    let dumps = cam.dumps();
+    s.submit(&step(-1)).unwrap();
+    cam.report_fnumber(5.6); // the early report, from before the move
+    cam.report_fnumber(5.2); // the landed one
+    pump(&s, Duration::from_millis(400)); // far past after_write (60 ms)
+    assert_eq!(cam.dumps(), dumps, "a confirm-reconnect for a reported step");
+    let st = s.read_state();
+    assert!((f_of(&st) - 5.2).abs() < 0.01, "{}", f_of(&st));
+    assert_eq!(st.params.iris_range_pos, None);
+    assert!(st.outside_changes.is_empty(), "{:?}", st.outside_changes);
+}
+
+#[test]
+fn the_wide_end_is_learned_from_the_cameras_own_reports_without_a_reconnect_e2_45() {
+    let (s, cam) = online();
+    move_to(&s, &cam, 0); // f/4.4, the wide end
+    s.read_state();
+    let dumps = cam.dumps();
+    for _ in 0..2 {
+        s.submit(&step(-1)).unwrap();
+        cam.report_fnumber(4.4); // the camera reports where the iris stays
+        pump(&s, Duration::from_millis(1300)); // past the iris settle, no other stop
+    }
+    let st = s.read_state();
+    assert_eq!(st.params.iris_range_pos, Some(0.0), "the wide end, learned");
+    assert_eq!(cam.dumps(), dumps, "no reconnect was needed for it");
+    let written = cam.written().len();
+    let (_, st) = applied(s.submit(&step(-1)).unwrap());
+    assert_eq!(cam.written().len(), written, "refused at the learned end");
+    assert_eq!(
+        st.not_applied_reason.get("apertureStep"),
+        Some(&NotAppliedReason::LensEnd)
+    );
+}
+
+#[test]
+fn two_steps_whose_first_reports_are_stale_learn_no_closed_end_e2_45() {
+    let (s, cam) = online();
+    move_to(&s, &cam, 0); // f/4.4, the wide end
+    s.read_state();
+    s.submit(&step(1)).unwrap(); // the iris goes to 5.2
+    cam.report_fnumber(4.4); // live: "did not move" from a report at age_ms=46
+    s.submit(&step(1)).unwrap(); // to 5.6
+    cam.report_fnumber(4.4); // stale again, the landing not reported yet
+    let st = s.read_state();
+    assert_eq!(
+        st.params.iris_range_pos, None,
+        "a stale first report taught an end"
+    );
+    let written = cam.written().len();
+    let (_, st) = applied(s.submit(&step(1)).unwrap()); // to 6.2
+    assert_eq!(cam.written().len(), written + 1, "the + press was refused");
+    assert!(st.not_applied.is_empty(), "{:?}", st.not_applied);
+    cam.report_fnumber(6.2); // the landing
+    pump(&s, Duration::from_millis(1300));
+    let st = s.read_state();
+    assert!((f_of(&st) - 6.2).abs() < 0.01, "{}", f_of(&st));
+    assert_eq!(st.params.iris_range_pos, None);
+}
+
+#[test]
+fn no_reconnect_starts_inside_a_burst_of_presses_e2_45() {
+    use bkshading_relay::transport::ble::{BleSession, BleTiming};
+    use std::sync::Arc;
+    let s = Arc::new(BleSession::new("0.2.36-test").with_timing(BleTiming {
+        periodic: Duration::from_millis(100),
+        after_write: Duration::from_millis(300),
+        ..timing()
+    }));
+    let cam = FakeCam::new(s.sink());
+    s.set_link(cam.clone());
+    cam.power_up();
+    pump(&s, Duration::from_millis(60));
+    // An operator pressing ISO every 50 ms for 0.7 s: the camera does not report these writes.
+    for iso in [400, 500, 640, 800, 1000, 1250, 1600, 2000, 2500, 3200, 4000, 5000, 6400, 800] {
+        s.submit(&SetRequest {
+            iso: Some(iso),
+            ..Default::default()
+        })
+        .unwrap();
+        pump(&s, Duration::from_millis(50));
+    }
+    assert_eq!(cam.dumps(), 0, "a reconnect started inside the burst");
+    confirm(&s, &cam); // after the burst: its confirm-reconnect
+    assert!(cam.dumps() >= 1);
+    let st = s.read_state();
+    assert_eq!(st.params.iso, Some(800));
+    assert!(st.outside_changes.is_empty(), "{:?}", st.outside_changes);
+}
