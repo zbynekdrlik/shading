@@ -818,6 +818,11 @@ the house app stack airuleset#1333); mockup `docs/mockups/arrange-v1.html` appro
   E2E fixtures had no live frame at hide. Regression: `panel-next.spec.js` "a preview image whose
   load event lands after its block was hidden". Locate a WASM panic with a DEBUG panel build
   (`trunk build`, no `--release`): the message then names the access and the definition `file:line`.
+- **Local E2E in a worktree (v0.2.35):** a lane worktree has no `node_modules`; symlink the main
+  checkout's (`ln -s <main>/bkshading/service/tests/e2e/node_modules`) and build the panel dist
+  (`trunk build --release --locked`) + `cargo build -p bkshading` first. `.gitignore` says
+  `node_modules` (no slash) since then: `node_modules/` matched only a directory, and a symlink
+  slipped into a commit (03ad558, untracked in b44d7fd).
 - **Local E2E binary gotcha (v0.2.10):** `cargo test -p bkshading --no-default-features` REBUILDS
   `target/debug/bkshading` WITHOUT `ndi`, whose preview source is the animated TEST PATTERN: the
   preview instance (:8782) then reports `previewLive` and serves frames, and "a preview camera with
