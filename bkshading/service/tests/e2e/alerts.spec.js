@@ -193,3 +193,35 @@ test("the real service raises the LUT alert from its config when the relay reads
   }
   gate.assertClean();
 });
+
+test("the SYS LUT line names the Bluetooth LUT kind, the REST on/off per display, and says when it cannot be read, console clean (shading#47)", async ({ page }) => {
+  const gate = consoleGate(page);
+  await page.addInitScript(DISABLE_WS);
+  await blockApi(page);
+  await page.goto(PANEL);
+  await waitForApp(page);
+  const info = page.locator('[data-role="lut-info"]');
+
+  // Live cam4 18.12.2026 (Bluetooth Orange): 1.15 selected 2 = Film to Video, enabled.
+  const ble = withAlerts({ expected: 100, shutter: 100 });
+  ble.cameras[0].state.lut = { displays: { ble: true }, selected: 2 };
+  await pushState(page, ble);
+  await expect(page.locator('[data-role="camera-block"]')).toHaveCount(1);
+  const before = await geometry(page);
+  await page.locator('[data-role="pane-sys"]').click();
+  await expect(info).toBeVisible();
+  await expect(info).toHaveText("LUT: Film to Video, zapnutá");
+  await expect(info).toHaveAttribute("title", "LUT: Film to Video, zapnutá");
+
+  // A REST camera sends no LUT name: on/off per display only.
+  await pushState(page, withLut({ HDMI: true }, {}, false));
+  await expect(info).toHaveText("LUT: HDMI zapnutá");
+
+  // A 6K that 404s the LUT endpoints (or an older relay): no `lut` at all.
+  const none = withAlerts({ expected: 100, shutter: 100 });
+  none.cameras[0].state.lut = null;
+  await pushState(page, none);
+  await expect(info).toHaveText("LUT: nevie zistiť");
+  expect(await geometry(page), "the LUT line moves nothing").toEqual(before);
+  gate.assertClean();
+});

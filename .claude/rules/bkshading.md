@@ -611,7 +611,12 @@ Bluetooth app was not connected (owner 16.12.2026) - never offer those as causes
     gets its own WARN, so a misspelt name never leaves a silently dead check.
   - Panel: a second red span `data-role="lut-alert"` in the same `.alerts` line, and the read-only
     `data-role="lut-info"` line in the SYS pane under Auto WB (fixed line box: the pane switch moves
-    nothing). Tests `proto/tests/lut_47.rs`, `relay/tests/lut_47.rs` (the fake camera's
+    nothing).
+    Since v0.2.35 (owner 18.12.2026: "operator potrebuje vidiet nazov lut ktora je zapnuta") the
+    line is ALWAYS a text: Bluetooth `LUT: Film to Video, zapnutá` (`proto::lut::BleLutKind`, the
+    camera menu's names for 2/3, `vlastná` for Custom, `žiadna` for None, an unknown number `č. N`),
+    REST `LUT: HDMI zapnutá` (REST sends no LUT name), no state `LUT: nevie zistiť`. Never a custom
+    LUT file name: neither path sends one (ROZHODNUTÉ on #47, closed). Tests `proto/tests/lut_47.rs`, `relay/tests/lut_47.rs` (the fake camera's
     `displays`/`display_lut`/`preset` (served to prove the relay never asks for it), and `down` = every request 503, a camera gone mid-session on
     the SAME session; a display name is percent-encoded), the BLE case in
     `relay/tests/ble_live_camera_45.rs`, `service/tests/lut_alert_47.rs`, two `alerts.spec.js` tests

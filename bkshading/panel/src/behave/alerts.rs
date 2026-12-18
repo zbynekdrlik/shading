@@ -3,7 +3,7 @@
 //! outside shading (the camera body, a Bluetooth app, ATEM camera control), so a value never just
 //! "jumps". Also the SYS pane's read-only LUT line (shading#47).
 
-use bkshading_proto::lut::{lut_mismatches, LutState, BLE_DISPLAY};
+use bkshading_proto::lut::{lut_mismatches, BleLutKind, LutState, BLE_DISPLAY};
 use bkshading_proto::wire::{CameraView, OutsideChange};
 
 /// The red shutter alert (shading#47): `Uzávierka 1/60 — má byť 1/100`, `None` without a mismatch.
@@ -54,37 +54,45 @@ pub fn lut_alert(cam: &CameraView) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
-/// The Bluetooth 1.15 selected LUT, in Slovak.
+/// The Bluetooth 1.15 selected LUT for the operator (shading#47): the kind by the name the
+/// camera's menu shows (`Film to Video`), `vlastná` for a custom LUT (BLE never names its file),
+/// `žiadna` for none; an unknown number as itself.
 fn selected_text(selected: i64) -> String {
-    match selected {
-        0 => "žiadna".to_string(),
-        1 => "vlastná".to_string(),
-        2 => "film → video".to_string(),
-        3 => "film → rozšírené video".to_string(),
-        n => format!("č. {n}"),
+    match BleLutKind::from_selected(selected) {
+        Some(BleLutKind::None) => "žiadna".to_string(),
+        Some(BleLutKind::Custom) => "vlastná".to_string(),
+        Some(kind) => kind.name().to_string(),
+        None => format!("č. {selected}"),
     }
 }
 
-/// The SYS pane's read-only LUT line (shading#47): `LUT: HDMI zapnutá, LCD vypnutá`; Bluetooth
-/// `LUT: vlastná, zapnutá`. `None` when no display's LUT state was read. Never a preset: a preset
-/// is not a LUT (owner 16.12.2026).
-pub fn lut_info(lut: Option<&LutState>) -> Option<String> {
-    let lut = lut.filter(|l| !l.is_empty())?;
+/// The SYS pane's read-only LUT line (shading#47), always a text: `LUT: HDMI zapnutá, LCD vypnutá`
+/// (REST: on/off per display, the camera sends no LUT name); Bluetooth `LUT: Film to Video,
+/// zapnutá`; `LUT: nevie zistiť` when no display's LUT state was read (no `lut`, a 6K that 404s,
+/// every display unread). Never a preset: a preset is not a LUT (owner 16.12.2026).
+pub fn lut_info(lut: Option<&LutState>) -> String {
     let displays: Vec<String> = lut
-        .displays
-        .iter()
-        .map(|(d, on)| {
-            if d.eq_ignore_ascii_case(BLE_DISPLAY) {
-                match lut.selected {
-                    Some(sel) => format!("{}, {}", selected_text(sel), on_off(*on)),
-                    None => on_off(*on).to_string(),
-                }
-            } else {
-                format!("{d} {}", on_off(*on))
-            }
+        .map(|lut| {
+            lut.displays
+                .iter()
+                .map(|(d, on)| {
+                    if d.eq_ignore_ascii_case(BLE_DISPLAY) {
+                        match lut.selected {
+                            Some(sel) => format!("{}, {}", selected_text(sel), on_off(*on)),
+                            None => on_off(*on).to_string(),
+                        }
+                    } else {
+                        format!("{d} {}", on_off(*on))
+                    }
+                })
+                .collect()
         })
-        .collect();
-    (!displays.is_empty()).then(|| format!("LUT: {}", displays.join(", ")))
+        .unwrap_or_default();
+    if displays.is_empty() {
+        "LUT: nevie zistiť".to_string()
+    } else {
+        format!("LUT: {}", displays.join(", "))
+    }
 }
 
 /// The newest outside change the camera's relay reported (shading#46).
@@ -250,19 +258,36 @@ mod tests {
     #[test]
     fn the_sys_lut_line_shows_what_the_camera_reads_47() {
         assert_eq!(
-            lut_info(Some(&lut(&[("HDMI", true), ("LCD", false)], None))).as_deref(),
-            Some("LUT: HDMI zapnutá, LCD vypnutá")
+            lut_info(Some(&lut(&[("HDMI", true), ("LCD", false)], None))),
+            "LUT: HDMI zapnutá, LCD vypnutá"
+        );
+        // Live cam4 18.12.2026: 1.15 selected 2, enabled.
+        assert_eq!(
+            lut_info(Some(&lut(&[("ble", true)], Some(2)))),
+            "LUT: Film to Video, zapnutá"
         );
         assert_eq!(
-            lut_info(Some(&lut(&[("ble", true)], Some(1)))).as_deref(),
-            Some("LUT: vlastná, zapnutá")
+            lut_info(Some(&lut(&[("ble", true)], Some(3)))),
+            "LUT: Film to Extended Video, zapnutá"
         );
-        // Only unread displays: nothing to show.
+        assert_eq!(
+            lut_info(Some(&lut(&[("ble", true)], Some(1)))),
+            "LUT: vlastná, zapnutá"
+        );
+        assert_eq!(
+            lut_info(Some(&lut(&[("ble", false)], Some(0)))),
+            "LUT: žiadna, vypnutá"
+        );
+        assert_eq!(
+            lut_info(Some(&lut(&[("ble", false)], Some(9)))),
+            "LUT: č. 9, vypnutá"
+        );
+        // Nothing read: the operator is told it cannot be read, never a blank.
         let mut unread = lut(&[], None);
         unread.unread = vec!["HDMI".into()];
-        assert_eq!(lut_info(Some(&unread)), None);
-        assert_eq!(lut_info(Some(&lut(&[], None))), None);
-        assert_eq!(lut_info(None), None);
+        assert_eq!(lut_info(Some(&unread)), "LUT: nevie zistiť");
+        assert_eq!(lut_info(Some(&lut(&[], None))), "LUT: nevie zistiť");
+        assert_eq!(lut_info(None), "LUT: nevie zistiť");
     }
 
     fn change(key: &str, from: f64, to: f64) -> OutsideChange {

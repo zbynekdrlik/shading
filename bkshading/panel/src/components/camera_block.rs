@@ -369,8 +369,8 @@ pub fn CameraBlock(id: String) -> impl IntoView {
                             "Auto WB"
                         </button>
                         // shading#47: what the camera reads about its LUT; always there, one line.
-                        <div class="lut-info" data-role="lut-info" title=move || lut_line().unwrap_or_default()>
-                            {move || lut_line().unwrap_or_default()}
+                        <div class="lut-info" data-role="lut-info" title=lut_line>
+                            {lut_line}
                         </div>
                     </div>
                 </div>
