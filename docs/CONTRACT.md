@@ -695,8 +695,10 @@ UseDomains=no
   - The service's `GET /api/status` gains `cameras: {<camera id>: {control}}`, one entry per camera
     `GET /api/cameras` lists, `control` the SAME word as that camera's `CameraView.control` (`ok`,
     `relay-unreachable`, `relay-too-old`, `no-camera-link`, `camera-not-answering`, `rest-off`,
-    `camera-offline`). Read from the service's latest aggregate (refreshed every ~2 s), so the route
-    still polls no relay. Always present on the service (`{}` with no listed camera); the relay's
+    `camera-offline`). Read from the service's latest aggregate (refreshed every ~2 s while on), so
+    the route still polls no relay and may lag `/api/cameras` (a fresh poll) by up to one ~2 s
+    cycle. With `state: off` nothing is polled and every camera reads `relay-unreachable`: compare
+    `control` only while `state` is `on`. Always present on the service (`{}` with no listed camera); the relay's
     `/api/status` has no `cameras`. A visiting camera that has not announced itself is not listed,
     so it has no key: a reader treats a missing key as not `ok`.
   - `health` and `problems` do not change with a camera's control (a camera off between events is
