@@ -690,6 +690,20 @@ UseDomains=no
     the service's user, read at every connect, never logged, never in any answer). A bad table is
     refused at load (`--check-config` catches it). Without `[[panel]]` nothing is watched and no
     `obs` key appears.
+- **Each camera's control in `GET /api/status` (since v0.2.39, shading#72, additive; contract
+  stays 2; requested by dcontroller#294).**
+  - The service's `GET /api/status` gains `cameras: {<camera id>: {control}}`, one entry per camera
+    `GET /api/cameras` lists, `control` the SAME word as that camera's `CameraView.control` (`ok`,
+    `relay-unreachable`, `relay-too-old`, `no-camera-link`, `camera-not-answering`, `rest-off`,
+    `camera-offline`). Read from the service's latest aggregate (refreshed every ~2 s), so the route
+    still polls no relay. Always present on the service (`{}` with no listed camera); the relay's
+    `/api/status` has no `cameras`. A visiting camera that has not announced itself is not listed,
+    so it has no key: a reader treats a missing key as not `ok`.
+  - `health` and `problems` do not change with a camera's control (a camera off between events is
+    no fault of the service); the reader decides which cameras an event needs and compares their
+    `control` with `ok`.
+  - camera-box: nothing to change (no pinned key or asset changed); pin v0.2.39 when the strihs
+    should report it.
 - **Shading presets (since v0.2.38, shading#69, additive).** Service<->panel only; four NEW routes,
   every existing route keeps its shape.
   - `GET /api/presets` -> `{presets: [{name, savedAtMs, cameras: {<id>: {fNumber?, iso?,

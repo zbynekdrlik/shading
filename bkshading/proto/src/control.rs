@@ -3,7 +3,11 @@
 //! Pure: the service fills [`crate::wire::CameraView::control`] from it, and the tests pin each
 //! case without a relay. The panel owns the Slovak text for each [`ControlStatus`].
 
-use crate::wire::{ControlStatus, OfflineReason, RelayState};
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::wire::{CameraView, ControlStatus, OfflineReason, RelayState};
 
 /// The first relay version that drives the camera over the Blackmagic REST API (shading#6,
 /// v0.2.0). An older relay (gphoto2/PTP) that reports the camera offline is "too old".
@@ -49,4 +53,21 @@ pub fn control_status(state: Option<&RelayState>) -> ControlStatus {
             ControlStatus::CameraOffline
         }
     }
+}
+
+/// One camera in the rig-service `GET /api/status` `cameras` map (shading#72, additive, contract
+/// stays 2): the same word as its [`CameraView::control`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CameraControl {
+    pub control: ControlStatus,
+}
+
+/// The `/api/status` `cameras` map (shading#72): every camera of `views` (the service's aggregate,
+/// as `GET /api/cameras` lists it) by id, with the view's own `control` copied, never re-derived,
+/// so the two routes always say the same word. Pure.
+pub fn status_cameras(views: &[CameraView]) -> BTreeMap<String, CameraControl> {
+    views
+        .iter()
+        .map(|v| (v.id.clone(), CameraControl { control: v.control }))
+        .collect()
 }

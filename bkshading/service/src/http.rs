@@ -505,7 +505,7 @@ pub fn panel_file(path: &str) -> Response {
 }
 
 /// `GET /api/status` (rig-service contract v2, shading#54): app, version, run, health, machine,
-/// on/off. Polls no relay.
+/// on/off, the named panels (shading#68) and each camera's control (shading#72). Polls no relay.
 async fn rig_status(State(state): State<AppState>) -> Response {
     let s = state.clone();
     match tokio::task::spawn_blocking(move || status_now(&s)).await {
@@ -527,6 +527,11 @@ fn status_now(state: &AppState) -> bkshading_proto::rig::RigStatus {
     status.panels = Some(bkshading_proto::presence::status_map(
         &state.presence.list(now).panels,
         &state.obs.status(now),
+    ));
+    // shading#72: each camera's control, the same word as `/api/cameras`, from the pump's latest
+    // aggregate (published every ~2 s), so this route still polls no relay.
+    status.cameras = Some(bkshading_proto::control::status_cameras(
+        &state.live.borrow().cameras,
     ));
     status
 }
