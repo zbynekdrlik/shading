@@ -1003,6 +1003,19 @@ dcontroller#294 readiness: "is the PP grading notebook's panel open and its OBS 
     once (localStorage is per origin, so the name sticks), close that window, `F5` the operator's
     own app window. Check `GET /api/panels` shows the name on the reloaded page.
 
+## Each camera's control in `/api/status` (shading#72, v0.2.39)
+dcontroller#294 readiness: "which cameras of this event cannot be shaded?".
+- `RigStatus.cameras` = `proto::control::status_cameras(&state.live.borrow().cameras)` in
+  `http.rs::status_now`: COPIED from the pump's latest aggregate, never re-derived, so it is the
+  same word as `/api/cameras` and `/api/status` still polls no relay (it may trail `/api/cameras`
+  by one ~2 s pump cycle; while off every camera reads `relay-unreachable`). `health`/`problems`
+  never follow a camera's control (ticket: a camera off between events is no fault).
+- A new per-camera status field goes the same way: a `CameraView` value copied in `status_now`,
+  never a second derivation or an `agg.snapshot()` (that polls every relay per status request).
+- Test gotcha: an HTTP test asserting `health: ok` must arm every config check (`[machine]`,
+  `expected_shutter`, `expected_display_lut = {}`), else `check_problems` makes it `warn`
+  (`service/tests/status_cameras_72.rs`).
+
 ## Workspace, version and release (shading#1)
 - Root `Cargo.toml` is a pure workspace: `members = ["bkshading/proto","bkshading/relay","bkshading/service","bkshading/panel"]`,
   `resolver = "2"`, camera-box's release profile (lto, codegen-units 1, strip). No root package.
