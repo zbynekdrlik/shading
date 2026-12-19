@@ -198,6 +198,7 @@ impl ServicePower {
             state: self.state(),
             switchable: self.switchable(),
             panels: None,
+            cameras: None,
         }
     }
 }

@@ -73,6 +73,11 @@ pub struct RigStatus {
     /// relay.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub panels: Option<std::collections::BTreeMap<String, crate::presence::NamedPanelStatus>>,
+    /// Whether the panel can control each camera (shading#72, additive, contract stays 2):
+    /// `{<camera id>: {control}}`, the same word as `CameraView.control` in `GET /api/cameras`.
+    /// Always present on the service (`{}` with no listed camera), never on the relay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cameras: Option<std::collections::BTreeMap<String, crate::control::CameraControl>>,
 }
 
 /// The run id of one process start: its start time (Unix ms) and pid, in hex. Pure.
@@ -453,6 +458,7 @@ mod tests {
             state: PowerState::Off,
             switchable: true,
             panels: None,
+            cameras: None,
         };
         let v = serde_json::to_value(&st).unwrap();
         assert!(v.get("machine").is_none(), "{v}");

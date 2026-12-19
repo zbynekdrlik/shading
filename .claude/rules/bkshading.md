@@ -986,7 +986,22 @@ dcontroller#294 readiness: "is the PP grading notebook's panel open and its OBS 
   unit-tested against the protocol doc's Hello example (expected value computed with Python
   hashlib); `service/tests/presence_68.rs` runs a fake v5 server (auth, 4009 close, slow fps).
 - Enabling obs-websocket on the notebook and provisioning the password file is the main
-  session's rig step (fleet), not code.
+  session's rig step (fleet), not code. Done live 18.12.2026 (PP, `win-grading-pp`), the recipe:
+  - NO OBS restart: fleet's desktop tools (`Click`/`ClickElement`) drive OBS's own dialog
+    `Nástroje → Serverové nastavenia WebSocket` → `Vygenerovať heslo`, tick `Zapnúť WebSocket
+    server`, `OK`; obs-websocket starts at once and saves its `config.json`. A file edit needs a
+    restart and OBS forgets its projectors (SaveProjectors=false), so prefer the dialog.
+  - The password never enters a transcript: a one-shot TCP listener on the notebook (PowerShell
+    `TcpListener`, answers ONE connection from the strih's IP, 90 s, reads `server_password` from
+    `C:\Users\drlik\AppData\Roaming\obs-studio\plugin_config\obs-websocket\config.json`), the strih
+    reads it with `exec 3<>/dev/tcp/<nb>/<port>` into `/etc/bkshading/obs-<name>.pass`
+    (`install -m 600 -o newlevel`). Temp firewall rule + script removed after. The fleet Shell's
+    `Start-Process -WindowStyle Hidden` DOES run it (a second foreground run fails "address in use").
+  - Windows firewall: inbound TCP 4455 only from the strih IPs ("bkshading OBS websocket (strih)").
+  - Naming the operator's panel: its Chrome app ("Profile 1") has no address bar; launch
+    `chrome.exe --profile-directory="Profile 1" --app=https://shadingpp.newlevel.media/?panel=<name>`
+    once (localStorage is per origin, so the name sticks), close that window, `F5` the operator's
+    own app window. Check `GET /api/panels` shows the name on the reloaded page.
 
 ## Workspace, version and release (shading#1)
 - Root `Cargo.toml` is a pure workspace: `members = ["bkshading/proto","bkshading/relay","bkshading/service","bkshading/panel"]`,

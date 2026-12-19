@@ -241,6 +241,7 @@ impl RigInfo {
             state: power.state(),
             switchable: power.switchable(),
             panels: None,
+            cameras: None,
         }
     }
 }
