@@ -224,6 +224,28 @@ the camera's USB-C CDC-NCM link (since v0.2.0, shading#6; before that over USB-P
 - **Decoding:** integer fields go through a lenient int (`400.0` reads as 400), and fields the
   relay does not use are not declared, so one odd value cannot fail a whole endpoint.
 
+## Focus for autofocus: `PUT` / `GET /api/focus` (shading#74, v0.2.40)
+autofocus runs on the relay's own box and corrects focus up to ~10x/s; the contract (shape,
+statuses) is in `docs/CONTRACT.md`.
+- `transport/focus.rs` `FocusLane` (routes: `http/focus.rs`). **It must never wait on a lock held
+  across camera IO:** not `SetQueue` (an iris press), not `read_cache` (a read cycle), not the `link`
+  mutex (held while PROBING). So it has its own copy of the known camera address, set in `link()`
+  and cleared in `forget_link()`, both under the link lock. A `try_lock` on `link` would also fail
+  during another thread's short clone = a false 503. New session code that swaps the link must
+  call `focus.set_camera` too.
+- One PUT runs, one waits, a newer one replaces the waiting one (`NewestSlot`, pure). The lane runs
+  in its own task: a caller that hangs up never leaves the slot taken.
+- A focus timeout (300 ms) never calls `forget_link`; the read cycle (1 s) decides.
+- Never put focus into `SetRequest`. The old "a focus write during a take is unsafe" (issue 1238) had
+  no technical reason behind it: it was a precaution against moving a live focus by accident.
+- The loopback check needs `ConnectInfo`: a router served without
+  `into_make_service_with_connect_info` answers every focus request 403.
+- Tests `relay/tests/focus_74.rs`: the fake camera's `hold` (`"PUT /lens/focus"`) answers only when
+  the test releases it, and one poll of a `put()` future = "it waits in the lane now"; with
+  `with_rest_timeout` / `with_focus_limits` no test depends on a runner's speed.
+- UNVERIFIED until the cam5 test on #74: 10 PUT/s for 5 min next to the grabber, and the camera's own
+  latency while it serves an iris write or a read cycle.
+
 ## Why a camera cannot be controlled — relay `offlineReason`, service `control`, panel popup (shading#14, v0.2.6)
 PP 15.11.2026: cam4 showed a live preview but no control, and nothing said why. Three layers, each
 knowing a part:
@@ -1445,7 +1467,8 @@ cycle as the seven shading keys (one extra `--get-config` per throttled read —
 per-request read, never a second cadence) and is read **best-effort** (`get_config(...).
 unwrap_or_default()`): unlike the core exposure trio (iso/f-number/d002 use `?`), a missing
 `d003` degrades to `None` and must NOT suppress the essential shading state. READ-ONLY by
-design — never in `SetRequest`/`plan_writes` (a focus write during a take is unsafe). Wire
+design — never in `SetRequest`/`plan_writes` (a precaution; since v0.2.40 autofocus
+has its own route, shading#74). Wire
 compat: `#[serde(default)]` (missing → `None`) + no `deny_unknown_fields` (an older reader
 ignores the new key), so relay/service/panel interoperate across versions with no other edit.
 

@@ -58,8 +58,9 @@ pub struct ShadingParams {
     /// REST relay. `#[serde(default)]`.
     #[serde(default)]
     pub focus_distance: Option<i64>,
-    /// Lens focus position normalised to `[0,1]` — `lens/focus normalised` (shading#6). READ-ONLY
-    /// (never in [`SetRequest`]: a focus write during a take is unsafe, issue 1238). Its presence
+    /// Lens focus position normalised to `[0,1]` — `lens/focus normalised` (shading#6). Never in
+    /// [`SetRequest`], so a shading write cannot move the focus by accident (issue 1238); the one
+    /// way to set it is the relay's `PUT /api/focus` (shading#74). Its presence
     /// confirms the lens reports focus; a value STABLE across reads spaced beyond the relay's read
     /// floor is a no-AF-hunt proxy. It is not a focus MODE. `None` when the lens does not answer.
     /// `#[serde(default)]` so an older relay still deserializes.

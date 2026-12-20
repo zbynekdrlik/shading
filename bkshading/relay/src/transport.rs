@@ -16,6 +16,8 @@
 //! 0x5007 aperture converge/settle (issue 1452). `GET lens/iris` returns the f-stop the lens
 //! actually landed on.
 //!
+//! [`focus`] (shading#74) is the one path past all of that: single focus commands for autofocus.
+//!
 //! [`ble`] is the second transport (shading#45, the gimbal handheld only): the same HTTP API and
 //! `RelayState` over Bluetooth LE, for a camera whose USB-C another device holds.
 
@@ -37,6 +39,7 @@ use bkshading_proto::wire::{
 pub mod ble;
 pub mod discover;
 pub mod drift;
+pub mod focus;
 mod lens_memory;
 pub mod lut;
 pub mod offline;
@@ -280,6 +283,8 @@ pub struct CameraSession {
     drift: Mutex<DriftTracker>,
     /// The display LUT reads (shading#47): the display list per link, the last state logged.
     lut: lut::LutReader,
+    /// Focus commands and reads past every lock above (shading#74).
+    focus: Arc<focus::FocusLane>,
 }
 
 impl CameraSession {
@@ -305,6 +310,10 @@ impl CameraSession {
             set_queue: Mutex::new(SetQueue::default()),
             drift: Mutex::new(DriftTracker::default()),
             lut: lut::LutReader::default(),
+            focus: Arc::new(focus::FocusLane::new(
+                focus::FOCUS_TIMEOUT,
+                focus::FOCUS_MAX_WAIT,
+            )),
         }
     }
 
@@ -354,6 +363,13 @@ impl CameraSession {
         self
     }
 
+    /// Sets one camera request's deadline. Production keeps [`REST_TIMEOUT`]; a test that holds
+    /// the camera's answer needs a longer one.
+    pub fn with_rest_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
     pub fn version(&self) -> String {
         self.version.clone()
     }
@@ -387,6 +403,7 @@ impl CameraSession {
                     );
                     *lock(&self.last_discovery) = None;
                     let link = Link { client, model };
+                    self.focus.set_camera(Some(addr));
                     *cached = Some(link.clone());
                     return Ok(link);
                 }
@@ -500,7 +517,10 @@ impl CameraSession {
         lock(&self.lens).clear();
         lock(&self.reported_missing).clear();
         self.lut.forget();
-        if let Some(l) = lock(&self.link).take() {
+        let mut link = lock(&self.link);
+        // Under the link lock, as in `link()`, so the two copies change in the same order.
+        self.focus.set_camera(None);
+        if let Some(l) = link.take() {
             tracing::warn!(camera = %l.client.addr, model = %l.model, why, "camera link dropped; it is looked up again on the next read");
         }
     }

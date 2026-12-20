@@ -28,6 +28,8 @@ use crate::transport::ble::{BleLinkError, BleSession};
 use crate::transport::rest::{CameraOffline, RestError};
 use crate::transport::{ApplyOutcome, CameraSession};
 
+pub mod focus;
+
 /// The camera session behind the API: REST over the camera's USB-C (the default) or Bluetooth LE
 /// (shading#45). Both answer the same routes with the same `RelayState`.
 #[derive(Clone)]
@@ -92,6 +94,8 @@ struct Shared {
     power: Arc<RelayPower>,
     /// What `GET /api/status` reports about the relay itself (shading#54).
     rig: Arc<RigInfo>,
+    /// The last machine `/api/focus` refused (shading#74, one log line per machine).
+    focus_refused: focus::LastRefused,
 }
 
 impl Shared {
@@ -112,7 +116,8 @@ impl Shared {
 
 /// Builds the relay router. `GET /healthz` liveness, `GET /api/detect` model probe,
 /// `GET /api/state` live shading state, `PUT /api/params` write, and the rig-service contract's
-/// `GET /api/status` + `PUT /api/state` (shading#54; this router is never switchable).
+/// `GET /api/status` + `PUT /api/state` (shading#54; this router is never switchable), and the
+/// loopback-only `PUT` / `GET /api/focus` (shading#74).
 pub fn router(session: impl Into<Backend>) -> Router {
     RelayApi::new(session).router()
 }
@@ -171,6 +176,7 @@ impl RelayApi {
             admin: self.admin,
             power: self.power,
             rig: self.rig,
+            focus_refused: focus::LastRefused::default(),
         })
     }
 }
@@ -182,6 +188,7 @@ fn build(shared: Shared) -> Router {
         .route("/api/state", get(state).put(put_state))
         .route("/api/status", get(status))
         .route("/api/params", put(set_params))
+        .route("/api/focus", get(focus::get_focus).put(focus::put_focus))
         .route("/api/ble/pair", post(ble_pair))
         .route("/api/ble/pin", post(ble_pin))
         .route("/api/ble/cancel", post(ble_cancel))

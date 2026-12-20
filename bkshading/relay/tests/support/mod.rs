@@ -9,7 +9,7 @@
 
 #![allow(dead_code)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -78,6 +78,9 @@ pub struct Cam {
     pub display_lut: HashMap<String, bool>,
     /// shading#47: `presets/active` `preset`; `None` = 404.
     pub preset: Option<String>,
+    /// Requests (`"PUT /lens/focus"`) the camera received but answers only once the test takes them
+    /// out again: a slow camera without a guessed pause (shading#74).
+    pub hold: HashSet<String>,
     /// Every request answers 503 (a camera whose REST went away mid-session).
     pub down: bool,
 }
@@ -125,6 +128,7 @@ impl Default for Cam {
             displays: None,
             display_lut: HashMap::new(),
             preset: None,
+            hold: HashSet::new(),
             down: false,
         }
     }
@@ -380,6 +384,10 @@ async fn handle(State(sh): State<Arc<Shared>>, method: Method, uri: Uri, body: B
     if sh.cam.lock().unwrap().down {
         return (StatusCode::SERVICE_UNAVAILABLE, "down").into_response();
     }
+    let held = format!("{method} {path}");
+    while sh.cam.lock().unwrap().hold.contains(&held) {
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
     if method == Method::PUT {
         let delay = sh.cam.lock().unwrap().put_delay.get(&path).copied();
         if let Some(d) = delay {
@@ -557,6 +565,10 @@ fn put(sh: &Shared, path: &str, body: Option<Value>) -> Response {
                 }
             }
         }
+        "/lens/focus" => match b.get("normalised").and_then(Value::as_f64) {
+            Some(v) => cam.focus = v,
+            None => return StatusCode::BAD_REQUEST.into_response(),
+        },
         "/system/format" => match b.get("frameRate").and_then(Value::as_str) {
             Some(fr) if cam.frame_rates.iter().any(|r| r == fr) => cam.frame_rate = fr.to_string(),
             _ => return StatusCode::BAD_REQUEST.into_response(),

@@ -40,7 +40,7 @@ floor camera-box's own CI builds had. A box with an older glibc cannot run them.
   last word is the version (camera-box `scripts/lib/bkshading-relay-version.sh`).
 - **Listen:** `0.0.0.0:8771` by default (`--bind`). HTTP routes: `GET /api/state`,
   `PUT /api/params`, `GET /api/detect`, `GET /healthz` (since v0.2.24 also the Bluetooth
-  controls, below).
+  controls, since v0.2.40 `PUT` / `GET /api/focus`, both below).
 - **Install path:** camera-box installs it as `/usr/local/bin/bkshading-relay` and owns the unit
   (`systemd/bkshading-relay.service` stays in camera-box).
 - **Environment** (camera-box writes it into the `relay.env` the unit loads):
@@ -191,7 +191,7 @@ UseDomains=no
 | `video/whiteBalanceTint` | `{whiteBalanceTint}` | read + set | `d005` |
 | `lens/iris` | `{apertureStop, normalised, apertureNumber, continuousApertureAutoExposure}` | read + set, **set `apertureStop` only** (the other two answer 204 and do not move the iris, live on cam5); `normalised` is read as `params.irisRangePos` (v0.2.3) | `f-number` / `0x5007` |
 | `lens/iris/description` | `{controllable, apertureStop: {min, max}}` | read (the aperture grid's ends) | `f-number` choices |
-| `lens/focus` | `{normalised}` | read only | `d003` |
+| `lens/focus` | `{normalised}` (0..1) | read; set only through the relay's `PUT /api/focus` (v0.2.40, shading#74), never by `PUT /api/params` | `d003` |
 | `lens/zoom` | `{focalLength, normalised}` | read only (v0.2.5): `focalLength` keys what the relay learns about the lens's aperture steps; a body without it is fine | — |
 | `system/format` | `{codec, frameRate, offSpeedFrameRate, min/maxOffSpeedFrameRate, recordResolution, …}` | read; set `{frameRate}` | `d006` / `d007` |
 | `system/supportedFormats` | `{supportedFormats: [{codecs, frameRates, recordResolution}]}` | read (the settable frame rates) | `d006` choices |
@@ -418,6 +418,43 @@ UseDomains=no
   - `autoWb: true` now runs the camera's auto white balance.
   - A camera that refuses a write (e.g. 403 while auto exposure owns the iris) answers 502 with
     the camera's own status and text.
+- **Focus for autofocus on the same box: `PUT` / `GET /api/focus` (since v0.2.40, shading#74,
+  additive).** Agreed with autofocus. autofocus sets only focus, shading everything else.
+  - **Loopback only.** Any other client gets 403, because the relay's API has no login on the rig
+    LAN.
+  - `PUT /api/focus {"normalised": x}`, `x` a number from 0 to 1. The relay sends it to the camera
+    (`PUT lens/focus`) and answers as soon as the camera does: no settle wait, no read-back.
+    - 200 `{"superseded": false, "normalised": x, "waitedMs": a, "cameraMs": b}`: sent. `waitedMs` =
+      from the relay receiving it to sending it, `cameraMs` = the camera's answer; whole
+      milliseconds.
+    - 200 `{"superseded": true}`: a newer value replaced it before it was sent. One value goes to
+      the camera at a time, and while it does only the newest waiting one is kept. The replaced
+      caller is answered at once.
+  - `GET /api/focus` answers 200 `{"normalised": x, "cameraMs": b}` from one direct camera read,
+    without the read floor. Requests that arrive while that read runs share its answer. While the
+    lens moves the camera reports intermediate positions (read live on cam5 by autofocus).
+  - It waits neither for a shading write (an iris press) nor for a state read.
+  - The camera gets 300 ms per request. A value that waited longer than 300 ms is dropped, never sent.
+  - Errors, all JSON `{"error": text}`:
+
+| Status | Meaning |
+|---|---|
+| 403 | the client is not this box itself |
+| 422 | `normalised` is missing, not a number or outside 0..1 |
+| 501 | the relay drives its camera over Bluetooth |
+| 503 | nothing was sent: no camera is known (yet), the value waited over 300 ms, or the relay is switched off |
+| 502 | the camera refused or did not answer within 300 ms |
+| 500 | the relay itself failed |
+
+  - After a 502 "no answer" the camera may still have taken the value.
+  - A focus failure never drops the camera. The relay finds and drops its camera only through the
+    normal state reads (and its start), so `/api/focus` follows a replugged camera after the next
+    `GET /api/state` that reads it.
+  - `PUT /api/params` still has no focus field, and `params.focusNorm` in `GET /api/state` keeps the
+    read floor.
+  - Journal: one WARN when focus starts failing and one INFO when it works again, plus one INFO
+    summary per minute of use (counts, median and maximum `cameraMs` and `waitedMs`). Each command
+    is logged at debug only.
 - **Rig-service contract v2: the status and the on/off (since v0.2.28, shading#54, additive).**
   dcontroller's contract (`zbynekdrlik/dcontroller` `docs/rig-service-contract.md`) §1.1, §2, §3
   and §5. Two NEW routes; `GET /api/state` (`RelayState`), `PUT /api/params` and every other route

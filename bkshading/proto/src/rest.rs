@@ -74,7 +74,9 @@ pub const TINT: &str = "/video/whiteBalanceTint";
 pub const IRIS: &str = "/lens/iris";
 /// `GET` `{controllable, apertureStop: {min, max}}`.
 pub const IRIS_DESCRIPTION: &str = "/lens/iris/description";
-/// `GET` `{normalised}` — read only here (a focus write during a take is unsafe, issue 1238).
+/// `GET` / `PUT` `{normalised}` (0..1). Written only through the relay's loopback-only
+/// `PUT /api/focus` for autofocus (shading#74); never part of a shading write, so nobody moves the
+/// focus of a live picture by accident (issue 1238).
 pub const FOCUS: &str = "/lens/focus";
 /// `GET` `{focalLength, normalised}` — read only (shading#6, 0.2.5): the relay keys what it learns
 /// about the lens's aperture steps by `focalLength` (mm), because a zoom's steps and wide end move
