@@ -292,7 +292,8 @@ async fn main() -> Result<()> {
     if let Some(admin) = admin {
         api = api.with_admin(admin);
     }
-    // ConnectInfo: `PUT /api/state` logs its caller (shading#54).
+    // ConnectInfo: `PUT /api/state` logs its caller (shading#54), and `/api/focus` answers only
+    // this box itself, so without it every focus request is refused (shading#74).
     axum::serve(
         listener,
         api.router()

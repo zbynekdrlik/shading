@@ -9,7 +9,7 @@
 
 #![allow(dead_code)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -76,8 +76,14 @@ pub struct Cam {
     /// shading#47: `monitoring/{display}/displayLUT` `enabled` per display (a listed display
     /// missing here answers 404).
     pub display_lut: HashMap<String, bool>,
+    /// shading#74: `monitoring/{display}/focusAssist` `enabled` per display (a listed display
+    /// missing here answers 404).
+    pub focus_assist: HashMap<String, bool>,
     /// shading#47: `presets/active` `preset`; `None` = 404.
     pub preset: Option<String>,
+    /// Requests (`"PUT /lens/focus"`) the camera received but answers only once the test takes them
+    /// out again: a slow camera without a guessed pause (shading#74).
+    pub hold: HashSet<String>,
     /// Every request answers 503 (a camera whose REST went away mid-session).
     pub down: bool,
 }
@@ -124,7 +130,9 @@ impl Default for Cam {
             auto_wb_kelvin: 4800,
             displays: None,
             display_lut: HashMap::new(),
+            focus_assist: HashMap::new(),
             preset: None,
+            hold: HashSet::new(),
             down: false,
         }
     }
@@ -380,6 +388,10 @@ async fn handle(State(sh): State<Arc<Shared>>, method: Method, uri: Uri, body: B
     if sh.cam.lock().unwrap().down {
         return (StatusCode::SERVICE_UNAVAILABLE, "down").into_response();
     }
+    let held = format!("{method} {path}");
+    while sh.cam.lock().unwrap().hold.contains(&held) {
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
     if method == Method::PUT {
         let delay = sh.cam.lock().unwrap().put_delay.get(&path).copied();
         if let Some(d) = delay {
@@ -414,12 +426,16 @@ async fn handle(State(sh): State<Arc<Shared>>, method: Method, uri: Uri, body: B
     if cam.not_found.contains(&path) {
         return (StatusCode::NOT_FOUND, "Not Found").into_response();
     }
-    if let Some(display) = path
+    if let Some((display, what)) = path
         .strip_prefix("/monitoring/")
-        .and_then(|r| r.strip_suffix("/displayLUT"))
+        .and_then(|r| r.split_once('/'))
     {
-        let display = percent_decode(display);
-        return match cam.display_lut.get(&display) {
+        let per_display = match what {
+            "displayLUT" => &cam.display_lut,
+            "focusAssist" => &cam.focus_assist,
+            _ => return StatusCode::NOT_FOUND.into_response(),
+        };
+        return match per_display.get(&percent_decode(display)) {
             Some(on) if cam.displays.is_some() => ok(json!({ "enabled": on })),
             _ => StatusCode::NOT_FOUND.into_response(),
         };
@@ -557,6 +573,10 @@ fn put(sh: &Shared, path: &str, body: Option<Value>) -> Response {
                 }
             }
         }
+        "/lens/focus" => match b.get("normalised").and_then(Value::as_f64) {
+            Some(v) => cam.focus = v,
+            None => return StatusCode::BAD_REQUEST.into_response(),
+        },
         "/system/format" => match b.get("frameRate").and_then(Value::as_str) {
             Some(fr) if cam.frame_rates.iter().any(|r| r == fr) => cam.frame_rate = fr.to_string(),
             _ => return StatusCode::BAD_REQUEST.into_response(),

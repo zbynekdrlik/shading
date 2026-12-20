@@ -76,12 +76,7 @@ impl LutReader {
         }
         match client.get_json::<MonitoringDisplays>(rest::MONITORING_DISPLAYS) {
             Ok(d) => {
-                let names: Vec<String> = d
-                    .displays
-                    .into_iter()
-                    .map(|n| n.trim().to_string())
-                    .filter(|n| !n.is_empty())
-                    .collect();
+                let names = d.names();
                 tracing::info!(camera = %client.addr, displays = ?names, "camera displays read (display LUT check)");
                 self.store(generation, &self.displays, Some(names.clone()));
                 Some(names)

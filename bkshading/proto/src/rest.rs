@@ -74,7 +74,9 @@ pub const TINT: &str = "/video/whiteBalanceTint";
 pub const IRIS: &str = "/lens/iris";
 /// `GET` `{controllable, apertureStop: {min, max}}`.
 pub const IRIS_DESCRIPTION: &str = "/lens/iris/description";
-/// `GET` `{normalised}` — read only here (a focus write during a take is unsafe, issue 1238).
+/// `GET` / `PUT` `{normalised}` (0..1). Written only through the relay's loopback-only
+/// `PUT /api/focus` for autofocus (shading#74); never part of a shading write, so nobody moves the
+/// focus of a live picture by accident (issue 1238).
 pub const FOCUS: &str = "/lens/focus";
 /// `GET` `{focalLength, normalised}` — read only (shading#6, 0.2.5): the relay keys what it learns
 /// about the lens's aperture steps by `focalLength` (mm), because a zoom's steps and wide end move
@@ -94,6 +96,19 @@ pub const MONITORING_DISPLAYS: &str = "/monitoring/display";
 /// `GET` `{enabled}` — whether the display LUT is applied on `display` (shading#47):
 /// `/monitoring/{display}/displayLUT`, the name percent-encoded (it comes from the camera).
 pub fn display_lut_path(display: &str) -> String {
+    monitoring_path(display, "displayLUT")
+}
+
+/// The last part of [`focus_assist_path`], as the camera names it.
+pub const FOCUS_ASSIST: &str = "focusAssist";
+
+/// `GET` `{enabled}` — whether focus assist (peaking) is on on `display` (shading#74, read only):
+/// `/monitoring/{display}/focusAssist`.
+pub fn focus_assist_path(display: &str) -> String {
+    monitoring_path(display, FOCUS_ASSIST)
+}
+
+fn monitoring_path(display: &str, what: &str) -> String {
     let mut enc = String::new();
     for b in display.bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
@@ -102,7 +117,7 @@ pub fn display_lut_path(display: &str) -> String {
             enc.push_str(&format!("%{b:02X}"));
         }
     }
-    format!("/monitoring/{enc}/displayLUT")
+    format!("/monitoring/{enc}/{what}")
 }
 
 /// What one read cycle GETs after [`PRODUCT`] confirmed the camera, in this order.
@@ -312,8 +327,26 @@ pub struct MonitoringDisplays {
     pub displays: Vec<String>,
 }
 
+impl MonitoringDisplays {
+    /// The usable names: trimmed, the empty ones left out.
+    pub fn names(&self) -> Vec<String> {
+        self.displays
+            .iter()
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty())
+            .collect()
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct DisplayLut {
+    pub enabled: Option<bool>,
+}
+
+/// `GET monitoring/{display}/focusAssist` (shading#74).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct FocusAssist {
     pub enabled: Option<bool>,
 }

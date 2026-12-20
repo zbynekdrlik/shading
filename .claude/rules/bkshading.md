@@ -224,6 +224,36 @@ the camera's USB-C CDC-NCM link (since v0.2.0, shading#6; before that over USB-P
 - **Decoding:** integer fields go through a lenient int (`400.0` reads as 400), and fields the
   relay does not use are not declared, so one odd value cannot fail a whole endpoint.
 
+## Focus for autofocus: `PUT` / `GET /api/focus` (shading#74, v0.2.40)
+autofocus runs on the relay's own box and corrects focus up to ~10x/s; the contract (shape,
+statuses) is in `docs/CONTRACT.md`.
+- `transport/focus.rs` `FocusLane` (routes: `http/focus.rs`). **It must never wait on a lock held
+  across camera IO:** not `SetQueue` (an iris press), not `read_cache` (a read cycle), not the `link`
+  mutex (held while PROBING). So it has its own copy of the known camera address, set in `link()`
+  and cleared in `forget_link()`, both under the link lock. A `try_lock` on `link` would also fail
+  during another thread's short clone = a false 503. New session code that swaps the link must
+  call `focus.set_camera` too.
+- One PUT runs, one waits, a newer one replaces the waiting one (`NewestSlot`, pure). The lane runs
+  in its own task: a caller that hangs up never leaves the slot taken.
+- A focus timeout (300 ms) never calls `forget_link`; a state read or a shading write with no answer
+  (1 s) does, and then focus answers 503 until `link()` finds the camera again.
+- `GET /api/focus-assist` (`transport/focus/assist.rs`): peaking per display, polled ~2/s, because the
+  cameraman's peaking button switches autofocus. The display list hangs on the lane's known camera
+  (`Known.displays`, a `OnceLock` behind an `Arc`), so a newly found camera starts without one and a
+  read begun on the old camera cannot fill it. Only a list that names a display is kept. A failed display goes
+  into `unread`, never `false`: with the button's logic a false "off" would start autofocus.
+- Never put focus into `SetRequest`. The old "a focus write during a take is unsafe" (issue 1238) had
+  no technical reason behind it: it was a precaution against moving a live focus by accident.
+- The loopback check needs `ConnectInfo`: a router served without
+  `into_make_service_with_connect_info` answers every focus request 403.
+- Tests `relay/tests/focus_74.rs`: the fake camera's `hold` (`"PUT /lens/focus"`) answers only when
+  the test releases it, and one poll of a `put()` future = "it waits in the lane now"; with
+  `with_rest_timeout` / `with_focus_limits` no test depends on a runner's speed. The log levels are
+  pinned in `relay/tests/focus_log_74.rs` (its own binary with ONE global subscriber, because the
+  camera call logs from a blocking thread; paused tokio time for the minute summary).
+- UNVERIFIED until the cam5 test on #74: 10 PUT/s + 2 focus-assist/s for 5 min next to the grabber, and the camera's own
+  latency while it serves an iris write or a read cycle.
+
 ## Why a camera cannot be controlled — relay `offlineReason`, service `control`, panel popup (shading#14, v0.2.6)
 PP 15.11.2026: cam4 showed a live preview but no control, and nothing said why. Three layers, each
 knowing a part:
@@ -1003,6 +1033,19 @@ dcontroller#294 readiness: "is the PP grading notebook's panel open and its OBS 
     once (localStorage is per origin, so the name sticks), close that window, `F5` the operator's
     own app window. Check `GET /api/panels` shows the name on the reloaded page.
 
+## Each camera's control in `/api/status` (shading#72, v0.2.39)
+dcontroller#294 readiness: "which cameras of this event cannot be shaded?".
+- `RigStatus.cameras` = `proto::control::status_cameras(&state.live.borrow().cameras)` in
+  `http.rs::status_now`: COPIED from the pump's latest aggregate, never re-derived, so it is the
+  same word as `/api/cameras` and `/api/status` still polls no relay (it may trail `/api/cameras`
+  by one ~2 s pump cycle; while off every camera reads `relay-unreachable`). `health`/`problems`
+  never follow a camera's control (ticket: a camera off between events is no fault).
+- A new per-camera status field goes the same way: a `CameraView` value copied in `status_now`,
+  never a second derivation or an `agg.snapshot()` (that polls every relay per status request).
+- Test gotcha: an HTTP test asserting `health: ok` must arm every config check (`[machine]`,
+  `expected_shutter`, `expected_display_lut = {}`), else `check_problems` makes it `warn`
+  (`service/tests/status_cameras_72.rs`).
+
 ## Workspace, version and release (shading#1)
 - Root `Cargo.toml` is a pure workspace: `members = ["bkshading/proto","bkshading/relay","bkshading/service","bkshading/panel"]`,
   `resolver = "2"`, camera-box's release profile (lto, codegen-units 1, strip). No root package.
@@ -1432,7 +1475,8 @@ cycle as the seven shading keys (one extra `--get-config` per throttled read —
 per-request read, never a second cadence) and is read **best-effort** (`get_config(...).
 unwrap_or_default()`): unlike the core exposure trio (iso/f-number/d002 use `?`), a missing
 `d003` degrades to `None` and must NOT suppress the essential shading state. READ-ONLY by
-design — never in `SetRequest`/`plan_writes` (a focus write during a take is unsafe). Wire
+design — never in `SetRequest`/`plan_writes` (a precaution; since v0.2.40 autofocus
+has its own route, shading#74). Wire
 compat: `#[serde(default)]` (missing → `None`) + no `deny_unknown_fields` (an older reader
 ignores the new key), so relay/service/panel interoperate across versions with no other edit.
 

@@ -14,7 +14,7 @@ path = "src/main.rs"
 [dependencies]
 bkshading-proto = { path = "../proto" }
 axum = "0.7"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "time", "io-util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "time", "io-util", "sync"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 anyhow = "1"
@@ -36,3 +36,7 @@ futures = { version = "0.3", optional = true }
 # Default on (features-default-on): `--no-default-features` builds a REST-only relay.
 default = ["ble"]
 ble = ["dep:bluer", "dep:dbus", "dep:futures"]
+
+[dev-dependencies]
+# Paused time for the focus lane's minute summary (tests/focus_log_74.rs).
+tokio = { version = "1", features = ["test-util"] }
