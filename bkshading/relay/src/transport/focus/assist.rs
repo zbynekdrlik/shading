@@ -23,6 +23,26 @@ pub struct AssistRead {
 
 pub(super) type AssistAnswer = Result<AssistRead, FocusError>;
 
+/// How a read ended, for one log line per change.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum AssistHealth {
+    #[default]
+    Whole,
+    /// Some displays were not read.
+    Partial,
+    Failed,
+}
+
+impl AssistHealth {
+    pub(super) fn of(out: &AssistAnswer) -> AssistHealth {
+        match out {
+            Ok(a) if a.unread.is_empty() => AssistHealth::Whole,
+            Ok(_) => AssistHealth::Partial,
+            Err(_) => AssistHealth::Failed,
+        }
+    }
+}
+
 /// A failed camera read: an endpoint the firmware does not serve, or any other failure. Pure.
 fn failed(e: RestError) -> FocusError {
     if not_served(&e) {
@@ -89,12 +109,7 @@ impl FocusLane {
             None => {
                 let list: MonitoringDisplays =
                     client.get_json(MONITORING_DISPLAYS).map_err(failed)?;
-                let names: Vec<String> = list
-                    .displays
-                    .iter()
-                    .map(|n| n.trim().to_string())
-                    .filter(|n| !n.is_empty())
-                    .collect();
+                let names = list.names();
                 // Only a list that names a display is kept. `displays` belongs to the camera this
                 // read started with: one found meanwhile has its own.
                 if !names.is_empty() {

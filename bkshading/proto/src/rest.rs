@@ -327,6 +327,17 @@ pub struct MonitoringDisplays {
     pub displays: Vec<String>,
 }
 
+impl MonitoringDisplays {
+    /// The usable names: trimmed, the empty ones left out.
+    pub fn names(&self) -> Vec<String> {
+        self.displays
+            .iter()
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty())
+            .collect()
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct DisplayLut {

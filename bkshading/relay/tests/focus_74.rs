@@ -608,10 +608,15 @@ fn focus_assist_answers_every_display_and_lists_them_once_74() {
 #[test]
 fn a_display_that_is_not_read_is_named_unread_never_off_74() {
     let cam = FakeCamera::start(peaking());
-    let session = session(&cam).with_focus_limits(Duration::from_millis(500), LONG);
-    let s = Served::start(RelayApi::new(found(&cam, session)), None);
-    // The first one does not answer; the second is still asked.
-    hold(&cam, &format!("GET {LCD}"));
+    let session = found(&cam, session(&cam));
+    let s = Served::start(RelayApi::new(session.clone()), None);
+    // The first one fails; the second is still asked.
+    let fail = |path: &str| {
+        cam.cam()
+            .get_override
+            .insert(path.into(), (500, "busy".into()));
+    };
+    fail(LCD);
     assert_eq!(
         assist(&s),
         (
@@ -620,10 +625,39 @@ fn a_display_that_is_not_read_is_named_unread_never_off_74() {
         )
     );
     // Nothing read at all: an error, never an empty answer.
-    hold(&cam, &format!("GET {HDMI}"));
+    fail(HDMI);
     let (code, v) = assist(&s);
     assert_eq!(code, 502, "{v}");
-    assert_eq!(cam.gets_of("/system/product"), 0, "the link was kept");
+    // The link was kept: the next read works and nothing looked for the camera again.
+    cam.cam().get_override.clear();
+    assert_eq!(assist(&s).0, 200);
+    assert!(session.detect().is_some());
+    assert_eq!(cam.gets_of("/system/product"), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_focus_assist_timeout_keeps_the_camera_link_74() {
+    let cam = FakeCamera::start(peaking());
+    let session = session(&cam).with_focus_limits(Duration::from_millis(100), LONG);
+    let session = blocking_found(&cam, session).await;
+    let lane = session.focus();
+    hold(&cam, &format!("GET {LIST}"));
+    let read = lane.read_assist().await;
+    assert!(
+        matches!(read, Err(FocusError::Camera(RestError::Transport(_)))),
+        "{read:?}"
+    );
+    release(&cam, &format!("GET {LIST}"));
+    // Never "no camera"; a loaded runner may time out again meanwhile.
+    let deadline = Instant::now() + LONG;
+    loop {
+        match lane.read_assist().await {
+            Ok(a) if a.unread.is_empty() => break,
+            Ok(_) | Err(FocusError::Camera(_)) => assert!(Instant::now() < deadline),
+            Err(e) => panic!("{e}"),
+        }
+    }
+    assert_eq!(cam.gets_of("/system/product"), 0);
 }
 
 #[test]
@@ -636,6 +670,8 @@ fn a_camera_without_focus_assist_is_501_and_a_failed_list_is_read_again_74() {
         .insert(LIST.into(), (500, "busy".into()));
     assert_eq!(assist(&s).0, 502, "a list that failed");
     cam.cam().get_override.remove(LIST);
+    cam.cam().displays = Some(vec![]);
+    assert_eq!(assist(&s).0, 502, "a list without a display is not kept");
     cam.cam().displays = Some(vec!["Main LCD".into(), "HDMI".into()]);
     assert_eq!(assist(&s).0, 501, "no display serves it");
     cam.cam().focus_assist = peaking().focus_assist;

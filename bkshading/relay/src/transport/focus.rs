@@ -28,8 +28,8 @@ use super::rest::{body_tail, CameraAddr, RestClient, RestError};
 use super::{lock, CameraSession};
 
 mod assist;
-use assist::AssistAnswer;
 pub use assist::AssistRead;
+use assist::{AssistAnswer, AssistHealth};
 
 /// One focus request's whole budget at the camera (the other requests get `REST_TIMEOUT`, 1 s).
 pub const FOCUS_TIMEOUT: Duration = Duration::from_millis(300);
@@ -150,6 +150,7 @@ struct FocusWindow {
     reads: u32,
     reads_failed: u32,
     assist_reads: u32,
+    assist_partial: u32,
     assist_failed: u32,
     camera_ms: Vec<u64>,
     waited_ms: Vec<u64>,
@@ -178,9 +179,10 @@ impl FocusWindow {
         self.reads_failed += u32::from(out.is_err());
     }
 
-    fn add_assist(&mut self, failed: bool) {
+    fn add_assist(&mut self, health: AssistHealth) {
         self.assist_reads += 1;
-        self.assist_failed += u32::from(failed);
+        self.assist_partial += u32::from(health == AssistHealth::Partial);
+        self.assist_failed += u32::from(health == AssistHealth::Failed);
     }
 }
 
@@ -214,7 +216,7 @@ struct FocusLog {
     window: Option<FocusWindow>,
     puts_failing: bool,
     reads_failing: bool,
-    assist_failing: bool,
+    assist: AssistHealth,
 }
 
 type PutAnswer = Result<FocusPut, FocusError>;
@@ -474,18 +476,22 @@ impl FocusLane {
         log_flip("read", flipped, out.as_ref().err().map(|e| e.to_string()));
     }
 
-    /// A display that was not read counts as a failure: autofocus gets an answer without it.
+    /// One line per change between whole, partial and failed reads.
     fn note_assist(self: &Arc<Self>, out: &AssistAnswer) {
+        let health = AssistHealth::of(out);
         let error = match out {
-            Ok(a) if a.unread.is_empty() => None,
-            Ok(a) => Some(format!("not read: {}", a.unread.join(", "))),
+            Ok(a) => (health == AssistHealth::Partial)
+                .then(|| format!("not read: {}", a.unread.join(", "))),
             Err(e) => Some(e.to_string()),
         };
         let flipped = self.note(|log| {
-            log.window
-                .get_or_insert_default()
-                .add_assist(error.is_some());
-            flip(&mut log.assist_failing, error.is_some())
+            log.window.get_or_insert_default().add_assist(health);
+            let before = std::mem::replace(&mut log.assist, health);
+            (before != health).then_some(if health == AssistHealth::Whole {
+                Flip::Recovered
+            } else {
+                Flip::Failed
+            })
         });
         log_flip("focus assist read", flipped, error);
     }
@@ -525,6 +531,7 @@ impl FocusLane {
             reads = w.reads,
             reads_failed = w.reads_failed,
             assist_reads = w.assist_reads,
+            assist_partial = w.assist_partial,
             assist_failed = w.assist_failed,
             "focus use in the last minute"
         );

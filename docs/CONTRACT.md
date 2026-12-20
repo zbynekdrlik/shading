@@ -195,7 +195,7 @@ UseDomains=no
 | `lens/zoom` | `{focalLength, normalised}` | read only (v0.2.5): `focalLength` keys what the relay learns about the lens's aperture steps; a body without it is fine | — |
 | `system/format` | `{codec, frameRate, offSpeedFrameRate, min/maxOffSpeedFrameRate, recordResolution, …}` | read; set `{frameRate}` | `d006` / `d007` |
 | `system/supportedFormats` | `{supportedFormats: [{codecs, frameRates, recordResolution}]}` | read (the settable frame rates) | `d006` choices |
-| `monitoring/display` | `{displays: [name]}` | read only (v0.2.31, shading#47), once per camera link: the displays whose LUT state is read | — |
+| `monitoring/display` | `{displays: [name]}` | read only: once per camera link for the displays whose LUT state is read (v0.2.31, shading#47), and once more, repeated until it names a display, for `GET /api/focus-assist` (v0.2.40, shading#74) | — |
 | `monitoring/{display}/focusAssist` | `{enabled}` | read only, and only for `GET /api/focus-assist` (v0.2.40, shading#74); the name percent-encoded | — |
 | `monitoring/{display}/displayLUT` | `{enabled}` | read only (v0.2.31, shading#47): whether the display LUT is applied on that output; the name percent-encoded | — |
 | `presets/active` | — | NOT read since v0.2.32: a preset is not a LUT (owner 16.12.2026, shading#47). v0.2.31 read it | — |
@@ -439,7 +439,10 @@ UseDomains=no
     whether focus assist (peaking) is on, per display the camera lists in `monitoring/display`. No
     read floor; requests that arrive while a read runs share it. The list is read once while the
     camera is known, then each display with its own request. **A display in `unread` was not read:
-    its state is not known, never "off".** The relay never writes focus assist.
+    its state is not known, never "off".** The displays are
+    read one after another, so a camera that answers nothing takes up to 300 ms per display (plus
+    300 ms for the list) to answer; a client needs a longer timeout than that. A request that joins
+    a running read can get a value read just before it. The relay never writes focus assist.
   - None of the three waits for a shading write (an iris press), for a state read or for each
     other.
   - The camera gets 300 ms per request. A value that waited longer than 300 ms is dropped, never sent.

@@ -142,10 +142,43 @@ async fn commands_are_debug_changes_one_line_and_a_minute_one_summary_74() {
     let lines = journal.above_debug();
     assert_eq!(lines.len(), 1, "{lines:#?}");
     assert!(lines[0].contains("WARN") && lines[0].contains("does not serve focusAssist"));
-    tokio::time::sleep(FOCUS_SUMMARY_PERIOD + Duration::from_secs(1)).await;
-    let lines = journal.take();
+    // Partial, failed and whole reads are each a change worth one line.
+    let read = async |lcd: Option<bool>, hdmi: Option<bool>| {
+        {
+            let mut c = cam.cam();
+            c.displays = Some(vec!["LCD".into(), "HDMI".into()]);
+            c.focus_assist = [("LCD", lcd), ("HDMI", hdmi)]
+                .into_iter()
+                .filter_map(|(n, on)| Some((n.to_string(), on?)))
+                .collect();
+        }
+        for _ in 0..2 {
+            let _ = lane.read_assist().await;
+        }
+        let mut lines = journal.above_debug();
+        lines.retain(|l| !l.contains("camera displays read"));
+        assert_eq!(lines.len(), 1, "{lines:#?}");
+        lines.remove(0)
+    };
+    let line = read(Some(true), None).await;
     assert!(
-        lines[0].contains(" assist_reads=3 assist_failed=3"),
+        line.contains("WARN") && line.contains("not read: HDMI"),
+        "{line}"
+    );
+    let line = read(None, None).await;
+    assert!(
+        line.contains("WARN") && line.contains("does not serve"),
+        "{line}"
+    );
+    let line = read(Some(true), Some(false)).await;
+    assert!(
+        line.contains("INFO") && line.contains("works again"),
+        "{line}"
+    );
+    tokio::time::sleep(FOCUS_SUMMARY_PERIOD + Duration::from_secs(1)).await;
+    let lines = journal.above_debug();
+    assert!(
+        lines[0].contains(" assist_reads=9 assist_partial=2 assist_failed=5"),
         "{lines:#?}"
     );
     // No use, no summary.
