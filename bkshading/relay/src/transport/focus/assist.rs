@@ -1,0 +1,164 @@
+//! Focus assist (peaking) per display, for `GET /api/focus-assist` (shading#74): the cameraman's
+//! peaking button switches autofocus, so autofocus asks about twice a second. Only a read; the
+//! relay never writes it. Same rules as the focus read: the lane's own copy of the known camera, no
+//! session lock, shared while it runs, never drops the link.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use bkshading_proto::rest::{focus_assist_path, FocusAssist, MonitoringDisplays};
+use bkshading_proto::rest::{FOCUS_ASSIST, MONITORING_DISPLAYS};
+
+use super::super::not_served;
+use super::super::rest::{RestClient, RestError};
+use super::{FocusError, FocusLane};
+
+/// Whether focus assist is on, per display the camera lists.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AssistRead {
+    pub displays: BTreeMap<String, bool>,
+    /// Displays whose read failed: not known, never "off".
+    pub unread: Vec<String>,
+}
+
+pub(super) type AssistAnswer = Result<AssistRead, FocusError>;
+
+/// A failed camera read: an endpoint the firmware does not serve, or any other failure. Pure.
+fn failed(e: RestError) -> FocusError {
+    if not_served(&e) {
+        FocusError::NotServed(FOCUS_ASSIST)
+    } else {
+        FocusError::Camera(e)
+    }
+}
+
+/// The answer of one read over all displays. No display read: the first failure that is not "not
+/// served" explains it, and only a camera that serves none of them is "not served". Pure.
+fn assemble(reads: Vec<(String, Result<bool, RestError>)>) -> AssistAnswer {
+    let mut out = AssistRead::default();
+    let mut errors = Vec::new();
+    for (name, read) in reads {
+        match read {
+            Ok(on) => {
+                out.displays.insert(name, on);
+            }
+            Err(e) => {
+                out.unread.push(name);
+                errors.push(e);
+            }
+        }
+    }
+    if !out.displays.is_empty() {
+        return Ok(out);
+    }
+    let why = errors.iter().position(|e| !not_served(e)).unwrap_or(0);
+    Err(if errors.is_empty() {
+        FocusError::Camera(RestError::Decode(format!(
+            "{MONITORING_DISPLAYS}: no display listed"
+        )))
+    } else {
+        failed(errors.swap_remove(why))
+    })
+}
+
+fn read_display(client: &RestClient, name: &str) -> Result<bool, RestError> {
+    let path = focus_assist_path(name);
+    client
+        .get_json::<FocusAssist>(&path)?
+        .enabled
+        .ok_or_else(|| RestError::Decode(format!("{path}: no enabled")))
+}
+
+impl FocusLane {
+    /// Focus assist per display now (no read floor). Callers that arrive while a read runs share it.
+    pub async fn read_assist(self: &Arc<Self>) -> Result<AssistRead, FocusError> {
+        self.read_shared(
+            |lane| &lane.assist_readers,
+            |lane| lane.get_assist(),
+            |lane, out| lane.note_assist(out),
+        )
+        .await
+    }
+
+    /// The display list (once per known camera), then one camera GET per display. Blocking.
+    fn get_assist(&self) -> AssistAnswer {
+        let camera = self.camera()?;
+        let client = RestClient::new(camera.addr, self.timeout);
+        let names = match camera.displays.get() {
+            Some(names) => names.clone(),
+            None => {
+                let list: MonitoringDisplays =
+                    client.get_json(MONITORING_DISPLAYS).map_err(failed)?;
+                let names: Vec<String> = list
+                    .displays
+                    .iter()
+                    .map(|n| n.trim().to_string())
+                    .filter(|n| !n.is_empty())
+                    .collect();
+                // Only a list that names a display is kept. `displays` belongs to the camera this
+                // read started with: one found meanwhile has its own.
+                if !names.is_empty() {
+                    tracing::info!(camera = %client.addr, displays = ?names, "camera displays read (focus assist)");
+                    let _ = camera.displays.set(names.clone());
+                }
+                names
+            }
+        };
+        assemble(
+            names
+                .into_iter()
+                .map(|name| {
+                    let read = read_display(&client, &name);
+                    (name, read)
+                })
+                .collect(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn status(status: u16) -> RestError {
+        RestError::Status {
+            status,
+            body: String::new(),
+        }
+    }
+
+    fn reads(list: Vec<(&str, Result<bool, RestError>)>) -> Vec<(String, Result<bool, RestError>)> {
+        list.into_iter().map(|(n, r)| (n.to_string(), r)).collect()
+    }
+
+    #[test]
+    fn a_failed_display_is_unread_never_off_74() {
+        let out = assemble(reads(vec![
+            ("HDMI", Err(status(404))),
+            ("LCD", Ok(true)),
+            ("SDI", Err(status(500))),
+        ]))
+        .unwrap();
+        assert_eq!(out.displays, BTreeMap::from([("LCD".to_string(), true)]));
+        assert_eq!(out.unread, ["HDMI", "SDI"]);
+    }
+
+    #[test]
+    fn no_display_read_is_not_served_only_when_none_is_served_74() {
+        assert_eq!(
+            assemble(reads(vec![
+                ("HDMI", Err(status(404))),
+                ("LCD", Err(status(501)))
+            ])),
+            Err(FocusError::NotServed(FOCUS_ASSIST))
+        );
+        assert_eq!(
+            assemble(reads(vec![
+                ("HDMI", Err(status(404))),
+                ("LCD", Err(status(500)))
+            ])),
+            Err(FocusError::Camera(status(500)))
+        );
+        assert!(matches!(assemble(vec![]), Err(FocusError::Camera(_))));
+    }
+}

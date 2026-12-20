@@ -10,14 +10,15 @@
 //!
 //! Commands: one camera PUT at a time, and while it runs only the NEWEST waiting value is kept
 //! ([`NewestSlot`]). A value that waited longer than [`FOCUS_MAX_WAIT`] is dropped, because an old
-//! correction sent after a stall would pull the focus wrong. Reads: callers that arrive while a
-//! camera GET runs share its answer.
+//! correction sent after a stall would pull the focus wrong. Reads (the position, and focus assist
+//! in [`assist`]): callers that arrive while a camera read runs share its answer. A read and a
+//! command never wait for each other.
 //!
 //! A focus failure never drops the camera link: [`FOCUS_TIMEOUT`] is far stricter than the deadline
 //! of the session's own reads and writes, and those decide whether the camera is gone.
 
 use std::fmt;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use bkshading_proto::rest::{Focus, FOCUS};
@@ -25,6 +26,10 @@ use tokio::sync::oneshot;
 
 use super::rest::{body_tail, CameraAddr, RestClient, RestError};
 use super::{lock, CameraSession};
+
+mod assist;
+use assist::AssistAnswer;
+pub use assist::AssistRead;
 
 /// One focus request's whole budget at the camera (the other requests get `REST_TIMEOUT`, 1 s).
 pub const FOCUS_TIMEOUT: Duration = Duration::from_millis(300);
@@ -62,8 +67,10 @@ pub enum FocusError {
     NoCamera,
     /// The value waited longer than the limit and was dropped. Nothing was sent.
     Stale { waited_ms: u64 },
-    /// The camera refused, did not answer in time, or answered no focus position.
+    /// The camera refused, did not answer in time, or its answer lacks the value.
     Camera(RestError),
+    /// The camera's firmware does not serve this endpoint (404/501).
+    NotServed(&'static str),
     /// The relay's own failure (a request task that died).
     Internal(String),
 }
@@ -76,7 +83,8 @@ impl fmt::Display for FocusError {
                 f,
                 "the focus value waited {waited_ms} ms and was dropped: nothing sent"
             ),
-            FocusError::Camera(e) => write!(f, "camera lens/focus: {e}"),
+            FocusError::Camera(e) => write!(f, "camera request failed: {e}"),
+            FocusError::NotServed(what) => write!(f, "this camera does not serve {what}"),
             FocusError::Internal(e) => write!(f, "focus request failed in the relay: {e}"),
         }
     }
@@ -141,6 +149,8 @@ struct FocusWindow {
     failed: u32,
     reads: u32,
     reads_failed: u32,
+    assist_reads: u32,
+    assist_failed: u32,
     camera_ms: Vec<u64>,
     waited_ms: Vec<u64>,
 }
@@ -166,6 +176,11 @@ impl FocusWindow {
     fn add_read(&mut self, out: &ReadAnswer) {
         self.reads += 1;
         self.reads_failed += u32::from(out.is_err());
+    }
+
+    fn add_assist(&mut self, failed: bool) {
+        self.assist_reads += 1;
+        self.assist_failed += u32::from(failed);
     }
 }
 
@@ -199,10 +214,21 @@ struct FocusLog {
     window: Option<FocusWindow>,
     puts_failing: bool,
     reads_failing: bool,
+    assist_failing: bool,
 }
 
 type PutAnswer = Result<FocusPut, FocusError>;
 type ReadAnswer = Result<FocusRead, FocusError>;
+/// The callers of one kind of camera read that runs now; empty = none runs.
+type Readers<T> = Mutex<Vec<oneshot::Sender<Result<T, FocusError>>>>;
+
+/// The known camera and what was read from it once.
+#[derive(Clone)]
+struct Known {
+    addr: CameraAddr,
+    /// The display names (`monitoring/display`), read once while this camera is known.
+    displays: Arc<OnceLock<Vec<String>>>,
+}
 
 struct Command {
     normalised: f64,
@@ -214,10 +240,10 @@ struct Command {
 /// across camera IO or an await.
 pub struct FocusLane {
     /// The session's known camera, copied when the session finds it and cleared when it drops it.
-    camera: Mutex<Option<CameraAddr>>,
+    camera: Mutex<Option<Known>>,
     slot: Mutex<NewestSlot<Command>>,
-    /// The callers of the camera GET that runs now; empty = none runs.
-    readers: Mutex<Vec<oneshot::Sender<ReadAnswer>>>,
+    readers: Readers<FocusRead>,
+    assist_readers: Readers<AssistRead>,
     log: Mutex<FocusLog>,
     timeout: Duration,
     max_wait: Duration,
@@ -229,6 +255,7 @@ impl FocusLane {
             camera: Mutex::new(None),
             slot: Mutex::new(NewestSlot::new()),
             readers: Mutex::new(Vec::new()),
+            assist_readers: Mutex::new(Vec::new()),
             log: Mutex::new(FocusLog::default()),
             timeout,
             max_wait,
@@ -237,14 +264,18 @@ impl FocusLane {
 
     /// The session found its camera (`Some`) or dropped it (`None`).
     pub(super) fn set_camera(&self, addr: Option<CameraAddr>) {
-        *lock(&self.camera) = addr;
+        *lock(&self.camera) = addr.map(|addr| Known {
+            addr,
+            displays: Arc::default(),
+        });
+    }
+
+    fn camera(&self) -> Result<Known, FocusError> {
+        lock(&self.camera).clone().ok_or(FocusError::NoCamera)
     }
 
     fn client(&self) -> Result<RestClient, FocusError> {
-        lock(&self.camera)
-            .clone()
-            .map(|addr| RestClient::new(addr, self.timeout))
-            .ok_or(FocusError::NoCamera)
+        Ok(RestClient::new(self.camera()?.addr, self.timeout))
     }
 
     /// Sends `normalised` (already checked with [`valid_focus`]) to the camera, after the command
@@ -252,7 +283,7 @@ impl FocusLane {
     /// settle wait, no read-back.
     pub async fn put(self: &Arc<Self>, normalised: f64) -> Result<FocusPut, FocusError> {
         let received = Instant::now();
-        if let Err(e) = self.client() {
+        if let Err(e) = self.camera() {
             let out = Err(e);
             self.note_put(&out);
             return out;
@@ -358,27 +389,43 @@ impl FocusLane {
     /// The focus position now, from one direct camera GET (no read floor). Callers that arrive
     /// while that GET runs share it.
     pub async fn read(self: &Arc<Self>) -> Result<FocusRead, FocusError> {
-        if let Err(e) = self.client() {
+        self.read_shared(
+            |lane| &lane.readers,
+            |lane| lane.get(),
+            |lane, out| lane.note_read(out),
+        )
+        .await
+    }
+
+    /// Joins the read that runs now, or starts one: `get` on a blocking thread, `note` once, the
+    /// answer to every caller in `readers`.
+    async fn read_shared<T: Clone + Send + 'static>(
+        self: &Arc<Self>,
+        readers: fn(&Self) -> &Readers<T>,
+        get: fn(&Self) -> Result<T, FocusError>,
+        note: fn(&Arc<Self>, &Result<T, FocusError>),
+    ) -> Result<T, FocusError> {
+        if let Err(e) = self.camera() {
             let out = Err(e);
-            self.note_read(&out);
+            note(self, &out);
             return out;
         }
         let (reply, answer) = oneshot::channel();
         let first = {
-            let mut readers = lock(&self.readers);
-            readers.push(reply);
-            readers.len() == 1
+            let mut waiting = lock(readers(self));
+            waiting.push(reply);
+            waiting.len() == 1
         };
         if first {
             let me = Arc::clone(self);
             tokio::spawn(async move {
                 let camera = Arc::clone(&me);
-                let out = tokio::task::spawn_blocking(move || camera.get())
+                let out = tokio::task::spawn_blocking(move || get(&camera))
                     .await
                     .unwrap_or_else(|e| Err(FocusError::Internal(e.to_string())));
-                me.note_read(&out);
-                let readers = std::mem::take(&mut *lock(&me.readers));
-                for r in readers {
+                note(&me, &out);
+                let waiting = std::mem::take(&mut *lock(readers(&me)));
+                for r in waiting {
                     let _ = r.send(out.clone());
                 }
             });
@@ -412,7 +459,11 @@ impl FocusLane {
             }
             flip(&mut log.puts_failing, out.is_err())
         });
-        log_flip("command", flipped, out.as_ref().err());
+        log_flip(
+            "command",
+            flipped,
+            out.as_ref().err().map(|e| e.to_string()),
+        );
     }
 
     fn note_read(self: &Arc<Self>, out: &ReadAnswer) {
@@ -420,7 +471,23 @@ impl FocusLane {
             log.window.get_or_insert_default().add_read(out);
             flip(&mut log.reads_failing, out.is_err())
         });
-        log_flip("read", flipped, out.as_ref().err());
+        log_flip("read", flipped, out.as_ref().err().map(|e| e.to_string()));
+    }
+
+    /// A display that was not read counts as a failure: autofocus gets an answer without it.
+    fn note_assist(self: &Arc<Self>, out: &AssistAnswer) {
+        let error = match out {
+            Ok(a) if a.unread.is_empty() => None,
+            Ok(a) => Some(format!("not read: {}", a.unread.join(", "))),
+            Err(e) => Some(e.to_string()),
+        };
+        let flipped = self.note(|log| {
+            log.window
+                .get_or_insert_default()
+                .add_assist(error.is_some());
+            flip(&mut log.assist_failing, error.is_some())
+        });
+        log_flip("focus assist read", flipped, error);
     }
 
     /// Records one outcome; the first one of a window starts the timer of its summary line.
@@ -457,13 +524,15 @@ impl FocusLane {
             waited_ms_max = waited_max,
             reads = w.reads,
             reads_failed = w.reads_failed,
+            assist_reads = w.assist_reads,
+            assist_failed = w.assist_failed,
             "focus use in the last minute"
         );
     }
 }
 
 /// One line per change between working and failing, never one per command (up to 10/s).
-fn log_flip(what: &str, flipped: Option<Flip>, error: Option<&FocusError>) {
+fn log_flip(what: &str, flipped: Option<Flip>, error: Option<String>) {
     match (flipped, error) {
         (Some(Flip::Failed), Some(e)) => tracing::warn!(what, error = %e, "focus path failing"),
         (Some(Flip::Recovered), _) => tracing::info!(what, "focus path works again"),

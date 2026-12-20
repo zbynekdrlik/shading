@@ -76,6 +76,9 @@ pub struct Cam {
     /// shading#47: `monitoring/{display}/displayLUT` `enabled` per display (a listed display
     /// missing here answers 404).
     pub display_lut: HashMap<String, bool>,
+    /// shading#74: `monitoring/{display}/focusAssist` `enabled` per display (a listed display
+    /// missing here answers 404).
+    pub focus_assist: HashMap<String, bool>,
     /// shading#47: `presets/active` `preset`; `None` = 404.
     pub preset: Option<String>,
     /// Requests (`"PUT /lens/focus"`) the camera received but answers only once the test takes them
@@ -127,6 +130,7 @@ impl Default for Cam {
             auto_wb_kelvin: 4800,
             displays: None,
             display_lut: HashMap::new(),
+            focus_assist: HashMap::new(),
             preset: None,
             hold: HashSet::new(),
             down: false,
@@ -422,12 +426,16 @@ async fn handle(State(sh): State<Arc<Shared>>, method: Method, uri: Uri, body: B
     if cam.not_found.contains(&path) {
         return (StatusCode::NOT_FOUND, "Not Found").into_response();
     }
-    if let Some(display) = path
+    if let Some((display, what)) = path
         .strip_prefix("/monitoring/")
-        .and_then(|r| r.strip_suffix("/displayLUT"))
+        .and_then(|r| r.split_once('/'))
     {
-        let display = percent_decode(display);
-        return match cam.display_lut.get(&display) {
+        let per_display = match what {
+            "displayLUT" => &cam.display_lut,
+            "focusAssist" => &cam.focus_assist,
+            _ => return StatusCode::NOT_FOUND.into_response(),
+        };
+        return match per_display.get(&percent_decode(display)) {
             Some(on) if cam.displays.is_some() => ok(json!({ "enabled": on })),
             _ => StatusCode::NOT_FOUND.into_response(),
         };

@@ -5,7 +5,7 @@
 use bkshading_proto::ble_read::{ble_lut, BleModel};
 use bkshading_proto::ccp::{decode_all, params};
 use bkshading_proto::lut::{display_enabled, BLE_DISPLAY};
-use bkshading_proto::rest::{display_lut_path, DisplayLut, MonitoringDisplays};
+use bkshading_proto::rest::{display_lut_path, focus_assist_path, DisplayLut, MonitoringDisplays};
 
 /// A 1.15 report packet as the camera sends it in its dump (op 2), padded to 32 bits.
 fn display_lut_report(selected: u8, enabled: u8) -> Vec<u8> {
@@ -57,6 +57,11 @@ fn the_display_lut_path_encodes_the_cameras_name_47() {
         "/monitoring/Main%20LCD/displayLUT"
     );
     assert_eq!(display_lut_path("a/b"), "/monitoring/a%2Fb/displayLUT");
+    // shading#74: the same name in the focus assist path.
+    assert_eq!(
+        focus_assist_path("Main LCD"),
+        "/monitoring/Main%20LCD/focusAssist"
+    );
 }
 
 #[test]

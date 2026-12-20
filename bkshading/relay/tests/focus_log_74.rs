@@ -135,6 +135,19 @@ async fn commands_are_debug_changes_one_line_and_a_minute_one_summary_74() {
     ] {
         assert!(lines[0].contains(part), "{part}: {}", lines[0]);
     }
+    // A poll of focus assist on a camera without it: one WARN, not one per read.
+    for _ in 0..3 {
+        assert!(lane.read_assist().await.is_err());
+    }
+    let lines = journal.above_debug();
+    assert_eq!(lines.len(), 1, "{lines:#?}");
+    assert!(lines[0].contains("WARN") && lines[0].contains("does not serve focusAssist"));
+    tokio::time::sleep(FOCUS_SUMMARY_PERIOD + Duration::from_secs(1)).await;
+    let lines = journal.take();
+    assert!(
+        lines[0].contains(" assist_reads=3 assist_failed=3"),
+        "{lines:#?}"
+    );
     // No use, no summary.
     tokio::time::sleep(FOCUS_SUMMARY_PERIOD * 3).await;
     assert_eq!(journal.take(), Vec::<String>::new());

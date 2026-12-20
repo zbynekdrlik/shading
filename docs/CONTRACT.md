@@ -40,7 +40,7 @@ floor camera-box's own CI builds had. A box with an older glibc cannot run them.
   last word is the version (camera-box `scripts/lib/bkshading-relay-version.sh`).
 - **Listen:** `0.0.0.0:8771` by default (`--bind`). HTTP routes: `GET /api/state`,
   `PUT /api/params`, `GET /api/detect`, `GET /healthz` (since v0.2.24 also the Bluetooth
-  controls, since v0.2.40 `PUT` / `GET /api/focus`, both below).
+  controls, since v0.2.40 `PUT` / `GET /api/focus` and `GET /api/focus-assist`, all below).
 - **Install path:** camera-box installs it as `/usr/local/bin/bkshading-relay` and owns the unit
   (`systemd/bkshading-relay.service` stays in camera-box).
 - **Environment** (camera-box writes it into the `relay.env` the unit loads):
@@ -196,6 +196,7 @@ UseDomains=no
 | `system/format` | `{codec, frameRate, offSpeedFrameRate, min/maxOffSpeedFrameRate, recordResolution, …}` | read; set `{frameRate}` | `d006` / `d007` |
 | `system/supportedFormats` | `{supportedFormats: [{codecs, frameRates, recordResolution}]}` | read (the settable frame rates) | `d006` choices |
 | `monitoring/display` | `{displays: [name]}` | read only (v0.2.31, shading#47), once per camera link: the displays whose LUT state is read | — |
+| `monitoring/{display}/focusAssist` | `{enabled}` | read only, and only for `GET /api/focus-assist` (v0.2.40, shading#74); the name percent-encoded | — |
 | `monitoring/{display}/displayLUT` | `{enabled}` | read only (v0.2.31, shading#47): whether the display LUT is applied on that output; the name percent-encoded | — |
 | `presets/active` | — | NOT read since v0.2.32: a preset is not a LUT (owner 16.12.2026, shading#47). v0.2.31 read it | — |
 
@@ -418,8 +419,8 @@ UseDomains=no
   - `autoWb: true` now runs the camera's auto white balance.
   - A camera that refuses a write (e.g. 403 while auto exposure owns the iris) answers 502 with
     the camera's own status and text.
-- **Focus for autofocus on the same box: `PUT` / `GET /api/focus` (since v0.2.40, shading#74,
-  additive).** Agreed with autofocus. autofocus sets only focus, shading everything else.
+- **Focus for autofocus on the same box: `PUT` / `GET /api/focus`, `GET /api/focus-assist` (since
+  v0.2.40, shading#74, additive).** Agreed with autofocus. autofocus sets only focus, shading everything else.
   - **Loopback only.** Any other client gets 403, because the relay's API has no login on the rig
     LAN.
   - `PUT /api/focus {"normalised": x}`, `x` a number from 0 to 1. The relay sends it to the camera
@@ -434,7 +435,13 @@ UseDomains=no
     without the read floor. Requests that arrive while that read runs share its answer, so a
     read that began before another client's PUT can still give the older position. While the
     lens moves the camera reports intermediate positions (read live on cam5 by autofocus).
-  - It waits neither for a shading write (an iris press) nor for a state read.
+  - `GET /api/focus-assist` answers 200 `{"displays": {"LCD": true, "HDMI": false}, "unread": []}`:
+    whether focus assist (peaking) is on, per display the camera lists in `monitoring/display`. No
+    read floor; requests that arrive while a read runs share it. The list is read once while the
+    camera is known, then each display with its own request. **A display in `unread` was not read:
+    its state is not known, never "off".** The relay never writes focus assist.
+  - None of the three waits for a shading write (an iris press), for a state read or for each
+    other.
   - The camera gets 300 ms per request. A value that waited longer than 300 ms is dropped, never sent.
   - Errors, all JSON `{"error": text}`:
 
@@ -442,19 +449,20 @@ UseDomains=no
 |---|---|
 | 403 | the client is not this box itself |
 | 422 | `normalised` is missing, not a number or outside 0..1, or the body is not JSON or over 1 KiB |
-| 501 | the relay drives its camera over Bluetooth |
+| 501 | the relay drives its camera over Bluetooth; for focus-assist also a camera that does not serve it (404/501 for the display list or for every display) |
 | 503 | nothing was sent: no camera is known (yet), the value waited over 300 ms, or the relay is switched off |
-| 502 | the camera refused or did not answer within 300 ms |
+| 502 | the camera refused or did not answer within 300 ms; for focus-assist: no display could be read |
 | 500 | the relay itself failed |
 
   - After a 502 "no answer" the camera may still have taken the value.
   - A focus failure never drops the camera, and a focus request never looks for one. A state read or
-    a shading write the camera does not answer drops it; then `/api/focus` answers 503 until the
+    a shading write the camera does not answer drops it; then all three answer 503 until the
     relay has found the camera again: at its start, at the next `GET /api/state` that reads the
     camera, at `GET /api/detect`, or at a shading write.
   - `PUT /api/params` still has no focus field, and `params.focusNorm` in `GET /api/state` keeps the
     read floor.
-  - Journal: one WARN when focus starts failing and one INFO when it works again, plus one INFO
+  - Journal: one WARN when commands, reads or focus-assist reads start failing and one INFO
+    when they work again, plus one INFO
     summary per minute of use: counts of commands and reads, and the median and maximum `cameraMs`
     and `waitedMs` of the commands that were sent. Failed and dropped commands are only counted,
     not timed. Each command is logged at debug only.

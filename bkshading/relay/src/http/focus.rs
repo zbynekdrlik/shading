@@ -1,4 +1,5 @@
-//! `PUT` / `GET /api/focus` (shading#74): focus for autofocus, which runs on the relay's own box.
+//! `PUT` / `GET /api/focus` and `GET /api/focus-assist` (shading#74): focus for autofocus, which
+//! runs on the relay's own box.
 //!
 //! Loopback only. The relay's API has no login on the rig LAN, and nothing but the box itself may
 //! move a live camera's focus. Every error answers JSON `{"error": text}`.
@@ -51,6 +52,7 @@ pub fn focus_error_status(e: &FocusError) -> u16 {
     match e {
         FocusError::NoCamera | FocusError::Stale { .. } => 503,
         FocusError::Camera(_) => 502,
+        FocusError::NotServed(_) => 501,
         FocusError::Internal(_) => 500,
     }
 }
@@ -68,9 +70,9 @@ fn lane(
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         if refused.len() < MAX_REFUSED && refused.insert(peer.map(|a| a.ip())) {
-            tracing::warn!(caller = ?peer, "/api/focus refused: only this box itself may use it");
+            tracing::warn!(caller = ?peer, "focus request refused: only this box itself may use it");
         }
-        return Err((403, "/api/focus answers only this box itself"));
+        return Err((403, "focus requests are answered only for this box itself"));
     }
     let Backend::Rest(session) = &s.backend else {
         return Err((
@@ -141,6 +143,24 @@ pub(super) async fn get_focus(
     }
 }
 
+pub(super) async fn get_focus_assist(
+    State(s): State<Shared>,
+    peer: Option<ConnectInfo<SocketAddr>>,
+) -> Response {
+    let lane = match lane(&s, peer) {
+        Ok(l) => l,
+        Err((status, why)) => return error_json(status, why),
+    };
+    match lane.read_assist().await {
+        Ok(a) => Json(serde_json::json!({
+            "displays": a.displays,
+            "unread": a.unread,
+        }))
+        .into_response(),
+        Err(e) => failed(&e),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -196,6 +216,7 @@ mod tests {
             focus_error_status(&FocusError::Stale { waited_ms: 301 }),
             503
         );
+        assert_eq!(focus_error_status(&FocusError::NotServed("x")), 501);
         for e in [
             RestError::Transport("x".into()),
             RestError::Decode("x".into()),

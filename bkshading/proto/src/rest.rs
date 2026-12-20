@@ -96,6 +96,19 @@ pub const MONITORING_DISPLAYS: &str = "/monitoring/display";
 /// `GET` `{enabled}` — whether the display LUT is applied on `display` (shading#47):
 /// `/monitoring/{display}/displayLUT`, the name percent-encoded (it comes from the camera).
 pub fn display_lut_path(display: &str) -> String {
+    monitoring_path(display, "displayLUT")
+}
+
+/// The last part of [`focus_assist_path`], as the camera names it.
+pub const FOCUS_ASSIST: &str = "focusAssist";
+
+/// `GET` `{enabled}` — whether focus assist (peaking) is on on `display` (shading#74, read only):
+/// `/monitoring/{display}/focusAssist`.
+pub fn focus_assist_path(display: &str) -> String {
+    monitoring_path(display, FOCUS_ASSIST)
+}
+
+fn monitoring_path(display: &str, what: &str) -> String {
     let mut enc = String::new();
     for b in display.bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
@@ -104,7 +117,7 @@ pub fn display_lut_path(display: &str) -> String {
             enc.push_str(&format!("%{b:02X}"));
         }
     }
-    format!("/monitoring/{enc}/displayLUT")
+    format!("/monitoring/{enc}/{what}")
 }
 
 /// What one read cycle GETs after [`PRODUCT`] confirmed the camera, in this order.
@@ -317,5 +330,12 @@ pub struct MonitoringDisplays {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct DisplayLut {
+    pub enabled: Option<bool>,
+}
+
+/// `GET monitoring/{display}/focusAssist` (shading#74).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct FocusAssist {
     pub enabled: Option<bool>,
 }

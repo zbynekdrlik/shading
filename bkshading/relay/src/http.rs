@@ -117,7 +117,7 @@ impl Shared {
 /// Builds the relay router. `GET /healthz` liveness, `GET /api/detect` model probe,
 /// `GET /api/state` live shading state, `PUT /api/params` write, and the rig-service contract's
 /// `GET /api/status` + `PUT /api/state` (shading#54; this router is never switchable), and the
-/// loopback-only `PUT` / `GET /api/focus` (shading#74).
+/// loopback-only `PUT` / `GET /api/focus` and `GET /api/focus-assist` (shading#74).
 pub fn router(session: impl Into<Backend>) -> Router {
     RelayApi::new(session).router()
 }
@@ -189,6 +189,7 @@ fn build(shared: Shared) -> Router {
         .route("/api/status", get(status))
         .route("/api/params", put(set_params))
         .route("/api/focus", get(focus::get_focus).put(focus::put_focus))
+        .route("/api/focus-assist", get(focus::get_focus_assist))
         .route("/api/ble/pair", post(ble_pair))
         .route("/api/ble/pin", post(ble_pin))
         .route("/api/ble/cancel", post(ble_cancel))

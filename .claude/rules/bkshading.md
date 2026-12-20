@@ -237,6 +237,11 @@ statuses) is in `docs/CONTRACT.md`.
   in its own task: a caller that hangs up never leaves the slot taken.
 - A focus timeout (300 ms) never calls `forget_link`; a state read or a shading write with no answer
   (1 s) does, and then focus answers 503 until `link()` finds the camera again.
+- `GET /api/focus-assist` (`transport/focus/assist.rs`): peaking per display, polled ~2/s, because the
+  cameraman's peaking button switches autofocus. The display list hangs on the lane's known camera
+  (`Known.displays`, a `OnceLock` behind an `Arc`), so a newly found camera starts without one and a
+  read begun on the old camera cannot fill it. Only a list that names a display is kept. A failed display goes
+  into `unread`, never `false`: with the button's logic a false "off" would start autofocus.
 - Never put focus into `SetRequest`. The old "a focus write during a take is unsafe" (issue 1238) had
   no technical reason behind it: it was a precaution against moving a live focus by accident.
 - The loopback check needs `ConnectInfo`: a router served without
@@ -246,7 +251,7 @@ statuses) is in `docs/CONTRACT.md`.
   `with_rest_timeout` / `with_focus_limits` no test depends on a runner's speed. The log levels are
   pinned in `relay/tests/focus_log_74.rs` (its own binary with ONE global subscriber, because the
   camera call logs from a blocking thread; paused tokio time for the minute summary).
-- UNVERIFIED until the cam5 test on #74: 10 PUT/s for 5 min next to the grabber, and the camera's own
+- UNVERIFIED until the cam5 test on #74: 10 PUT/s + 2 focus-assist/s for 5 min next to the grabber, and the camera's own
   latency while it serves an iris write or a read cycle.
 
 ## Why a camera cannot be controlled — relay `offlineReason`, service `control`, panel popup (shading#14, v0.2.6)

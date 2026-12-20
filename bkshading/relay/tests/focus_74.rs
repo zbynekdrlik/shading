@@ -531,6 +531,7 @@ fn only_the_box_itself_may_use_focus_74() {
             let (code, v) = s.json(method, "/api/focus", body);
             assert_eq!(code, 403, "{who} {method} {body}: {v}");
         }
+        assert_eq!(s.json("GET", "/api/focus-assist", "").0, 403, "{who}");
     }
     assert!(cam.seen().is_empty(), "{:?}", cam.seen());
     let s = Served::start(api(), Some(mapped));
@@ -542,6 +543,7 @@ fn a_bluetooth_relay_answers_501_74() {
     let s = Served::start(RelayApi::new(Arc::new(BleSession::new(VERSION))), None);
     assert_eq!(s.json("PUT", "/api/focus", r#"{"normalised": 0.5}"#).0, 501);
     assert_eq!(s.json("GET", "/api/focus", "").0, 501);
+    assert_eq!(s.json("GET", "/api/focus-assist", "").0, 501);
 }
 
 #[test]
@@ -561,6 +563,166 @@ fn a_switched_off_relay_is_503_and_asks_the_camera_nothing_74() {
         let (code, v) = s.json(method, "/api/focus", body);
         assert_eq!(code, 503, "{v}");
     }
+    assert_eq!(s.json("GET", "/api/focus-assist", "").0, 503);
     assert!(cam.seen().is_empty(), "{:?}", cam.seen());
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+// ---- GET /api/focus-assist ----
+
+const LIST: &str = "/monitoring/display";
+const LCD: &str = "/monitoring/Main%20LCD/focusAssist";
+const HDMI: &str = "/monitoring/HDMI/focusAssist";
+
+/// A camera with peaking on on its own screen and off on HDMI. One name needs encoding.
+fn peaking() -> Cam {
+    Cam {
+        displays: Some(vec!["Main LCD".into(), "HDMI".into()]),
+        focus_assist: [("Main LCD".to_string(), true), ("HDMI".to_string(), false)].into(),
+        ..Cam::default()
+    }
+}
+
+fn assist(s: &Served) -> (u16, Value) {
+    s.json("GET", "/api/focus-assist", "")
+}
+
+#[test]
+fn focus_assist_answers_every_display_and_lists_them_once_74() {
+    let cam = FakeCamera::start(peaking());
+    let s = Served::start(RelayApi::new(found(&cam, session(&cam))), None);
+    assert_eq!(
+        assist(&s),
+        (
+            200,
+            json!({ "displays": { "Main LCD": true, "HDMI": false }, "unread": [] })
+        )
+    );
+    // The button: no read floor, so the next call shows it.
+    cam.cam().focus_assist.insert("Main LCD".into(), false);
+    assert_eq!(assist(&s).1["displays"]["Main LCD"], false);
+    assert_eq!((cam.gets_of(LIST), cam.gets_of(LCD)), (1, 2));
+    assert!(cam.puts().is_empty(), "only a read");
+}
+
+#[test]
+fn a_display_that_is_not_read_is_named_unread_never_off_74() {
+    let cam = FakeCamera::start(peaking());
+    let session = session(&cam).with_focus_limits(Duration::from_millis(500), LONG);
+    let s = Served::start(RelayApi::new(found(&cam, session)), None);
+    // The first one does not answer; the second is still asked.
+    hold(&cam, &format!("GET {LCD}"));
+    assert_eq!(
+        assist(&s),
+        (
+            200,
+            json!({ "displays": { "HDMI": false }, "unread": ["Main LCD"] })
+        )
+    );
+    // Nothing read at all: an error, never an empty answer.
+    hold(&cam, &format!("GET {HDMI}"));
+    let (code, v) = assist(&s);
+    assert_eq!(code, 502, "{v}");
+    assert_eq!(cam.gets_of("/system/product"), 0, "the link was kept");
+}
+
+#[test]
+fn a_camera_without_focus_assist_is_501_and_a_failed_list_is_read_again_74() {
+    let cam = FakeCamera::start(Cam::default());
+    let s = Served::start(RelayApi::new(found(&cam, session(&cam))), None);
+    assert_eq!(assist(&s).0, 501, "no display list");
+    cam.cam()
+        .get_override
+        .insert(LIST.into(), (500, "busy".into()));
+    assert_eq!(assist(&s).0, 502, "a list that failed");
+    cam.cam().get_override.remove(LIST);
+    cam.cam().displays = Some(vec!["Main LCD".into(), "HDMI".into()]);
+    assert_eq!(assist(&s).0, 501, "no display serves it");
+    cam.cam().focus_assist = peaking().focus_assist;
+    assert_eq!(assist(&s).0, 200);
+}
+
+#[test]
+fn a_camera_found_again_has_its_displays_read_again_74() {
+    let cam = FakeCamera::start(peaking());
+    let session = found(&cam, session(&cam).with_min_read_interval_ms(0));
+    let s = Served::start(RelayApi::new(session.clone()), None);
+    assert_eq!(assist(&s).0, 200);
+    cam.cam().down = true;
+    assert!(!session.read_state().online);
+    assert_eq!(assist(&s).0, 503);
+    {
+        let mut c = cam.cam();
+        c.down = false;
+        c.displays = Some(vec!["HDMI".into()]);
+    }
+    assert!(session.read_state().online);
+    assert_eq!(
+        assist(&s).1,
+        json!({ "displays": { "HDMI": false }, "unread": [] })
+    );
+}
+
+#[test]
+fn a_slow_focus_assist_read_delays_no_focus_request_74() {
+    let cam = FakeCamera::start(peaking());
+    let s = Served::start(RelayApi::new(found(&cam, session(&cam))), None);
+    hold(&cam, &format!("GET {LCD}"));
+    let read = in_background(&s, "GET", "/api/focus-assist", "");
+    eventually("the focus assist read", || saw(&cam, "GET", LCD));
+    let (code, v) = s.json("PUT", "/api/focus", r#"{"normalised": 0.6}"#);
+    assert_eq!((code, &v["superseded"]), (200, &json!(false)), "{v}");
+    assert_eq!(s.json("GET", "/api/focus", "").1["normalised"], 0.6);
+    assert!(!read.is_finished(), "the focus assist read still ran");
+    release(&cam, &format!("GET {LCD}"));
+    assert_eq!(read.join().unwrap().0, 200);
+}
+
+#[test]
+fn focus_assist_waits_for_no_iris_press_and_no_state_read_74() {
+    let cam = FakeCamera::start(Cam {
+        iris_ignores_writes: true,
+        displays: peaking().displays,
+        focus_assist: peaking().focus_assist,
+        ..support::zoom_third_stop_lens()
+    });
+    let session = session(&cam)
+        .with_iris_probe_wait_ms(LONG.as_millis() as u64)
+        .with_min_read_interval_ms(0);
+    let s = Served::start(RelayApi::new(found(&cam, session)), None);
+    let press = in_background(&s, "PUT", "/api/params", r#"{"apertureStep": 1}"#);
+    eventually("the iris PUT", || saw(&cam, "PUT", "/lens/iris"));
+    assert_eq!(assist(&s).0, 200);
+    assert!(!press.is_finished(), "the press still ran");
+    cam.cam().aperture = 4.8;
+    assert_eq!(press.join().unwrap().0, 200);
+
+    cam.clear_seen();
+    hold(&cam, "GET /video/iso");
+    let read = in_background(&s, "GET", "/api/state", "");
+    eventually("the state read", || saw(&cam, "GET", "/video/iso"));
+    assert_eq!(assist(&s).0, 200);
+    assert!(!read.is_finished(), "the state read still ran");
+    release(&cam, "GET /video/iso");
+    assert_eq!(read.join().unwrap().0, 200);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn focus_assist_callers_at_the_same_time_share_one_read_74() {
+    let cam = FakeCamera::start(peaking());
+    let session = blocking_found(&cam, session(&cam)).await;
+    let lane = session.focus();
+    hold(&cam, &format!("GET {LIST}"));
+    let mut reads = Vec::new();
+    for _ in 0..3 {
+        let mut r = Box::pin(lane.read_assist());
+        assert!(start(&mut r).await);
+        reads.push(r);
+    }
+    received(&cam, "GET", LIST).await;
+    release(&cam, &format!("GET {LIST}"));
+    for r in reads {
+        assert_eq!(r.await.unwrap().displays.len(), 2);
+    }
+    assert_eq!((cam.gets_of(LIST), cam.gets_of(LCD)), (1, 1));
 }
