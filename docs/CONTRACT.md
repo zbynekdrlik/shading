@@ -431,7 +431,8 @@ UseDomains=no
       the camera at a time, and while it does only the newest waiting one is kept. The replaced
       caller is answered at once.
   - `GET /api/focus` answers 200 `{"normalised": x, "cameraMs": b}` from one direct camera read,
-    without the read floor. Requests that arrive while that read runs share its answer. While the
+    without the read floor. Requests that arrive while that read runs share its answer, so a
+    read that began before another client's PUT can still give the older position. While the
     lens moves the camera reports intermediate positions (read live on cam5 by autofocus).
   - It waits neither for a shading write (an iris press) nor for a state read.
   - The camera gets 300 ms per request. A value that waited longer than 300 ms is dropped, never sent.
@@ -440,21 +441,23 @@ UseDomains=no
 | Status | Meaning |
 |---|---|
 | 403 | the client is not this box itself |
-| 422 | `normalised` is missing, not a number or outside 0..1 |
+| 422 | `normalised` is missing, not a number or outside 0..1, or the body is not JSON or over 1 KiB |
 | 501 | the relay drives its camera over Bluetooth |
 | 503 | nothing was sent: no camera is known (yet), the value waited over 300 ms, or the relay is switched off |
 | 502 | the camera refused or did not answer within 300 ms |
 | 500 | the relay itself failed |
 
   - After a 502 "no answer" the camera may still have taken the value.
-  - A focus failure never drops the camera. The relay finds and drops its camera only through the
-    normal state reads (and its start), so `/api/focus` follows a replugged camera after the next
-    `GET /api/state` that reads it.
+  - A focus failure never drops the camera, and a focus request never looks for one. A state read or
+    a shading write the camera does not answer drops it; then `/api/focus` answers 503 until the
+    relay has found the camera again: at its start, at the next `GET /api/state` that reads the
+    camera, at `GET /api/detect`, or at a shading write.
   - `PUT /api/params` still has no focus field, and `params.focusNorm` in `GET /api/state` keeps the
     read floor.
   - Journal: one WARN when focus starts failing and one INFO when it works again, plus one INFO
-    summary per minute of use (counts, median and maximum `cameraMs` and `waitedMs`). Each command
-    is logged at debug only.
+    summary per minute of use: counts of commands and reads, and the median and maximum `cameraMs`
+    and `waitedMs` of the commands that were sent. Failed and dropped commands are only counted,
+    not timed. Each command is logged at debug only.
 - **Rig-service contract v2: the status and the on/off (since v0.2.28, shading#54, additive).**
   dcontroller's contract (`zbynekdrlik/dcontroller` `docs/rig-service-contract.md`) §1.1, §2, §3
   and §5. Two NEW routes; `GET /api/state` (`RelayState`), `PUT /api/params` and every other route

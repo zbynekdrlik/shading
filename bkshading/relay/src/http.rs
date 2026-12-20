@@ -94,8 +94,8 @@ struct Shared {
     power: Arc<RelayPower>,
     /// What `GET /api/status` reports about the relay itself (shading#54).
     rig: Arc<RigInfo>,
-    /// The last machine `/api/focus` refused (shading#74, one log line per machine).
-    focus_refused: focus::LastRefused,
+    /// The machines `/api/focus` refused (shading#74, one log line per machine).
+    focus_refused: focus::Refused,
 }
 
 impl Shared {
@@ -176,7 +176,7 @@ impl RelayApi {
             admin: self.admin,
             power: self.power,
             rig: self.rig,
-            focus_refused: focus::LastRefused::default(),
+            focus_refused: focus::Refused::default(),
         })
     }
 }

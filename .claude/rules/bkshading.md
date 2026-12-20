@@ -235,14 +235,17 @@ statuses) is in `docs/CONTRACT.md`.
   call `focus.set_camera` too.
 - One PUT runs, one waits, a newer one replaces the waiting one (`NewestSlot`, pure). The lane runs
   in its own task: a caller that hangs up never leaves the slot taken.
-- A focus timeout (300 ms) never calls `forget_link`; the read cycle (1 s) decides.
+- A focus timeout (300 ms) never calls `forget_link`; a state read or a shading write with no answer
+  (1 s) does, and then focus answers 503 until `link()` finds the camera again.
 - Never put focus into `SetRequest`. The old "a focus write during a take is unsafe" (issue 1238) had
   no technical reason behind it: it was a precaution against moving a live focus by accident.
 - The loopback check needs `ConnectInfo`: a router served without
   `into_make_service_with_connect_info` answers every focus request 403.
 - Tests `relay/tests/focus_74.rs`: the fake camera's `hold` (`"PUT /lens/focus"`) answers only when
   the test releases it, and one poll of a `put()` future = "it waits in the lane now"; with
-  `with_rest_timeout` / `with_focus_limits` no test depends on a runner's speed.
+  `with_rest_timeout` / `with_focus_limits` no test depends on a runner's speed. The log levels are
+  pinned in `relay/tests/focus_log_74.rs` (its own binary with ONE global subscriber, because the
+  camera call logs from a blocking thread; paused tokio time for the minute summary).
 - UNVERIFIED until the cam5 test on #74: 10 PUT/s for 5 min next to the grabber, and the camera's own
   latency while it serves an iris write or a read cycle.
 

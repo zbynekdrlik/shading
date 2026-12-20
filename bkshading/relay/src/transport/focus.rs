@@ -13,8 +13,8 @@
 //! correction sent after a stall would pull the focus wrong. Reads: callers that arrive while a
 //! camera GET runs share its answer.
 //!
-//! A focus failure never drops the camera link: [`FOCUS_TIMEOUT`] is far stricter than the read
-//! cycle's deadline, and the read cycle decides whether the camera is gone.
+//! A focus failure never drops the camera link: [`FOCUS_TIMEOUT`] is far stricter than the deadline
+//! of the session's own reads and writes, and those decide whether the camera is gone.
 
 use std::fmt;
 use std::sync::{Arc, Mutex};

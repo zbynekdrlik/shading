@@ -3,19 +3,26 @@
 //! Loopback only. The relay's API has no login on the rig LAN, and nothing but the box itself may
 //! move a live camera's focus. Every error answers JSON `{"error": text}`.
 
+use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use axum::body::Bytes;
+use axum::body::{to_bytes, Body};
 use axum::extract::{ConnectInfo, State};
 use axum::response::{IntoResponse, Json, Response};
 
 use super::{error_json, Backend, Shared};
 use crate::transport::focus::{valid_focus, FocusError, FocusLane, FocusPut};
 
-/// The last peer refused (`Some(None)` = one without an address), so a client on another machine
-/// is one WARN, not one per command.
-pub(super) type LastRefused = Arc<Mutex<Option<Option<IpAddr>>>>;
+/// The peers refused so far (`None` = one without an address), so a client on another machine is
+/// one WARN, not one per command.
+pub(super) type Refused = Arc<Mutex<HashSet<Option<IpAddr>>>>;
+
+/// How many refused machines are remembered (and named in the journal) per relay run.
+const MAX_REFUSED: usize = 64;
+
+/// The largest `PUT /api/focus` body read; a command is ~30 bytes.
+const MAX_BODY: usize = 1024;
 
 /// Whether a request's peer is this box itself. A request without a peer address is not. An IPv4
 /// client of an IPv6 socket shows as `::ffff:127.0.0.1`, hence the canonical form. Pure.
@@ -56,12 +63,11 @@ fn lane(
 ) -> Result<Arc<FocusLane>, (u16, &'static str)> {
     let peer = peer.map(|ConnectInfo(a)| a);
     if !from_this_box(peer) {
-        let ip = peer.map(|a| a.ip());
-        let mut last = s
+        let mut refused = s
             .focus_refused
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if last.replace(ip) != Some(ip) {
+        if refused.len() < MAX_REFUSED && refused.insert(peer.map(|a| a.ip())) {
             tracing::warn!(caller = ?peer, "/api/focus refused: only this box itself may use it");
         }
         return Err((403, "/api/focus answers only this box itself"));
@@ -85,11 +91,16 @@ fn failed(e: &FocusError) -> Response {
 pub(super) async fn put_focus(
     State(s): State<Shared>,
     peer: Option<ConnectInfo<SocketAddr>>,
-    body: Bytes,
+    body: Body,
 ) -> Response {
     let lane = match lane(&s, peer) {
         Ok(l) => l,
         Err((status, why)) => return error_json(status, why),
+    };
+    // Read only now: a stranger's body is never buffered.
+    let body = match to_bytes(body, MAX_BODY).await {
+        Ok(b) => b,
+        Err(e) => return error_json(422, &format!("the body cannot be read: {e}")),
     };
     let normalised = match parse_focus(&body) {
         Ok(n) => n,

@@ -479,6 +479,8 @@ fn a_bad_value_is_422_and_never_reaches_the_camera_74() {
         assert_eq!(code, 422, "{bad} {v}");
         assert!(v["error"].is_string(), "{v}");
     }
+    let big = format!(r#"{{"normalised": 0.5, "pad": "{}"}}"#, "x".repeat(2000));
+    assert_eq!(s.json("PUT", "/api/focus", &big).0, 422);
     assert!(cam.seen().is_empty(), "{:?}", cam.seen());
 }
 
