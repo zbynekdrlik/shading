@@ -181,6 +181,24 @@ async fn commands_are_debug_changes_one_line_and_a_minute_one_summary_74() {
         lines[0].contains(" assist_reads=9 assist_partial=2 assist_failed=5"),
         "{lines:#?}"
     );
+    // A focal length that fails: one line when it starts, one when it ends, whatever the peaking.
+    let zoom = "/lens/zoom".to_string();
+    cam.cam()
+        .get_override
+        .insert(zoom.clone(), (500, "busy".into()));
+    for _ in 0..2 {
+        assert!(lane.read_assist().await.is_ok());
+    }
+    let lines = journal.above_debug();
+    assert_eq!(lines.len(), 1, "{lines:#?}");
+    assert!(lines[0].contains("WARN") && lines[0].contains("focal length read"));
+    cam.cam().get_override.remove(&zoom);
+    assert!(lane.read_assist().await.is_ok());
+    let lines = journal.above_debug();
+    assert_eq!(lines.len(), 1, "{lines:#?}");
+    assert!(lines[0].contains("INFO") && lines[0].contains("focal length read"));
+    tokio::time::sleep(FOCUS_SUMMARY_PERIOD + Duration::from_secs(1)).await;
+    journal.take();
     // No use, no summary.
     tokio::time::sleep(FOCUS_SUMMARY_PERIOD * 3).await;
     assert_eq!(journal.take(), Vec::<String>::new());

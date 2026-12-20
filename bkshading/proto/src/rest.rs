@@ -253,11 +253,12 @@ pub struct Zoom {
 
 impl Zoom {
     /// The focal length as the key of the relay's lens memory: whole mm, `None` when absent or not
-    /// a positive finite number.
+    /// a finite number of at least 1 mm.
     pub fn focal_mm(&self) -> Option<i64> {
         self.focal_length
-            .filter(|f| f.is_finite() && *f > 0.0 && *f < 1e6)
-            .map(|f| f.round() as i64)
+            .map(f64::round)
+            .filter(|f| *f >= 1.0 && *f < 1e6)
+            .map(|f| f as i64)
     }
 }
 

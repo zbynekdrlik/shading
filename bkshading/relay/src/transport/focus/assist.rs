@@ -11,7 +11,7 @@ use bkshading_proto::rest::{FOCUS_ASSIST, MONITORING_DISPLAYS, ZOOM};
 
 use super::super::not_served;
 use super::super::rest::{RestClient, RestError};
-use super::{FocusError, FocusLane};
+use super::{flip, lock, log_flip, FocusError, FocusLane};
 
 /// Whether focus assist is on, per display the camera lists, and the focal length.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -91,15 +91,6 @@ fn read_display(client: &RestClient, name: &str) -> Result<bool, RestError> {
         .ok_or_else(|| RestError::Decode(format!("{path}: no enabled")))
 }
 
-/// The focal length is only a help, so any failure is `None` and never fails the answer (the
-/// client logs the request at debug).
-fn read_focal_mm(client: &RestClient) -> Option<i64> {
-    client
-        .get_json::<Zoom>(ZOOM)
-        .ok()
-        .and_then(|z| z.focal_mm())
-}
-
 impl FocusLane {
     /// Focus assist per display now (no read floor). Callers that arrive while a read runs share it.
     pub async fn read_assist(self: &Arc<Self>) -> Result<AssistRead, FocusError> {
@@ -109,6 +100,20 @@ impl FocusLane {
             |lane, out| lane.note_assist(out),
         )
         .await
+    }
+
+    /// The focal length is only a help: any failure is `None` and never fails the answer. One log
+    /// line per change between read and failed, because a silent `lens/zoom` slows every poll down;
+    /// a camera that does not serve it is no failure. Blocking.
+    fn read_focal_mm(&self, client: &RestClient) -> Option<i64> {
+        let read = client.get_json::<Zoom>(ZOOM);
+        let error = match &read {
+            Err(e) if !not_served(e) => Some(e.to_string()),
+            _ => None,
+        };
+        let flipped = flip(&mut lock(&self.log).focal_failing, error.is_some());
+        log_flip("focal length read", flipped, error);
+        read.ok().and_then(|z| z.focal_mm())
     }
 
     /// The display list (once per known camera), then one camera GET per display, then the focal
@@ -140,7 +145,7 @@ impl FocusLane {
                 })
                 .collect(),
         )?;
-        out.focal_mm = read_focal_mm(&client);
+        out.focal_mm = self.read_focal_mm(&client);
         Ok(out)
     }
 }

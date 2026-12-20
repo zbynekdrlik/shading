@@ -624,6 +624,7 @@ fn focus_assist_carries_the_focal_length_and_null_when_it_is_not_known_74() {
         (404, "no such endpoint"),
         (200, "{}"),
         (200, r#"{"focalLength":0}"#),
+        (200, r#"{"focalLength":0.3}"#),
         (200, "not json"),
     ] {
         cam.cam()
@@ -635,18 +636,19 @@ fn focus_assist_carries_the_focal_length_and_null_when_it_is_not_known_74() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_silent_lens_zoom_leaves_the_peaking_answer_74() {
-    let cam = FakeCamera::start(peaking());
+    let cam = FakeCamera::start(Cam {
+        focal_length: Some(108.0),
+        ..peaking()
+    });
     let session = session(&cam).with_focus_limits(Duration::from_secs(2), LONG);
     let session = blocking_found(&cam, session).await;
     hold(&cam, &format!("GET {ZOOM}"));
     let read = session.focus().read_assist().await.unwrap();
     release(&cam, &format!("GET {ZOOM}"));
     assert_eq!((read.displays.len(), read.unread.len()), (2, 0));
-    assert_eq!(read.focal_mm, None);
-    assert!(
-        session.focus().read_assist().await.is_ok(),
-        "the link stayed"
-    );
+    assert_eq!((read.focal_mm, cam.gets_of(ZOOM)), (None, 1));
+    let again = session.focus().read_assist().await.unwrap();
+    assert_eq!(again.focal_mm, Some(108), "the link stayed");
 }
 
 #[test]
