@@ -192,7 +192,7 @@ UseDomains=no
 | `lens/iris` | `{apertureStop, normalised, apertureNumber, continuousApertureAutoExposure}` | read + set, **set `apertureStop` only** (the other two answer 204 and do not move the iris, live on cam5); `normalised` is read as `params.irisRangePos` (v0.2.3) | `f-number` / `0x5007` |
 | `lens/iris/description` | `{controllable, apertureStop: {min, max}}` | read (the aperture grid's ends) | `f-number` choices |
 | `lens/focus` | `{normalised}` (0..1) | read; set only through the relay's `PUT /api/focus` (v0.2.40, shading#74), never by `PUT /api/params` | `d003` |
-| `lens/zoom` | `{focalLength, normalised}` | read only (v0.2.5): `focalLength` keys what the relay learns about the lens's aperture steps; a body without it is fine | — |
+| `lens/zoom` | `{focalLength, normalised}` | read only (v0.2.5): `focalLength` keys what the relay learns about the lens's aperture steps; a body without it is fine. Also read for `GET /api/focus-assist` (v0.2.41, shading#74) | — |
 | `system/format` | `{codec, frameRate, offSpeedFrameRate, min/maxOffSpeedFrameRate, recordResolution, …}` | read; set `{frameRate}` | `d006` / `d007` |
 | `system/supportedFormats` | `{supportedFormats: [{codecs, frameRates, recordResolution}]}` | read (the settable frame rates) | `d006` choices |
 | `monitoring/display` | `{displays: [name]}` | read only: once per camera link for the displays whose LUT state is read (v0.2.31, shading#47), and once more, repeated until it names a display, for `GET /api/focus-assist` (v0.2.40, shading#74) | — |
@@ -435,14 +435,19 @@ UseDomains=no
     without the read floor. Requests that arrive while that read runs share its answer, so a
     read that began before another client's PUT can still give the older position. While the
     lens moves the camera reports intermediate positions (read live on cam5 by autofocus).
-  - `GET /api/focus-assist` answers 200 `{"displays": {"LCD": true, "HDMI": false}, "unread": []}`:
+  - `GET /api/focus-assist` answers 200 `{"displays": {"LCD": true, "HDMI": false},
+    "unread": [], "focalLength": 162}`:
     whether focus assist (peaking) is on, per display the camera lists in `monitoring/display`. No
     read floor; requests that arrive while a read runs share it. The list is read once while the
     camera is known, then each display with its own request. **A display in `unread` was not read:
     its state is not known, never "off".** The displays are
     read one after another, so a camera that answers nothing takes up to 300 ms per display (plus
     300 ms for the list) to answer; a client needs a longer timeout than that. A request that joins
-    a running read can get a value read just before it. The relay never writes focus assist.
+    a running read can get a value read before it, up to one whole answer time old. The relay never writes focus assist.
+    - `focalLength` (since v0.2.41, additive): the current focal length in whole mm from
+      `lens/zoom`, read after the displays (up to 300 ms more). `null` = not known this time (not
+      served, no answer, no usable number), never a zoom change; it never fails the answer and is
+      never named in `unread`.
   - None of the three waits for a shading write (an iris press), for a state read or for each
     other.
   - The camera gets 300 ms per request. A value that waited longer than 300 ms is dropped, never sent.

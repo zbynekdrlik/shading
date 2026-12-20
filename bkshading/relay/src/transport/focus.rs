@@ -217,6 +217,7 @@ struct FocusLog {
     puts_failing: bool,
     reads_failing: bool,
     assist: AssistHealth,
+    focal_failing: bool,
 }
 
 type PutAnswer = Result<FocusPut, FocusError>;

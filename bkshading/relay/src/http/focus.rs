@@ -155,6 +155,7 @@ pub(super) async fn get_focus_assist(
         Ok(a) => Json(serde_json::json!({
             "displays": a.displays,
             "unread": a.unread,
+            "focalLength": a.focal_mm,
         }))
         .into_response(),
         Err(e) => failed(&e),
