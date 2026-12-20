@@ -242,6 +242,7 @@ statuses) is in `docs/CONTRACT.md`.
   (`Known.displays`, a `OnceLock` behind an `Arc`), so a newly found camera starts without one and a
   read begun on the old camera cannot fill it. Only a list that names a display is kept. A failed display goes
   into `unread`, never `false`: with the button's logic a false "off" would start autofocus.
+  `focalLength` (v0.2.41, `lens/zoom`, last request) is only a help: any failure is `null`, never an error.
 - Never put focus into `SetRequest`. The old "a focus write during a take is unsafe" (issue 1238) had
   no technical reason behind it: it was a precaution against moving a live focus by accident.
 - The loopback check needs `ConnectInfo`: a router served without

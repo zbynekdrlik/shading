@@ -573,6 +573,7 @@ fn a_switched_off_relay_is_503_and_asks_the_camera_nothing_74() {
 const LIST: &str = "/monitoring/display";
 const LCD: &str = "/monitoring/Main%20LCD/focusAssist";
 const HDMI: &str = "/monitoring/HDMI/focusAssist";
+const ZOOM: &str = "/lens/zoom";
 
 /// A camera with peaking on on its own screen and off on HDMI. One name needs encoding.
 fn peaking() -> Cam {
@@ -595,7 +596,7 @@ fn focus_assist_answers_every_display_and_lists_them_once_74() {
         assist(&s),
         (
             200,
-            json!({ "displays": { "Main LCD": true, "HDMI": false }, "unread": [] })
+            json!({ "displays": { "Main LCD": true, "HDMI": false }, "unread": [], "focalLength": null })
         )
     );
     // The button: no read floor, so the next call shows it.
@@ -603,6 +604,49 @@ fn focus_assist_answers_every_display_and_lists_them_once_74() {
     assert_eq!(assist(&s).1["displays"]["Main LCD"], false);
     assert_eq!((cam.gets_of(LIST), cam.gets_of(LCD)), (1, 2));
     assert!(cam.puts().is_empty(), "only a read");
+}
+
+#[test]
+fn focus_assist_carries_the_focal_length_and_null_when_it_is_not_known_74() {
+    let cam = FakeCamera::start(Cam {
+        focal_length: Some(161.6),
+        ..peaking()
+    });
+    let s = Served::start(RelayApi::new(found(&cam, session(&cam))), None);
+    assert_eq!(assist(&s).1["focalLength"], 162, "whole mm");
+    // A zoom shows on the next call: no read floor.
+    cam.cam().focal_length = Some(70.0);
+    assert_eq!(assist(&s).1["focalLength"], 70);
+    // Not read, or no usable number: not known. The peaking answer stays whole.
+    let whole = json!({ "displays": { "Main LCD": true, "HDMI": false }, "unread": [], "focalLength": null });
+    for answer in [
+        (500, "busy"),
+        (404, "no such endpoint"),
+        (200, "{}"),
+        (200, r#"{"focalLength":0}"#),
+        (200, "not json"),
+    ] {
+        cam.cam()
+            .get_override
+            .insert(ZOOM.into(), (answer.0, answer.1.into()));
+        assert_eq!(assist(&s), (200, whole.clone()), "{answer:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_silent_lens_zoom_leaves_the_peaking_answer_74() {
+    let cam = FakeCamera::start(peaking());
+    let session = session(&cam).with_focus_limits(Duration::from_secs(2), LONG);
+    let session = blocking_found(&cam, session).await;
+    hold(&cam, &format!("GET {ZOOM}"));
+    let read = session.focus().read_assist().await.unwrap();
+    release(&cam, &format!("GET {ZOOM}"));
+    assert_eq!((read.displays.len(), read.unread.len()), (2, 0));
+    assert_eq!(read.focal_mm, None);
+    assert!(
+        session.focus().read_assist().await.is_ok(),
+        "the link stayed"
+    );
 }
 
 #[test]
@@ -621,7 +665,7 @@ fn a_display_that_is_not_read_is_named_unread_never_off_74() {
         assist(&s),
         (
             200,
-            json!({ "displays": { "HDMI": false }, "unread": ["Main LCD"] })
+            json!({ "displays": { "HDMI": false }, "unread": ["Main LCD"], "focalLength": null })
         )
     );
     // Nothing read at all: an error, never an empty answer.
@@ -695,7 +739,7 @@ fn a_camera_found_again_has_its_displays_read_again_74() {
     assert!(session.read_state().online);
     assert_eq!(
         assist(&s).1,
-        json!({ "displays": { "HDMI": false }, "unread": [] })
+        json!({ "displays": { "HDMI": false }, "unread": [], "focalLength": null })
     );
 }
 

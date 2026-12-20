@@ -6,19 +6,21 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use bkshading_proto::rest::{focus_assist_path, FocusAssist, MonitoringDisplays};
-use bkshading_proto::rest::{FOCUS_ASSIST, MONITORING_DISPLAYS};
+use bkshading_proto::rest::{focus_assist_path, FocusAssist, MonitoringDisplays, Zoom};
+use bkshading_proto::rest::{FOCUS_ASSIST, MONITORING_DISPLAYS, ZOOM};
 
 use super::super::not_served;
 use super::super::rest::{RestClient, RestError};
 use super::{FocusError, FocusLane};
 
-/// Whether focus assist is on, per display the camera lists.
+/// Whether focus assist is on, per display the camera lists, and the focal length.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AssistRead {
     pub displays: BTreeMap<String, bool>,
     /// Displays whose read failed: not known, never "off".
     pub unread: Vec<String>,
+    /// `lens/zoom`, whole mm: autofocus takes the zoom out of the face size. `None` = not known.
+    pub focal_mm: Option<i64>,
 }
 
 pub(super) type AssistAnswer = Result<AssistRead, FocusError>;
@@ -89,6 +91,15 @@ fn read_display(client: &RestClient, name: &str) -> Result<bool, RestError> {
         .ok_or_else(|| RestError::Decode(format!("{path}: no enabled")))
 }
 
+/// The focal length is only a help, so any failure is `None` and never fails the answer (the
+/// client logs the request at debug).
+fn read_focal_mm(client: &RestClient) -> Option<i64> {
+    client
+        .get_json::<Zoom>(ZOOM)
+        .ok()
+        .and_then(|z| z.focal_mm())
+}
+
 impl FocusLane {
     /// Focus assist per display now (no read floor). Callers that arrive while a read runs share it.
     pub async fn read_assist(self: &Arc<Self>) -> Result<AssistRead, FocusError> {
@@ -100,7 +111,8 @@ impl FocusLane {
         .await
     }
 
-    /// The display list (once per known camera), then one camera GET per display. Blocking.
+    /// The display list (once per known camera), then one camera GET per display, then the focal
+    /// length. Blocking.
     fn get_assist(&self) -> AssistAnswer {
         let camera = self.camera()?;
         let client = RestClient::new(camera.addr, self.timeout);
@@ -119,7 +131,7 @@ impl FocusLane {
                 names
             }
         };
-        assemble(
+        let mut out = assemble(
             names
                 .into_iter()
                 .map(|name| {
@@ -127,7 +139,9 @@ impl FocusLane {
                     (name, read)
                 })
                 .collect(),
-        )
+        )?;
+        out.focal_mm = read_focal_mm(&client);
+        Ok(out)
     }
 }
 
