@@ -577,7 +577,14 @@ fn put(sh: &Shared, path: &str, body: Option<Value>) -> Response {
             Some(v) => cam.focus = v,
             None => return StatusCode::BAD_REQUEST.into_response(),
         },
+        // Live cam5 21.12.2026 (shading#79): 400 "Invalid format" unless all four are there.
         "/system/format" => match b.get("frameRate").and_then(Value::as_str) {
+            _ if ["codec", "recordResolution", "sensorResolution"]
+                .iter()
+                .any(|k| b.get(k).is_none()) =>
+            {
+                return (StatusCode::BAD_REQUEST, "Invalid format").into_response()
+            }
             Some(fr) if cam.frame_rates.iter().any(|r| r == fr) => cam.frame_rate = fr.to_string(),
             _ => return StatusCode::BAD_REQUEST.into_response(),
         },

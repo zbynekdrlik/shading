@@ -389,7 +389,7 @@ impl std::error::Error for FpsNotSettable {}
 /// One REST write. [`RestWrite::path`] is the endpoint; the relay builds the JSON body.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RestWrite {
-    /// `PUT system/format {"frameRate": <the camera's own string>}`.
+    /// `PUT system/format`: the camera's current format with this `frameRate` (its own string).
     FrameRate(String),
     /// `PUT lens/iris {"apertureStop": f}` — the camera snaps it to the lens's step.
     ApertureStop(f64),

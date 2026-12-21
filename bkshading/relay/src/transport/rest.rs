@@ -260,7 +260,8 @@ pub fn parse_response(raw: &[u8], eof: bool) -> Result<Option<HttpResponse>, Str
     }))
 }
 
-/// The JSON body of a write (`None` = a bodiless PUT, `doAuto`).
+/// The JSON body of a write (`None` = a bodiless PUT, `doAuto`). A frame rate is only the change:
+/// [`RestClient::write`] sends it inside the camera's whole format ([`format_body`]).
 pub fn write_body(w: &RestWrite) -> Option<String> {
     let v = match w {
         RestWrite::FrameRate(label) => serde_json::json!({ "frameRate": label }),
@@ -273,6 +274,28 @@ pub fn write_body(w: &RestWrite) -> Option<String> {
         RestWrite::AutoWhiteBalance => return None,
     };
     Some(v.to_string())
+}
+
+/// The body that changes only the frame rate of `format` (the camera's own `GET system/format`). The
+/// Pocket 4K at fw 9.8 answers 400 "Invalid format" unless all four fields are there (shading#79,
+/// live cam5 21.12.2026). `offSpeedEnabled` is never sent: the camera keeps it (shading#77).
+pub fn format_body(format: &serde_json::Value, label: &str) -> String {
+    let mut body = serde_json::Map::new();
+    for key in ["codec", "recordResolution", "sensorResolution"] {
+        if let Some(v) = format.get(key).filter(|v| !v.is_null()) {
+            body.insert(key.into(), v.clone());
+        }
+    }
+    body.insert("frameRate".into(), label.into());
+    serde_json::Value::Object(body).to_string()
+}
+
+/// A write that did not happen, and the request that failed: the `PUT` with the body that was sent,
+/// or the `GET` a frame-rate write starts with.
+#[derive(Debug)]
+pub struct WriteFailed {
+    pub error: RestError,
+    pub request: String,
 }
 
 /// A REST client for one camera address.
@@ -424,40 +447,57 @@ impl RestClient {
         Ok((read, missing))
     }
 
-    /// One planned write as a `PUT`, logged at info with its body, status and duration.
-    pub fn write(&self, w: &RestWrite) -> Result<(), RestError> {
+    /// One planned write as a `PUT`, logged at info with its body, status and duration. A frame rate
+    /// reads the format first, so nothing changed on the camera meanwhile is written back.
+    pub fn write(&self, w: &RestWrite) -> Result<(), WriteFailed> {
         let path = w.path();
-        let body = write_body(w);
+        let body = match w {
+            RestWrite::FrameRate(label) => match self.get_json::<serde_json::Value>(path) {
+                Ok(format) => Some(format_body(&format, label)),
+                Err(error) => {
+                    tracing::warn!(camera = %self.addr, path, %error, "frame rate not written: the camera's format was not read");
+                    let request = format!("GET {}{path}", rest::API_PREFIX);
+                    return Err(WriteFailed { error, request });
+                }
+            },
+            _ => write_body(w),
+        };
+        let body = body.as_deref();
+        let sent = body.unwrap_or_default();
         let started = Instant::now();
-        let result = self.request("PUT", path, body.as_deref());
+        let result = self.request("PUT", path, body);
         let duration_ms = started.elapsed().as_millis() as u64;
-        match result {
+        let error = match result {
             Ok(resp) if (200..300).contains(&resp.status) => {
                 tracing::info!(
-                    camera = %self.addr, path, body = body.as_deref().unwrap_or(""),
+                    camera = %self.addr, path, body = sent,
                     status = resp.status, duration_ms, "camera REST PUT"
                 );
-                Ok(())
+                return Ok(());
             }
             Ok(resp) => {
                 tracing::warn!(
-                    camera = %self.addr, path, body = body.as_deref().unwrap_or(""),
+                    camera = %self.addr, path, body = sent,
                     status = resp.status, duration_ms, answer = %body_tail(&resp.body),
                     "camera REST PUT refused"
                 );
-                Err(RestError::Status {
+                RestError::Status {
                     status: resp.status,
                     body: resp.body,
-                })
+                }
             }
             Err(e) => {
                 tracing::warn!(
-                    camera = %self.addr, path, body = body.as_deref().unwrap_or(""),
+                    camera = %self.addr, path, body = sent,
                     duration_ms, error = %e, "camera REST PUT failed"
                 );
-                Err(RestError::Transport(e))
+                RestError::Transport(e)
             }
-        }
+        };
+        Err(WriteFailed {
+            error,
+            request: format!("PUT {}{path} {sent}", rest::API_PREFIX),
+        })
     }
 }
 

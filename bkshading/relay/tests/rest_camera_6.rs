@@ -207,7 +207,15 @@ fn every_param_is_one_put_and_the_answer_is_the_read_back_6() {
     assert_eq!(
         cam.puts(),
         vec![
-            ("/system/format".into(), Some(json!({"frameRate": "50"}))),
+            (
+                "/system/format".into(),
+                Some(json!({
+                    "codec": "BRaw:Q0",
+                    "frameRate": "50",
+                    "recordResolution": { "width": 3840, "height": 2160 },
+                    "sensorResolution": { "width": 4096, "height": 2160 }
+                }))
+            ),
             ("/video/iso".into(), Some(json!({"iso": 800}))),
             ("/video/shutter".into(), Some(json!({"shutterSpeed": 100}))),
             (
@@ -709,6 +717,73 @@ fn requests_and_answers_are_plain_http11_6() {
     assert!(parse_response(b"HTTP/1.1 200", true).is_err());
     assert_eq!(decode_chunked(b"3\r\nabc\r\n").unwrap(), None);
     assert!(decode_chunked(b"zz\r\n").is_err());
+}
+
+#[test]
+fn a_frame_rate_write_carries_the_camera_s_format_of_that_moment_79() {
+    let cam = FakeCamera::start(Cam::default());
+    let s = Arc::new(session(&cam));
+    assert!(s.read_state().online);
+    // Changed on the camera after the last state read, with the HFR button on.
+    let now = |format: serde_json::Value| {
+        cam.cam()
+            .get_override
+            .insert("/system/format".into(), (200, format.to_string()));
+    };
+    let small = json!({ "width": 1920, "height": 1080 });
+    now(
+        json!({ "codec": "ProRes:HQ", "frameRate": "25", "offSpeedEnabled": true,
+        "offSpeedFrameRate": 60, "recordResolution": small, "sensorResolution": small }),
+    );
+    let fps = |fps| SetRequest {
+        fps: Some(fps),
+        ..Default::default()
+    };
+    applied(s.submit(&fps(50)).unwrap());
+    // The off-speed state is left to the camera (shading#77: autofocus reads a change as a press).
+    assert_eq!(
+        cam.puts(),
+        vec![(
+            "/system/format".to_string(),
+            Some(json!({ "codec": "ProRes:HQ", "frameRate": "50",
+                "recordResolution": small, "sensorResolution": small }))
+        )]
+    );
+}
+
+#[test]
+fn a_frame_rate_write_that_fails_names_the_request_that_failed_79() {
+    let cam = FakeCamera::start(Cam::default());
+    let s = Arc::new(session(&cam));
+    let fps = SetRequest {
+        fps: Some(50),
+        ..Default::default()
+    };
+    let refused = |answer: &str| {
+        // The rates are known from a whole state read; the format fails only after it.
+        assert!(s.read_state().online);
+        cam.cam().get_override.insert(
+            "/system/format".into(),
+            (if answer == "busy" { 500 } else { 200 }, answer.into()),
+        );
+        cam.clear_seen();
+        let e = s.submit(&fps).unwrap_err();
+        cam.cam().get_override.clear();
+        e.to_string()
+    };
+    // Not read: nothing is written.
+    let e = refused("busy");
+    assert!(
+        e.contains(" refused GET /control/api/v1/system/format: status 500: busy"),
+        "{e}"
+    );
+    assert!(cam.puts().is_empty(), "{:?}", cam.puts());
+    // A camera that reports only the codec: the PUT it refuses is named as it was sent.
+    let e = refused(r#"{"codec":"BRaw:Q0","frameRate":"60","recordResolution":null}"#);
+    assert!(
+        e.contains(r#" refused PUT /control/api/v1/system/format {"codec":"BRaw:Q0","frameRate":"50"}: status 400"#),
+        "{e}"
+    );
 }
 
 #[test]

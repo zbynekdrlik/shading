@@ -57,7 +57,8 @@ pub use reads::{
     MonoClock, DEFAULT_MIN_READ_INTERVAL_MS, MAX_MIN_READ_INTERVAL_MS,
 };
 pub use rest::{
-    parse_camera_addr, CameraAddr, RestClient, RestError, CAMERA_HTTP_PORT, REST_TIMEOUT,
+    parse_camera_addr, CameraAddr, RestClient, RestError, WriteFailed, CAMERA_HTTP_PORT,
+    REST_TIMEOUT,
 };
 
 /// The model the relay reports when the camera names itself nowhere (no `system/product`, no USB
@@ -942,7 +943,7 @@ impl CameraSession {
             "shading SET"
         );
         for w in &writes {
-            if let Err(e) = link.client.write(w) {
+            if let Err(WriteFailed { error: e, request }) = link.client.write(w) {
                 // A slider position past the end of a lens with no description (the default range
                 // 2.8..22 on an f/4 lens) may be refused as out of range: the camera did not take
                 // that value, which is `notApplied`, not a failed write.
@@ -963,13 +964,7 @@ impl CameraSession {
                 };
                 // The text stays as it was; the `RestError` rides along as the source, so the
                 // HTTP layer can name the reason (shading#17).
-                let msg = format!(
-                    "camera {} {what} PUT {}{} {}: {e}",
-                    link.client.addr,
-                    bkshading_proto::rest::API_PREFIX,
-                    w.path(),
-                    rest::write_body(w).unwrap_or_default()
-                );
+                let msg = format!("camera {} {what} {request}: {e}", link.client.addr);
                 return Err(rest::camera_err(e, msg));
             }
             log.count += 1;
@@ -1089,7 +1084,7 @@ impl CameraSession {
                 return Ok(None);
             };
             let w = RestWrite::ApertureStop(target);
-            if let Err(e) = link.client.write(&w) {
+            if let Err(WriteFailed { error: e, request }) = link.client.write(&w) {
                 // 400 = "out of range" (the manual): the target is past the end of the lens, which
                 // a firmware without `lens/iris/description` only finds out this way. The end of
                 // the lens, not an error.
@@ -1102,11 +1097,8 @@ impl CameraSession {
                     self.forget_link("an aperture probe got no answer");
                 }
                 let msg = format!(
-                    "camera {} refused the aperture step PUT {}{} {}: {e}",
-                    link.client.addr,
-                    bkshading_proto::rest::API_PREFIX,
-                    w.path(),
-                    rest::write_body(&w).unwrap_or_default()
+                    "camera {} refused the aperture step {request}: {e}",
+                    link.client.addr
                 );
                 return Err(rest::camera_err(e, msg));
             }
@@ -1185,7 +1177,7 @@ impl CameraSession {
         started: std::time::Instant,
     ) -> Result<Option<f64>> {
         let w = RestWrite::ApertureStop(next);
-        if let Err(e) = link.client.write(&w) {
+        if let Err(WriteFailed { error: e, request }) = link.client.write(&w) {
             if matches!(e, RestError::Status { status: 400, .. }) {
                 tracing::info!(
                     dir,
@@ -1200,11 +1192,8 @@ impl CameraSession {
                 self.forget_link("an aperture write got no answer");
             }
             let msg = format!(
-                "camera {} refused the aperture step PUT {}{} {}: {e}",
-                link.client.addr,
-                bkshading_proto::rest::API_PREFIX,
-                w.path(),
-                rest::write_body(&w).unwrap_or_default()
+                "camera {} refused the aperture step {request}: {e}",
+                link.client.addr
             );
             return Err(rest::camera_err(e, msg));
         }

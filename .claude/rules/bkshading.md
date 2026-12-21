@@ -108,7 +108,8 @@ the camera's USB-C CDC-NCM link (since v0.2.0, shading#6; before that over USB-P
   - `video/shutter` answers `shutterSpeed` (1/N) OR `shutterAngle` (degrees x100, 18000 = 180),
     per the camera's setup; write the same unit back (the exact listed angle for a listed denom);
   - `system/format frameRate` is a STRING (`"23.98"`, `"24"`, `"59.94"`); a write sends the
-    camera's own string from `system/supportedFormats` for the current codec + resolution;
+    camera's own string from `system/supportedFormats` for the current codec + resolution. The PUT
+    needs `codec`, `recordResolution` and `sensorResolution` too, else 400 "Invalid format" (#79);
   - `lens/focus` gives `normalised` only (wire `focusNorm`); `focusDistance` (PTP d003) stays `null`.
 - **Pure half** (`proto/src/rest.rs` types + paths, `proto/src/read.rs` assembly + `plan_writes`),
   tested in `proto/tests/rest_read_6.rs`. **Relay half** tested in `relay/tests/rest_camera_6.rs`
