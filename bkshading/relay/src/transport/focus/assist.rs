@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use bkshading_proto::rest::{focus_assist_path, FocusAssist, Format, MonitoringDisplays, Zoom};
+use bkshading_proto::rest::{focus_assist_path, FocusAssist, MonitoringDisplays, OffSpeed, Zoom};
 use bkshading_proto::rest::{FOCUS_ASSIST, FORMAT, MONITORING_DISPLAYS, ZOOM};
 use serde::de::DeserializeOwned;
 
@@ -159,7 +159,7 @@ impl FocusLane {
             .read_help::<Zoom>(&client, ZOOM, "focal length read", |l| &mut l.focal_failing)
             .and_then(|z| z.focal_mm());
         out.off_speed = self
-            .read_help::<Format>(&client, FORMAT, "off-speed read", |l| {
+            .read_help::<OffSpeed>(&client, FORMAT, "off-speed read", |l| {
                 &mut l.off_speed_failing
             })
             .and_then(|f| f.off_speed_enabled);

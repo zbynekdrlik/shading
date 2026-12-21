@@ -650,7 +650,7 @@ fn focus_assist_carries_the_off_speed_button_and_null_when_it_is_not_known_77() 
     let answer = |off_speed: Value| json!({ "displays": { "Main LCD": true, "HDMI": false }, "unread": [], "focalLength": 108, "offSpeed": off_speed });
     assert_eq!(assist(&s), (200, answer(json!(false))));
     // A press shows on the next call: no read floor.
-    format(200, r#"{"frameRate":"60","offSpeedEnabled":true}"#);
+    format(200, r#"{"frameRate":60,"offSpeedEnabled":true}"#);
     assert_eq!(assist(&s), (200, answer(json!(true))));
     // Not read, or without the field: not known, and the rest of the answer stays.
     for (status, body) in [
@@ -666,20 +666,28 @@ fn focus_assist_carries_the_off_speed_button_and_null_when_it_is_not_known_77() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_silent_lens_zoom_leaves_the_peaking_answer_74() {
+async fn a_silent_help_read_leaves_the_rest_of_the_answer_74_77() {
     let cam = FakeCamera::start(Cam {
         focal_length: Some(108.0),
         ..peaking()
     });
     let session = session(&cam).with_focus_limits(Duration::from_secs(2), LONG);
     let session = blocking_found(&cam, session).await;
-    hold(&cam, &format!("GET {ZOOM}"));
-    let read = session.focus().read_assist().await.unwrap();
-    release(&cam, &format!("GET {ZOOM}"));
-    assert_eq!((read.displays.len(), read.unread.len()), (2, 0));
-    assert_eq!((read.focal_mm, cam.gets_of(ZOOM)), (None, 1));
-    let again = session.focus().read_assist().await.unwrap();
-    assert_eq!(again.focal_mm, Some(108), "the link stayed");
+    for (path, focal_mm, off_speed) in [(ZOOM, None, Some(false)), (FORMAT, Some(108), None)] {
+        let asked = cam.gets_of(path);
+        hold(&cam, &format!("GET {path}"));
+        let read = session.focus().read_assist().await.unwrap();
+        release(&cam, &format!("GET {path}"));
+        assert_eq!((read.displays.len(), read.unread.len()), (2, 0), "{path}");
+        assert_eq!((read.focal_mm, read.off_speed), (focal_mm, off_speed));
+        assert_eq!(cam.gets_of(path), asked + 1);
+        let again = session.focus().read_assist().await.unwrap();
+        assert_eq!(
+            (again.focal_mm, again.off_speed),
+            (Some(108), Some(false)),
+            "the link stayed"
+        );
+    }
 }
 
 #[test]

@@ -277,6 +277,13 @@ pub struct Resolution {
     pub height: Option<i64>,
 }
 
+/// Only the HFR button of [`FORMAT`] (shading#77): a surprise in another field never hides it.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct OffSpeed {
+    pub off_speed_enabled: Option<bool>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Format {

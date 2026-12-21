@@ -451,7 +451,8 @@ UseDomains=no
       never named in `unread`.
     - `offSpeed` (since v0.2.42, additive, shading#77): `system/format offSpeedEnabled`, toggled by
       the camera's HFR button; `true` or `false`, read last (up to 300 ms more). `null` = not known
-      this time (not served, no answer, field missing), so compare only with the last known value.
+      this time (not served, an error, no answer, no usable field), so compare only with the last
+      known value. It is a state, not a press counter: two presses between two reads are not seen.
       It never fails the answer and is never named in `unread`. The relay never writes
       `offSpeedEnabled`. Its only write to `system/format` is `{frameRate}`, when the operator
       aligns the frame rate; whether the camera changes off-speed by itself then is not measured.
