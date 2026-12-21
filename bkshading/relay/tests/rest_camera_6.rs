@@ -207,7 +207,15 @@ fn every_param_is_one_put_and_the_answer_is_the_read_back_6() {
     assert_eq!(
         cam.puts(),
         vec![
-            ("/system/format".into(), Some(json!({"frameRate": "50"}))),
+            (
+                "/system/format".into(),
+                Some(json!({
+                    "codec": "BRaw:Q0",
+                    "frameRate": "50",
+                    "recordResolution": { "width": 3840, "height": 2160 },
+                    "sensorResolution": { "width": 4096, "height": 2160 }
+                }))
+            ),
             ("/video/iso".into(), Some(json!({"iso": 800}))),
             ("/video/shutter".into(), Some(json!({"shutterSpeed": 100}))),
             (
@@ -709,6 +717,46 @@ fn requests_and_answers_are_plain_http11_6() {
     assert!(parse_response(b"HTTP/1.1 200", true).is_err());
     assert_eq!(decode_chunked(b"3\r\nabc\r\n").unwrap(), None);
     assert!(decode_chunked(b"zz\r\n").is_err());
+}
+
+#[test]
+fn a_frame_rate_write_carries_the_camera_s_format_of_that_moment_79() {
+    let cam = FakeCamera::start(Cam::default());
+    let s = Arc::new(session(&cam));
+    let before = s.read_state().params.fps100;
+    // Changed on the camera after the last state read, with the HFR button on.
+    let now = |format: serde_json::Value| {
+        cam.cam()
+            .get_override
+            .insert("/system/format".into(), (200, format.to_string()));
+    };
+    let small = json!({ "width": 1920, "height": 1080 });
+    now(
+        json!({ "codec": "ProRes:HQ", "frameRate": "25", "offSpeedEnabled": true,
+        "offSpeedFrameRate": 60, "recordResolution": small, "sensorResolution": small }),
+    );
+    let fps = |fps| SetRequest {
+        fps: Some(fps),
+        ..Default::default()
+    };
+    applied(s.submit(&fps(50)).unwrap());
+    // The off-speed state is left to the camera (shading#77: autofocus reads a change as a press).
+    assert_eq!(
+        cam.puts(),
+        vec![(
+            "/system/format".to_string(),
+            Some(json!({ "codec": "ProRes:HQ", "frameRate": "50",
+                "recordResolution": small, "sensorResolution": small }))
+        )]
+    );
+    // A format that cannot be read: nothing is written, and the caller hears it.
+    cam.clear_seen();
+    cam.cam()
+        .get_override
+        .insert("/system/format".into(), (500, "busy".into()));
+    assert!(s.submit(&fps(50)).is_err());
+    assert!(cam.puts().is_empty(), "{:?}", cam.puts());
+    assert!(before.is_some());
 }
 
 #[test]
