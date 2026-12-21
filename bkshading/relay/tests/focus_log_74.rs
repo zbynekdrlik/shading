@@ -181,22 +181,27 @@ async fn commands_are_debug_changes_one_line_and_a_minute_one_summary_74() {
         lines[0].contains(" assist_reads=9 assist_partial=2 assist_failed=5"),
         "{lines:#?}"
     );
-    // A focal length that fails: one line when it starts, one when it ends, whatever the peaking.
-    let zoom = "/lens/zoom".to_string();
-    cam.cam()
-        .get_override
-        .insert(zoom.clone(), (500, "busy".into()));
-    for _ in 0..2 {
+    // A focal length or off-speed read that fails: one line when it starts, one when it ends,
+    // whatever the peaking.
+    for (path, what) in [
+        ("/lens/zoom", "focal length read"),
+        ("/system/format", "off-speed read"),
+    ] {
+        cam.cam()
+            .get_override
+            .insert(path.into(), (500, "busy".into()));
+        for _ in 0..2 {
+            assert!(lane.read_assist().await.is_ok());
+        }
+        let lines = journal.above_debug();
+        assert_eq!(lines.len(), 1, "{lines:#?}");
+        assert!(lines[0].contains("WARN") && lines[0].contains(what));
+        cam.cam().get_override.remove(path);
         assert!(lane.read_assist().await.is_ok());
+        let lines = journal.above_debug();
+        assert_eq!(lines.len(), 1, "{lines:#?}");
+        assert!(lines[0].contains("INFO") && lines[0].contains(what));
     }
-    let lines = journal.above_debug();
-    assert_eq!(lines.len(), 1, "{lines:#?}");
-    assert!(lines[0].contains("WARN") && lines[0].contains("focal length read"));
-    cam.cam().get_override.remove(&zoom);
-    assert!(lane.read_assist().await.is_ok());
-    let lines = journal.above_debug();
-    assert_eq!(lines.len(), 1, "{lines:#?}");
-    assert!(lines[0].contains("INFO") && lines[0].contains("focal length read"));
     tokio::time::sleep(FOCUS_SUMMARY_PERIOD + Duration::from_secs(1)).await;
     journal.take();
     // No use, no summary.

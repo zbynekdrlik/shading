@@ -574,6 +574,7 @@ const LIST: &str = "/monitoring/display";
 const LCD: &str = "/monitoring/Main%20LCD/focusAssist";
 const HDMI: &str = "/monitoring/HDMI/focusAssist";
 const ZOOM: &str = "/lens/zoom";
+const FORMAT: &str = "/system/format";
 
 /// A camera with peaking on on its own screen and off on HDMI. One name needs encoding.
 fn peaking() -> Cam {
@@ -596,7 +597,7 @@ fn focus_assist_answers_every_display_and_lists_them_once_74() {
         assist(&s),
         (
             200,
-            json!({ "displays": { "Main LCD": true, "HDMI": false }, "unread": [], "focalLength": null })
+            json!({ "displays": { "Main LCD": true, "HDMI": false }, "unread": [], "focalLength": null, "offSpeed": false })
         )
     );
     // The button: no read floor, so the next call shows it.
@@ -618,7 +619,7 @@ fn focus_assist_carries_the_focal_length_and_null_when_it_is_not_known_74() {
     cam.cam().focal_length = Some(70.0);
     assert_eq!(assist(&s).1["focalLength"], 70);
     // Not read, or no usable number: not known. The peaking answer stays whole.
-    let whole = json!({ "displays": { "Main LCD": true, "HDMI": false }, "unread": [], "focalLength": null });
+    let whole = json!({ "displays": { "Main LCD": true, "HDMI": false }, "unread": [], "focalLength": null, "offSpeed": false });
     for answer in [
         (500, "busy"),
         (404, "no such endpoint"),
@@ -632,6 +633,36 @@ fn focus_assist_carries_the_focal_length_and_null_when_it_is_not_known_74() {
             .insert(ZOOM.into(), (answer.0, answer.1.into()));
         assert_eq!(assist(&s), (200, whole.clone()), "{answer:?}");
     }
+}
+
+#[test]
+fn focus_assist_carries_the_off_speed_button_and_null_when_it_is_not_known_77() {
+    let cam = FakeCamera::start(Cam {
+        focal_length: Some(108.0),
+        ..peaking()
+    });
+    let s = Served::start(RelayApi::new(found(&cam, session(&cam))), None);
+    let format = |status: u16, body: &str| {
+        cam.cam()
+            .get_override
+            .insert(FORMAT.into(), (status, body.into()));
+    };
+    let answer = |off_speed: Value| json!({ "displays": { "Main LCD": true, "HDMI": false }, "unread": [], "focalLength": 108, "offSpeed": off_speed });
+    assert_eq!(assist(&s), (200, answer(json!(false))));
+    // A press shows on the next call: no read floor.
+    format(200, r#"{"frameRate":"60","offSpeedEnabled":true}"#);
+    assert_eq!(assist(&s), (200, answer(json!(true))));
+    // Not read, or without the field: not known, and the rest of the answer stays.
+    for (status, body) in [
+        (500, "busy"),
+        (404, "no such endpoint"),
+        (200, r#"{"frameRate":"60"}"#),
+        (200, "not json"),
+    ] {
+        format(status, body);
+        assert_eq!(assist(&s), (200, answer(Value::Null)), "{status} {body}");
+    }
+    assert!(cam.puts().is_empty(), "only a read");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -667,7 +698,7 @@ fn a_display_that_is_not_read_is_named_unread_never_off_74() {
         assist(&s),
         (
             200,
-            json!({ "displays": { "HDMI": false }, "unread": ["Main LCD"], "focalLength": null })
+            json!({ "displays": { "HDMI": false }, "unread": ["Main LCD"], "focalLength": null, "offSpeed": false })
         )
     );
     // Nothing read at all: an error, never an empty answer.
@@ -741,7 +772,7 @@ fn a_camera_found_again_has_its_displays_read_again_74() {
     assert!(session.read_state().online);
     assert_eq!(
         assist(&s).1,
-        json!({ "displays": { "HDMI": false }, "unread": [], "focalLength": null })
+        json!({ "displays": { "HDMI": false }, "unread": [], "focalLength": null, "offSpeed": false })
     );
 }
 
