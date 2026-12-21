@@ -6,14 +6,15 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use bkshading_proto::rest::{focus_assist_path, FocusAssist, MonitoringDisplays, Zoom};
-use bkshading_proto::rest::{FOCUS_ASSIST, MONITORING_DISPLAYS, ZOOM};
+use bkshading_proto::rest::{focus_assist_path, FocusAssist, MonitoringDisplays, OffSpeed, Zoom};
+use bkshading_proto::rest::{FOCUS_ASSIST, FORMAT, MONITORING_DISPLAYS, ZOOM};
+use serde::de::DeserializeOwned;
 
 use super::super::not_served;
 use super::super::rest::{RestClient, RestError};
-use super::{flip, lock, log_flip, FocusError, FocusLane};
+use super::{flip, lock, log_flip, FocusError, FocusLane, FocusLog};
 
-/// Whether focus assist is on, per display the camera lists, and the focal length.
+/// Whether focus assist is on, per display the camera lists, the focal length and the HFR button.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AssistRead {
     pub displays: BTreeMap<String, bool>,
@@ -21,6 +22,9 @@ pub struct AssistRead {
     pub unread: Vec<String>,
     /// `lens/zoom`, whole mm: autofocus takes the zoom out of the face size. `None` = not known.
     pub focal_mm: Option<i64>,
+    /// `system/format offSpeedEnabled` (#77): the cameraman's HFR button moves autofocus on to the
+    /// next face. `None` = not known.
+    pub off_speed: Option<bool>,
 }
 
 pub(super) type AssistAnswer = Result<AssistRead, FocusError>;
@@ -102,22 +106,28 @@ impl FocusLane {
         .await
     }
 
-    /// The focal length is only a help: any failure is `None` and never fails the answer. One log
-    /// line per change between read and failed, because a silent `lens/zoom` slows every poll down;
-    /// a camera that does not serve it is no failure. Blocking.
-    fn read_focal_mm(&self, client: &RestClient) -> Option<i64> {
-        let read = client.get_json::<Zoom>(ZOOM);
+    /// A value that is only a help beside the peaking: any failure is `None` and never fails the
+    /// answer. One log line per change between read and failed, because a silent endpoint slows every
+    /// poll down; a camera that does not serve it is no failure. Blocking.
+    fn read_help<T: DeserializeOwned>(
+        &self,
+        client: &RestClient,
+        path: &str,
+        what: &'static str,
+        failing: fn(&mut FocusLog) -> &mut bool,
+    ) -> Option<T> {
+        let read = client.get_json::<T>(path);
         let error = match &read {
             Err(e) if !not_served(e) => Some(e.to_string()),
             _ => None,
         };
-        let flipped = flip(&mut lock(&self.log).focal_failing, error.is_some());
-        log_flip("focal length read", flipped, error);
-        read.ok().and_then(|z| z.focal_mm())
+        let flipped = flip(failing(&mut lock(&self.log)), error.is_some());
+        log_flip(what, flipped, error);
+        read.ok()
     }
 
     /// The display list (once per known camera), then one camera GET per display, then the focal
-    /// length. Blocking.
+    /// length and the off-speed state. Blocking.
     fn get_assist(&self) -> AssistAnswer {
         let camera = self.camera()?;
         let client = RestClient::new(camera.addr, self.timeout);
@@ -145,7 +155,14 @@ impl FocusLane {
                 })
                 .collect(),
         )?;
-        out.focal_mm = self.read_focal_mm(&client);
+        out.focal_mm = self
+            .read_help::<Zoom>(&client, ZOOM, "focal length read", |l| &mut l.focal_failing)
+            .and_then(|z| z.focal_mm());
+        out.off_speed = self
+            .read_help::<OffSpeed>(&client, FORMAT, "off-speed read", |l| {
+                &mut l.off_speed_failing
+            })
+            .and_then(|f| f.off_speed_enabled);
         Ok(out)
     }
 }

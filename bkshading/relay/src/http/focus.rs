@@ -156,6 +156,7 @@ pub(super) async fn get_focus_assist(
             "displays": a.displays,
             "unread": a.unread,
             "focalLength": a.focal_mm,
+            "offSpeed": a.off_speed,
         }))
         .into_response(),
         Err(e) => failed(&e),
