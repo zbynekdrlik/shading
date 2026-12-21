@@ -723,7 +723,7 @@ fn requests_and_answers_are_plain_http11_6() {
 fn a_frame_rate_write_carries_the_camera_s_format_of_that_moment_79() {
     let cam = FakeCamera::start(Cam::default());
     let s = Arc::new(session(&cam));
-    let before = s.read_state().params.fps100;
+    assert!(s.read_state().online);
     // Changed on the camera after the last state read, with the HFR button on.
     let now = |format: serde_json::Value| {
         cam.cam()
@@ -749,14 +749,41 @@ fn a_frame_rate_write_carries_the_camera_s_format_of_that_moment_79() {
                 "recordResolution": small, "sensorResolution": small }))
         )]
     );
-    // A format that cannot be read: nothing is written, and the caller hears it.
-    cam.clear_seen();
-    cam.cam()
-        .get_override
-        .insert("/system/format".into(), (500, "busy".into()));
-    assert!(s.submit(&fps(50)).is_err());
+}
+
+#[test]
+fn a_frame_rate_write_that_fails_names_the_request_that_failed_79() {
+    let cam = FakeCamera::start(Cam::default());
+    let s = Arc::new(session(&cam));
+    let fps = SetRequest {
+        fps: Some(50),
+        ..Default::default()
+    };
+    let refused = |answer: &str| {
+        // The rates are known from a whole state read; the format fails only after it.
+        assert!(s.read_state().online);
+        cam.cam().get_override.insert(
+            "/system/format".into(),
+            (if answer == "busy" { 500 } else { 200 }, answer.into()),
+        );
+        cam.clear_seen();
+        let e = s.submit(&fps).unwrap_err();
+        cam.cam().get_override.clear();
+        e.to_string()
+    };
+    // Not read: nothing is written.
+    let e = refused("busy");
+    assert!(
+        e.contains(" refused GET /control/api/v1/system/format: status 500: busy"),
+        "{e}"
+    );
     assert!(cam.puts().is_empty(), "{:?}", cam.puts());
-    assert!(before.is_some());
+    // A camera that reports only the codec: the PUT it refuses is named as it was sent.
+    let e = refused(r#"{"codec":"BRaw:Q0","frameRate":"60","recordResolution":null}"#);
+    assert!(
+        e.contains(r#" refused PUT /control/api/v1/system/format {"codec":"BRaw:Q0","frameRate":"50"}: status 400"#),
+        "{e}"
+    );
 }
 
 #[test]
