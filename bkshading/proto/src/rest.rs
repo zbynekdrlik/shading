@@ -84,7 +84,8 @@ pub const FOCUS: &str = "/lens/focus";
 /// Not part of [`READ_ENDPOINTS`]: the relay GETs it on its own, and a body without it is fine.
 pub const ZOOM: &str = "/lens/zoom";
 /// `GET` `{codec, frameRate, offSpeedEnabled, offSpeedFrameRate, minOffSpeedFrameRate,
-/// maxOffSpeedFrameRate, recordResolution, sensorResolution}`; `PUT` `{frameRate}`.
+/// maxOffSpeedFrameRate, recordResolution, sensorResolution}`; `PUT` `{codec, frameRate,
+/// recordResolution, sensorResolution}` (shading#79).
 pub const FORMAT: &str = "/system/format";
 /// `GET` `{supportedFormats: [{codecs, frameRates, recordResolution, ...}]}`.
 pub const SUPPORTED_FORMATS: &str = "/system/supportedFormats";

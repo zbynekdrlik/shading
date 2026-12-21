@@ -260,7 +260,8 @@ pub fn parse_response(raw: &[u8], eof: bool) -> Result<Option<HttpResponse>, Str
     }))
 }
 
-/// The JSON body of a write (`None` = a bodiless PUT, `doAuto`).
+/// The JSON body of a write (`None` = a bodiless PUT, `doAuto`). A frame rate is only the change:
+/// [`RestClient::write`] sends it inside the camera's whole format ([`format_body`]).
 pub fn write_body(w: &RestWrite) -> Option<String> {
     let v = match w {
         RestWrite::FrameRate(label) => serde_json::json!({ "frameRate": label }),
@@ -273,6 +274,20 @@ pub fn write_body(w: &RestWrite) -> Option<String> {
         RestWrite::AutoWhiteBalance => return None,
     };
     Some(v.to_string())
+}
+
+/// The body that changes only the frame rate of `format` (the camera's own `GET system/format`). The
+/// Pocket 4K at fw 9.8 answers 400 "Invalid format" unless all four fields are there (shading#79,
+/// live cam5 21.12.2026). `offSpeedEnabled` is never sent: the camera keeps it (shading#77).
+pub fn format_body(format: &serde_json::Value, label: &str) -> String {
+    let mut body = serde_json::Map::new();
+    for key in ["codec", "recordResolution", "sensorResolution"] {
+        if let Some(v) = format.get(key).filter(|v| !v.is_null()) {
+            body.insert(key.into(), v.clone());
+        }
+    }
+    body.insert("frameRate".into(), label.into());
+    serde_json::Value::Object(body).to_string()
 }
 
 /// A REST client for one camera address.
@@ -424,10 +439,19 @@ impl RestClient {
         Ok((read, missing))
     }
 
-    /// One planned write as a `PUT`, logged at info with its body, status and duration.
+    /// One planned write as a `PUT`, logged at info with its body, status and duration. A frame rate
+    /// reads the format first, so nothing changed on the camera meanwhile is written back.
     pub fn write(&self, w: &RestWrite) -> Result<(), RestError> {
         let path = w.path();
-        let body = write_body(w);
+        let body = match w {
+            RestWrite::FrameRate(label) => {
+                let format = self.get_json::<serde_json::Value>(path).inspect_err(|e| {
+                    tracing::warn!(camera = %self.addr, path, error = %e, "frame rate not written: the camera's format was not read");
+                })?;
+                Some(format_body(&format, label))
+            }
+            _ => write_body(w),
+        };
         let started = Instant::now();
         let result = self.request("PUT", path, body.as_deref());
         let duration_ms = started.elapsed().as_millis() as u64;

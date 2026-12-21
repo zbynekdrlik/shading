@@ -193,7 +193,7 @@ UseDomains=no
 | `lens/iris/description` | `{controllable, apertureStop: {min, max}}` | read (the aperture grid's ends) | `f-number` choices |
 | `lens/focus` | `{normalised}` (0..1) | read; set only through the relay's `PUT /api/focus` (v0.2.40, shading#74), never by `PUT /api/params` | `d003` |
 | `lens/zoom` | `{focalLength, normalised}` | read only (v0.2.5): `focalLength` keys what the relay learns about the lens's aperture steps; a body without it is fine. Also read for `GET /api/focus-assist` (v0.2.41, shading#74) | — |
-| `system/format` | `{codec, frameRate, offSpeedFrameRate, min/maxOffSpeedFrameRate, recordResolution, …}` | read; set `{frameRate}`, never `offSpeedEnabled`. Its `offSpeedEnabled` is also read for `GET /api/focus-assist` (v0.2.42, shading#77) | `d006` / `d007` |
+| `system/format` | `{codec, frameRate, offSpeedFrameRate, min/maxOffSpeedFrameRate, recordResolution, …}` | read; set `{codec, frameRate, recordResolution, sensorResolution}` = the camera's own values with the new rate (v0.2.43, shading#79; before that `{frameRate}` alone, which the Pocket 4K refuses), never `offSpeedEnabled`. Its `offSpeedEnabled` is also read for `GET /api/focus-assist` (v0.2.42, shading#77) | `d006` / `d007` |
 | `system/supportedFormats` | `{supportedFormats: [{codecs, frameRates, recordResolution}]}` | read (the settable frame rates) | `d006` choices |
 | `monitoring/display` | `{displays: [name]}` | read only: once per camera link for the displays whose LUT state is read (v0.2.31, shading#47), and once more, repeated until it names a display, for `GET /api/focus-assist` (v0.2.40, shading#74) | — |
 | `monitoring/{display}/focusAssist` | `{enabled}` | read only, and only for `GET /api/focus-assist` (v0.2.40, shading#74); the name percent-encoded | — |
@@ -338,7 +338,6 @@ UseDomains=no
   fw 8.6 (cam3) answered every endpoint in the table above, and the iris walk landed on each of
   its 1/6-stop steps. The following come from Blackmagic's manual and are UNVERIFIED on a camera until the
   first live run:
-  - the `PUT system/format` body with `frameRate` alone;
   - `doAuto` (its read-back may still show the Kelvin from before auto WB finished);
   - `PUT video/shutter`;
   - the `supportedFormats` / `supportedShutters` shapes;
@@ -454,8 +453,8 @@ UseDomains=no
       this time (not served, an error, no answer, no usable field), so compare only with the last
       known value. It is a state, not a press counter: two presses between two reads are not seen.
       It never fails the answer and is never named in `unread`. The relay never writes
-      `offSpeedEnabled`. Its only write to `system/format` is `{frameRate}`, when the operator
-      aligns the frame rate; whether the camera changes off-speed by itself then is not measured.
+      `offSpeedEnabled`, and the camera keeps it when the operator aligns the frame rate (measured
+      on cam5, on and off).
   - None of the three waits for a shading write (an iris press), for a state read or for each
     other.
   - The camera gets 300 ms per request. A value that waited longer than 300 ms is dropped, never sent.
