@@ -1,6 +1,7 @@
 //! The panel's live state (fohmixer-ui's `store`): the cameras and the venue layout as the service
 //! pushes them, the connection, ARRANGE and its note. One [`Store`] per page, provided as context.
-//! `color_io` holds the colour wheels' writes (shading#83), `conn` the connection's pure rules, `net` the browser IO that feeds the store, `usage_io`
+//! `color_io` holds the colour wheels' writes (shading#83), `skin_io` the skin helper's (shading#85),
+//! `conn` the connection's pure rules, `net` the browser IO that feeds the store, `usage_io`
 //! the per-control usage recorder (shading#43), `lifecycle_io` the page-lifecycle log (shading#44).
 
 pub mod color_io;
@@ -10,6 +11,7 @@ pub mod look_io;
 pub mod net;
 pub mod presence_io;
 pub mod presets_io;
+pub mod skin_io;
 pub mod usage_io;
 
 use std::collections::BTreeMap;
@@ -17,6 +19,7 @@ use std::time::Duration;
 
 use bkshading_proto::layout::{hidden_count, LayoutDoc};
 use bkshading_proto::preset::{Preset, RecallAnswer};
+use bkshading_proto::skin::WhiteBalance;
 use bkshading_proto::wire::{Aggregate, CameraView, ServerMsg, TlsStatus};
 use leptos::prelude::*;
 
@@ -56,6 +59,10 @@ pub struct Store {
     pub color_for: RwSignal<Option<String>>,
     /// The colour writes under way, per camera (shading#83).
     colors: RwSignal<BTreeMap<String, Sender>>,
+    /// The camera whose skin helper is open (shading#85).
+    pub skin_for: RwSignal<Option<String>>,
+    /// Per camera the white balances before each applied proposal, the last one last (shading#85).
+    skin_undo: RwSignal<BTreeMap<String, Vec<WhiteBalance>>>,
     /// How the cards stand (shading#24), remembered per device.
     pub card_layout: RwSignal<CardLayout>,
     /// The colour mode for the room (shading#24), remembered per device.
@@ -95,6 +102,8 @@ impl Store {
             ble_connecting: RwSignal::new(None),
             color_for: RwSignal::new(None),
             colors: RwSignal::new(BTreeMap::new()),
+            skin_for: RwSignal::new(None),
+            skin_undo: RwSignal::new(BTreeMap::new()),
             card_layout: RwSignal::new(CardLayout::default()),
             theme_mode: RwSignal::new(ThemeMode::default()),
             tls: RwSignal::new(None),
@@ -137,6 +146,20 @@ impl Store {
     pub fn camera(&self, id: &str) -> Option<CameraView> {
         self.cameras
             .with(|c| c.iter().find(|c| c.id == id).cloned())
+    }
+
+    /// Opens or closes a camera's colour wheels; the two sheets share the bottom of the page.
+    pub fn toggle_colors(&self, id: String) {
+        self.skin_for.set(None);
+        self.color_for
+            .update(|c| *c = (c.as_ref() != Some(&id)).then_some(id));
+    }
+
+    /// Opens or closes a camera's skin helper.
+    pub fn toggle_skin(&self, id: String) {
+        self.color_for.set(None);
+        self.skin_for
+            .update(|c| *c = (c.as_ref() != Some(&id)).then_some(id));
     }
 
     /// The blocks to draw, each with whether it is a hidden camera's place in ARRANGE (tracked).

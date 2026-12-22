@@ -9,6 +9,7 @@ use crate::components::color::ColorWheels;
 use crate::components::control_info::ControlInfo;
 use crate::components::header::Header;
 use crate::components::presets::Presets;
+use crate::components::skin::SkinHelper;
 use crate::store::{conn, look_io, net, Store};
 
 /// The app.
@@ -49,7 +50,7 @@ pub fn App() -> impl IntoView {
     };
 
     view! {
-        <div class="app" class:with-colors=move || store.color_for.with(Option::is_some) data-testid="app" data-arrange=move || store.arrange.with(|a| a.is_on()).to_string()>
+        <div class="app" class:with-colors=move || store.color_for.with(Option::is_some) || store.skin_for.with(Option::is_some) data-testid="app" data-arrange=move || store.arrange.with(|a| a.is_on()).to_string()>
             <Header />
             <div
                 id="conn-banner"
@@ -74,6 +75,7 @@ pub fn App() -> impl IntoView {
             <BluetoothDialog />
             <Presets />
             <ColorWheels />
+            <SkinHelper />
         </div>
     }
 }

@@ -132,7 +132,7 @@ fn Sheet(id: String) -> impl IntoView {
 }
 
 /// Moves the keyboard focus to the element `selector` finds, without scrolling to it.
-fn focus(selector: &str) {
+pub(super) fn focus(selector: &str) {
     let found = document().query_selector(selector).ok().flatten();
     if let Some(el) = found.and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok()) {
         let calm = web_sys::FocusOptions::new();
