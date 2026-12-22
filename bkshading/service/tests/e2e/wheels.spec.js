@@ -539,6 +539,8 @@ for (const [where, size] of [["the desk", { width: 1600, height: 1000 }], ["a ph
 test("a typed number is written before the control that is touched next, also when the browser keeps the focus in the field, console clean (shading#83)", async ({ page, request }) => {
   const gate = consoleGate(page);
   await open(page, "cam4");
+  // The service has polled this test's state, not the one before it.
+  await expect.poll(() => rgb(page, "lift"), { timeout: 10000 }).toBe("R 0,000 · G 0,000 · B 0,000");
   const from = await count(request, "cam4");
   // An iPhone does not move the focus to a tapped button.
   await page.evaluate(() => document.addEventListener("mousedown", (e) => e.preventDefault(), true));

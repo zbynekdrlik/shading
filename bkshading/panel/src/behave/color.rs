@@ -258,10 +258,11 @@ pub fn percent(v: f64, (lo, hi): (f64, f64)) -> f64 {
     ((v - lo) / (hi - lo) * 100.0).clamp(0.0, 100.0)
 }
 
-/// A value as the panel shows it (Slovak decimal comma); never `-0,00`.
+/// A value as the panel shows it: always the three decimals that are written (a fine look lives in
+/// the third one, and the text keeps its length during a drag), a Slovak comma, never `-0,000`.
 pub fn number(v: f64) -> String {
-    let v = (v * 100.0).round() / 100.0 + 0.0;
-    format!("{v:.2}").replace('.', ",")
+    let v = round3(v) + 0.0;
+    format!("{v:.3}").replace('.', ",")
 }
 
 /// The wheel's red, green and blue for its `aria-valuetext`.
