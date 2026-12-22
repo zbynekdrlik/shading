@@ -15,6 +15,7 @@
 //! - `tls`: the service's HTTPS line in the top bar (shading#41);
 //! - `usage`: which events are a use of a control, and the queue posted to the service (shading#43);
 //! - `lifecycle`: the page's transitions queued for the service, and the stall check (shading#44);
+//! - `skin`: the skin helper's sentences and its drawn scope, in Slovak (shading#85);
 //! - `presence`: the panel's name and its beat (shading#68);
 //! - `presets`: the preset dialog's targets and the recall's result lines, in Slovak (shading#69).
 
@@ -32,6 +33,7 @@ pub mod presence;
 pub mod presets;
 pub mod preview;
 pub mod refusal;
+pub mod skin;
 pub mod slider;
 pub mod steppers;
 pub mod tls;

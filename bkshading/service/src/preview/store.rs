@@ -18,6 +18,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::skin::watch::SkinWatch;
+
 /// Wall-clock milliseconds since the Unix epoch: the clock `updated_ms` is stamped with and that
 /// freshness is judged against. A clock read before the epoch reads 0. A backward step after a
 /// put reads as age 0 (live), never as an underflow, and a forward step only shortens the frame's
@@ -64,6 +66,8 @@ pub struct PreviewStore {
     /// The service is switched off (shading#54): nobody's frames are wanted, every receiver
     /// disconnects.
     suspended: Arc<AtomicBool>,
+    /// The skin helper's measurements (shading#85), fed by the same workers.
+    skin: SkinWatch,
 }
 
 impl PreviewStore {
@@ -78,6 +82,11 @@ impl PreviewStore {
             demand_ms: Some(window_ms),
             ..Self::default()
         }
+    }
+
+    /// The skin helper's measurements of these previews (shading#85).
+    pub fn skin(&self) -> &SkinWatch {
+        &self.skin
     }
 
     /// The service is switched off (`true`) or on again (shading#54): while off no frame is

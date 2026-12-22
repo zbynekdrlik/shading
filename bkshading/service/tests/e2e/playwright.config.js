@@ -34,6 +34,9 @@ const BLE_SVC_PORT = 8779;
 // presets (presets.spec.js); the first stub also serves the tally.
 const PRESET_STUB_PORTS = [8772, 8773, 8774];
 const PRESET_SVC_PORT = 8775;
+// shading#85: the skin helper on the binary built without `ndi`, whose cameras show picture files.
+const SKIN_STUB_PORTS = [8776, 8789];
+const SKIN_SVC_PORT = 8777;
 const LAYOUT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "bkshading-e2e-layout-"));
 const layout = (name) => path.join(LAYOUT_DIR, `${name}.json`);
 // shading#43: each instance its own usage log (the default would be ONE file beside every layout).
@@ -41,6 +44,10 @@ const usage = (name) => path.join(LAYOUT_DIR, `${name}-usage.jsonl`);
 const BIN = process.env.BKSHADING_BIN;
 if (!BIN) {
   throw new Error("BKSHADING_BIN must point to the built bkshading service binary");
+}
+const PICTURE_BIN = process.env.BKSHADING_PICTURE_BIN;
+if (!PICTURE_BIN) {
+  throw new Error("BKSHADING_PICTURE_BIN must point to a bkshading built with --no-default-features");
 }
 const stub = path.resolve(__dirname, "..", "stub_relay.py");
 const config = path.resolve(__dirname, "e2e-config.toml");
@@ -50,6 +57,7 @@ const registerNextConfig = path.resolve(__dirname, "e2e-register-next-config.tom
 const freshConfig = path.resolve(__dirname, "e2e-fresh-config.toml");
 const bleConfig = path.resolve(__dirname, "e2e-ble-config.toml");
 const presetsConfig = path.resolve(__dirname, "e2e-presets-config.toml");
+const skinConfig = path.resolve(__dirname, "e2e-skin-config.toml");
 
 module.exports = defineConfig({
   testDir: ".",
@@ -126,6 +134,18 @@ module.exports = defineConfig({
     {
       command: `${BIN} --config ${presetsConfig} --layout-file ${layout("presets")} --usage-file ${usage("presets")}`,
       url: `http://127.0.0.1:${PRESET_SVC_PORT}/api/version`,
+      reuseExistingServer: false,
+      timeout: 30000,
+    },
+    ...SKIN_STUB_PORTS.map((port) => ({
+      command: `python3 ${stub} --port ${port} --apply-writes`,
+      url: `http://127.0.0.1:${port}/__recorded`,
+      reuseExistingServer: false,
+      timeout: 20000,
+    })),
+    {
+      command: `${PICTURE_BIN} --config ${skinConfig} --layout-file ${layout("skin")} --usage-file ${usage("skin")}`,
+      url: `http://127.0.0.1:${SKIN_SVC_PORT}/api/version`,
       reuseExistingServer: false,
       timeout: 30000,
     },

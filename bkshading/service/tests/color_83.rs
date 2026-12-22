@@ -91,6 +91,7 @@ async fn serve(address: &str, extra: &str) -> Rig {
         usage: bkshading::usage::UsageStore::memory(),
         lifecycle: bkshading::lifecycle::LifecycleLog::new(),
         presets: PresetStore::with_list(None, PresetList::default()),
+        skin_reference: Default::default(),
         presence: bkshading::presence::PresenceTable::new(),
         obs: bkshading::obs::ObsWatch::default(),
     };

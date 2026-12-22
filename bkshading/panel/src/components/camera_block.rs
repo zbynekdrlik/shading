@@ -23,6 +23,7 @@ use crate::behave::bluetooth::{link_line, Link, LINK_TITLE};
 use crate::behave::color::{OPEN_TEXT, OPEN_TITLE};
 use crate::behave::holds::WriteAnswer;
 use crate::behave::refusal::{header_reason, new_refusal_note, reason_text};
+use crate::behave::skin;
 use crate::behave::steppers::{Pane, Row, RowView, Steppers};
 use crate::components::arrange::Cover;
 use crate::components::control_info::warning;
@@ -187,6 +188,11 @@ pub fn CameraBlock(id: String) -> impl IntoView {
     let colors_open = Memo::new(move |_| {
         store
             .color_for
+            .with(|c| c.as_deref() == Some(&*id.get_value()))
+    });
+    let skin_open = Memo::new(move |_| {
+        store
+            .skin_for
             .with(|c| c.as_deref() == Some(&*id.get_value()))
     });
     let online = move || cam.with(|c| c.as_ref().is_some_and(is_online));
@@ -399,12 +405,24 @@ pub fn CameraBlock(id: String) -> impl IntoView {
                             aria-expanded=move || colors_open.get().to_string()
                             title=OPEN_TITLE
                             disabled=move || !online()
-                            on:click=move |_| {
-                                let me = id.get_value();
-                                store.color_for.update(|c| *c = (c.as_ref() != Some(&me)).then_some(me));
-                            }
+                            on:click=move |_| store.toggle_colors(id.get_value())
                         >
                             {OPEN_TEXT}
+                        </button>
+                    </Show>
+                    // shading#85: only for a camera with a picture to measure.
+                    <Show when=has_preview>
+                        <button
+                            type="button"
+                            class="farby"
+                            data-role="skin-open"
+                            aria-haspopup="dialog"
+                            aria-expanded=move || skin_open.get().to_string()
+                            title=skin::OPEN_TITLE
+                            disabled=move || !online()
+                            on:click=move |_| store.toggle_skin(id.get_value())
+                        >
+                            {skin::OPEN_TEXT}
                         </button>
                     </Show>
                 </div>

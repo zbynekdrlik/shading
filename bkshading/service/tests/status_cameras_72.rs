@@ -74,6 +74,7 @@ async fn serve(cfg: ServiceConfig) -> Svc {
         usage: bkshading::usage::UsageStore::memory(),
         lifecycle: bkshading::lifecycle::LifecycleLog::new(),
         presets: bkshading::presets::PresetStore::with_list(None, Default::default()),
+        skin_reference: Default::default(),
         presence: PresenceTable::new(),
         obs: ObsWatch::default(),
     };

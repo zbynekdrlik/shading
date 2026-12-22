@@ -39,11 +39,13 @@ use crate::presence::PresenceTable;
 use crate::presets::PresetStore;
 use crate::preview::store::{wall_clock_ms, PreviewStore};
 use crate::registry::{announced_address, valid_relay_id, Registration, RelayRegistry};
+use crate::skin::reference::ReferenceStore;
 use crate::usage::UsageStore;
 
 mod color;
 mod presence;
 mod presets;
+mod skin;
 
 pub use presence::viewer_beat;
 
@@ -73,6 +75,8 @@ pub struct AppState {
     pub lifecycle: LifecycleLog,
     /// The venue's shading presets (shading#69): `/api/presets`.
     pub presets: PresetStore,
+    /// The venue's skin reference (shading#85): `/api/skin/reference`.
+    pub skin_reference: ReferenceStore,
     /// The panels heard from (shading#68): `GET /api/panels`, `/api/status` `panels`.
     pub presence: PresenceTable,
     /// The named panels' machine OBS (shading#68): `/api/status` `panels.<name>.obs`.
@@ -111,6 +115,11 @@ pub fn router(state: AppState) -> Router {
         .route("/api/cameras/:id/ble/name", put(ble_name))
         .route("/api/cameras/:id/transport", put(set_transport))
         .route("/api/cameras/:id/preview.jpg", get(preview_jpg))
+        .route("/api/cameras/:id/skin", get(skin::get_skin))
+        .route(
+            "/api/skin/reference",
+            put(skin::put_reference).delete(skin::delete_reference),
+        )
         .route("/api/preview/viewer", post(presence::preview_viewer))
         .route("/api/panels", get(presence::get_panels))
         .route("/api/presets", get(presets::get_presets))

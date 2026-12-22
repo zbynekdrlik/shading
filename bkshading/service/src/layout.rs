@@ -14,6 +14,8 @@ use std::sync::{Arc, Mutex};
 use bkshading_proto::layout::{apply_put, LayoutDoc, LayoutPut, LayoutRefusal};
 use tokio::sync::watch;
 
+use crate::json_file::{self, Found};
+
 /// The default layout file name, next to the config file.
 pub const DEFAULT_LAYOUT_FILE: &str = "bkshading-layout.json";
 
@@ -73,47 +75,16 @@ pub enum Loaded {
 /// writes a fresh file. A file that cannot be read at all is [`Loaded::Unreadable`]: the operator's
 /// layout may still be in it, so it is never overwritten.
 pub fn load(path: &Path) -> Loaded {
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            tracing::info!(file = %path.display(), "layout: no file yet, number order (rev 0)");
-            return Loaded::Doc(LayoutDoc::default());
-        }
-        Err(e) => {
-            tracing::error!(
-                file = %path.display(),
-                error = %e,
-                "layout: file not readable; number order, saves kept in memory only so the file \
-                 is never overwritten (fix its permissions and restart)"
-            );
-            return Loaded::Unreadable;
-        }
-    };
-    // Bytes that are not UTF-8 are a broken document like any other (moved aside below).
-    match serde_json::from_slice::<LayoutDoc>(&bytes) {
-        Ok(doc) => {
-            tracing::info!(
-                file = %path.display(),
-                rev = doc.rev,
-                order = ?doc.order,
-                hidden = ?doc.hidden,
-                "layout: loaded"
-            );
+    match json_file::read::<LayoutDoc>(path, "layout") {
+        Found::Doc(doc) => {
+            tracing::info!(rev = doc.rev, order = ?doc.order, hidden = ?doc.hidden, "layout: loaded");
             Loaded::Doc(doc)
         }
-        Err(e) => {
-            let mut bad = path.as_os_str().to_owned();
-            bad.push(".bad");
-            let moved = std::fs::rename(path, &bad);
-            tracing::error!(
-                file = %path.display(),
-                error = %e,
-                moved_to = %PathBuf::from(&bad).display(),
-                moved_ok = moved.is_ok(),
-                "layout: file is not a layout document, moved aside; using number order"
-            );
+        Found::Nothing => {
+            tracing::info!("layout: number order (rev 0)");
             Loaded::Doc(LayoutDoc::default())
         }
+        Found::Unreadable => Loaded::Unreadable,
     }
 }
 
