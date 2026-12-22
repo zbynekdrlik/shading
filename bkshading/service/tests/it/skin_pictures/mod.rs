@@ -15,11 +15,11 @@ fn ppm(bytes: &[u8]) -> RawFrame {
 }
 
 pub fn collins() -> RawFrame {
-    ppm(include_bytes!("../fixtures/skin/collins.ppm"))
+    ppm(include_bytes!("../../fixtures/skin/collins.ppm"))
 }
 
 pub fn bluford() -> RawFrame {
-    ppm(include_bytes!("../fixtures/skin/bluford.ppm"))
+    ppm(include_bytes!("../../fixtures/skin/bluford.ppm"))
 }
 
 /// Every pixel times `gain`.

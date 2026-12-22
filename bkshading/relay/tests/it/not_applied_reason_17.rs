@@ -2,7 +2,7 @@
 //! write names its reason in the additive `x-bkshading-reason` header. Against the same fake
 //! camera as `rest_camera_6.rs` (the only replaced part).
 
-mod support;
+use crate::support;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

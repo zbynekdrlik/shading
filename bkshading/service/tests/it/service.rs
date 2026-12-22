@@ -547,8 +547,8 @@ fn camera_view_without_a_grab_never_offers_align_1402() {
 // The panel dist (served at /) carries the manifest, the service worker and the icons; these pin
 // their sources, which Trunk copies into the dist as they are.
 
-const PANEL_MANIFEST: &str = include_str!("../../panel/manifest.webmanifest");
-const PANEL_SW: &str = include_str!("../../panel/sw.js");
+const PANEL_MANIFEST: &str = include_str!("../../../panel/manifest.webmanifest");
+const PANEL_SW: &str = include_str!("../../../panel/sw.js");
 
 #[test]
 fn pwa_manifest_is_valid_standalone_1305() {
@@ -586,15 +586,15 @@ fn pwa_service_worker_has_no_cache_1305() {
 #[test]
 fn pwa_icons_are_png_and_favicon_is_svg_1305() {
     assert!(
-        include_bytes!("../../panel/icons/icon-192.png").starts_with(b"\x89PNG\r\n\x1a\n"),
+        include_bytes!("../../../panel/icons/icon-192.png").starts_with(b"\x89PNG\r\n\x1a\n"),
         "icon-192 is a PNG"
     );
     assert!(
-        include_bytes!("../../panel/icons/icon-512.png").starts_with(b"\x89PNG\r\n\x1a\n"),
+        include_bytes!("../../../panel/icons/icon-512.png").starts_with(b"\x89PNG\r\n\x1a\n"),
         "icon-512 is a PNG"
     );
     assert!(
-        include_str!("../../panel/icons/favicon.svg").contains("<svg"),
+        include_str!("../../../panel/icons/favicon.svg").contains("<svg"),
         "favicon is an SVG"
     );
 }

@@ -27,6 +27,13 @@ the camera's USB-C CDC-NCM link (since v0.2.0, shading#6; before that over USB-P
 `gphoto2` CLI). Shared crate `bkshading-proto` holds the wire types + the REST mapping. Owner architecture: issue 808 comments 5355836067 / 5356048130 /
 5356062847 (2026-08-20).
 
+**Rust integration tests (shading#88):** a new test file goes to `<crate>/tests/it/<file>.rs` with a
+`mod <file>;` line in `tests/it/main.rs` (one program per crate; without the line it never runs,
+`tests/python/test_rust_test_layout.py` checks). Run one file with `cargo test -p <crate> --test it
+<file>::`. They share ONE process: only a test that installs a tracing subscriber or changes the
+environment or the working directory stays directly under `tests/`, with the reason in its header
+(today `focus_log_74.rs`, `lifecycle_44.rs`).
+
 The full text of this rule is in `.claude/rules-reference/bkshading.md`, which is not loaded automatically: before you change this area, grep that file for the topic, or take the line number from the index, and read that section there.
 
 ## Index of the full text (line number: section)
@@ -37,7 +44,7 @@ The full text of this rule is in `.claude/rules-reference/bkshading.md`, which i
   - 85: **Finding it** (`transport/discover.rs`): every interface whose `device/driver` symlink ends in `cdc_ncm` AND whose `device/../idVendor` is…
   - 93: **The client** (`transport/rest.rs`): hand-written HTTP/1.1 over std `TcpStream` (the register path's no-client-crate rule, arm64 build…
   - 97: **Field facts** (Blackmagic's `RESTAPIforBlackmagicCameras.pdf` + live cam5): - only `PUT lens/iris {"apertureStop": x}` moves the iris…
-  - 107: **Pure half** (`proto/src/rest.rs` types + paths, `proto/src/read.rs` assembly + `plan_writes`), tested in `proto/tests/rest_read_6.rs`.
+  - 107: **Pure half** (`proto/src/rest.rs` types + paths, `proto/src/read.rs` assembly + `plan_writes`), tested in `proto/tests/it/rest_read_6.rs`.
   - 111: Aperture +/- = `apertureStep`, the relay walks the LENS (shading#6 v0.2.1, live cam5).
   - 162: **Writes:** `submit` plans on the cached read's basis inside the floor (else one real read), drains the FIFO, then does ONE full read-back…
   - 180: Not every firmware serves every endpoint (v0.2.2, live 6K fw 8.6 = SNV cam3).
@@ -59,7 +66,7 @@ The full text of this rule is in `.claude/rules-reference/bkshading.md`, which i
   - 470: Web pairing + the USB-C/Bluetooth switch from the panel (v0.2.24, owner ROZHODNUTÉ 14.12.2026: "vo webke zadáme heslo a bežíme").
   - 524: The connection redesign (v0.2.25, owner-approved mockup `docs/mockups/ble-connection-v1.html`, ROZHODNUTÉ 15.12.2026 on #45).
   - 592: **Write op (v0.2.22):** the camera drops a GATT write WITHOUT response (bluer's default `WriteOp::Command`); `write_control` sends…
-  - 594: **Tests** `relay/tests/ble_transport_45.rs`: a fake camera behind `BleLink` (the only replaced part) that behaves like the live one…
+  - 594: **Tests** `relay/tests/it/ble_transport_45.rs`: a fake camera behind `BleLink` (the only replaced part) that behaves like the live one…
 - 606: Values changed outside shading + the expected-shutter alert (shading#46, shading#47, v0.2.19)
 - 685: The panel: Leptos CSR at /, ARRANGE, the venue layout (shading#16 v0.2.7, switch + theme shading#24 v0.2.10)
   - 688: Since v0.2.10 the Leptos panel is the ONLY panel, at `/`
@@ -210,8 +217,8 @@ The full text of this rule is in `.claude/rules-reference/bkshading.md`, which i
   panel's `info_of` picks "Relay na Orange je vypnutý" from `state.offlineReason == relay-off`.
 - `PUT /api/state` caller = `ConnectInfo` peer: the relay `main` now serves with
   `into_make_service_with_connect_info`; a test router without it logs `caller=unknown`.
-- Tests: `relay/tests/rig_status_54.rs` (fake camera `seen()` count proves no read while off),
-  `service/tests/rig_status_54.rs` (counting stub relay + tally), panel E2E `theme.spec.js`
+- Tests: `relay/tests/it/rig_status_54.rs` (fake camera `seen()` count proves no read while off),
+  `service/tests/it/rig_status_54.rs` (counting stub relay + tally), panel E2E `theme.spec.js`
   "switched off in dcontroller".
 
 ## The PP grading notebook `win-grading-pp` (shading#44)

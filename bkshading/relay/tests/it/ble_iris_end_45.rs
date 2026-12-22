@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use bkshading_proto::wire::{NotAppliedReason, SetRequest};
 use bkshading_relay::transport::ble::BleLink;
 
-mod ble_cam_fake;
+use crate::ble_cam_fake;
 use ble_cam_fake::*;
 
 fn step(dir: i64) -> SetRequest {
@@ -303,7 +303,12 @@ fn a_set_on_a_new_link_waits_for_the_values_it_plans_on_45() {
         b.gap = Duration::from_millis(30);
     }
     cam.request_state().unwrap();
-    std::thread::sleep(Duration::from_millis(15)); // link up, ISO only
+    // Link up, ISO only. Waited for, not a fixed sleep: a loaded machine starts the camera's
+    // thread late, and a SET before the link is up is refused as offline.
+    let end = Instant::now() + Duration::from_secs(2);
+    while !s.read_state().online && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(1));
+    }
     let (_, st) = applied(
         s.submit(&SetRequest {
             tint: Some(5),

@@ -4,7 +4,7 @@
 //! venue's; nothing could tell. Against the fake camera of `rest_camera_6.rs` (the only replaced
 //! part).
 
-mod support;
+use crate::support;
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;

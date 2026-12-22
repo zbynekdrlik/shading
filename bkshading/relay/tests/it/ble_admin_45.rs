@@ -19,7 +19,7 @@ use bkshading_relay::admin::{
     PairFailure, ScannedDevice,
 };
 
-mod ble_fakes;
+use crate::ble_fakes;
 use ble_fakes::*;
 
 #[test]

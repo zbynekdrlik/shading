@@ -353,7 +353,7 @@ fn env_runtime_dir_is_searched_before_wellknown_dirs() {
 // one camera's routine reconnect destroy the SDK under every other live preview receiver.
 
 /// The real receiver source text (structural pins run without libndi).
-const NDI_SOURCE_SRC: &str = include_str!("../src/preview/ndi_source.rs");
+const NDI_SOURCE_SRC: &str = include_str!("../../src/preview/ndi_source.rs");
 
 #[test]
 fn ndi_connect_acquires_the_process_shared_runtime_never_a_per_connect_load() {

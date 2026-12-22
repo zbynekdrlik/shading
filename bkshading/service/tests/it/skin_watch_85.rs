@@ -1,7 +1,7 @@
 //! shading#85: when the skin helper measures (only while a panel asks, at most once a second),
 //! which readings count and whose face it follows; the stored reference; the routes.
 
-mod skin_pictures;
+use crate::skin_pictures;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
