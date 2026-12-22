@@ -238,11 +238,16 @@ fn every_param_is_one_put_and_the_answer_is_the_read_back_6() {
     // The read-back replaced the cache: the next poll inside the floor serves it, no new read.
     cam.clear_seen();
     assert_eq!(s.read_state().params.iso, Some(800));
-    assert!(
-        cam.seen().is_empty(),
-        "served from the cache: {:?}",
-        cam.seen()
+    // The recording has its own read (shading#87), and this is the first state since the start.
+    let paths: Vec<String> = cam.seen().into_iter().map(|s| s.path).collect();
+    assert_eq!(
+        paths,
+        ["/transports/0/record", "/media/workingset"],
+        "the parameters are served from the cache"
     );
+    cam.clear_seen();
+    assert_eq!(s.read_state().params.iso, Some(800));
+    assert_eq!(cam.seen().len(), 0, "all of it is served from the cache");
 }
 
 #[test]
