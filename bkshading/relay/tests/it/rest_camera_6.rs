@@ -2,7 +2,7 @@
 //! session, client and discovery against a local fake camera server (`support/`), the only part
 //! replaced: no camera, no gphoto2.
 
-mod support;
+use crate::support;
 
 use std::os::unix::fs::symlink;
 use std::sync::atomic::{AtomicU64, Ordering};

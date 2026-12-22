@@ -2,9 +2,10 @@
 //! second, so a command is a debug line, a failing or recovered path one line per change, and a
 //! minute of use one summary.
 //!
-//! ONE test in its own binary: the camera call logs from a blocking thread, so only a global
-//! subscriber sees every line.
+//! ONE test in its own binary, not in `tests/it/` (shading#88): the camera call logs from a blocking
+//! thread, so only a global subscriber sees every line, and a process has only one.
 
+#[path = "it/support/mod.rs"]
 mod support;
 
 use std::io::Write;

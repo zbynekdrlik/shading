@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use bkshading_proto::wire::{NotAppliedReason, SetRequest};
 use bkshading_relay::transport::ble::BleLink;
 
-mod ble_cam_fake;
+use crate::ble_cam_fake;
 use ble_cam_fake::*;
 
 fn step(dir: i64) -> SetRequest {

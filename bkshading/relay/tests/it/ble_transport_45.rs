@@ -10,7 +10,7 @@ use bkshading_proto::wire::{NotAppliedReason, OfflineReason, SetRequest};
 use bkshading_relay::http::{self, set_error_reason, set_error_status};
 use bkshading_relay::transport::ble::{BleSession, BleTiming};
 
-mod ble_cam_fake;
+use crate::ble_cam_fake;
 use ble_cam_fake::*;
 
 #[test]

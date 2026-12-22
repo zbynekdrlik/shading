@@ -2,7 +2,7 @@
 //! (`colorCorrection/*`) in a lane of its own, and switches the codec to Blackmagic RAW only when
 //! asked. Against the fake camera (the only replaced part).
 
-mod support;
+use crate::support;
 
 use std::io::{Read, Write};
 use std::sync::Arc;

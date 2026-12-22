@@ -1,7 +1,7 @@
 //! shading#85: the skin helper's pure half on real pictures: the face, its skin, the verdict, and
 //! that applying the proposals brings a wrong white balance back and stops there.
 
-mod skin_pictures;
+use crate::skin_pictures;
 
 use bkshading::preview::frame::RawFrame;
 use bkshading::preview::pattern::test_pattern_rgb;

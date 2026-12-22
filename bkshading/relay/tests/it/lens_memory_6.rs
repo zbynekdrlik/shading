@@ -9,7 +9,7 @@
 //! focal length: a press toward a learned end is refused at once, and `irisRangePos` reads 0 / 1
 //! there. These run the real session against the fake camera in `support/`.
 
-mod support;
+use crate::support;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};

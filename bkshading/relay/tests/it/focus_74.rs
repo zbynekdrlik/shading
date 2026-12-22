@@ -5,8 +5,8 @@
 //! A slow camera is the fake's `hold` (it answers when the test says so) and "the value waits now"
 //! is a first poll of its future, so nothing here guesses how long a loaded runner needs.
 
-mod ble_fakes;
-mod support;
+use crate::ble_fakes;
+use crate::support;
 
 use std::future::Future;
 use std::io::{Read, Write};

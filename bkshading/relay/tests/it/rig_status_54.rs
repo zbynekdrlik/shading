@@ -2,8 +2,8 @@
 //! health, machine, on/off) and `PUT /api/state`. Through the real router over a real socket, with
 //! the real camera session against the fake camera (`support/`) and a fake read-only root.
 
-mod ble_fakes;
-mod support;
+use crate::ble_fakes;
+use crate::support;
 
 use std::io::{Read, Write};
 use std::path::PathBuf;

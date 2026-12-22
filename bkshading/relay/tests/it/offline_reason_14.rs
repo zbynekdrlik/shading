@@ -2,7 +2,7 @@
 //! panel can tell the operator what to switch on. These run the real session, client and discovery
 //! against the fake camera server (`support/`) and a fake sysfs + lease tree.
 
-mod support;
+use crate::support;
 
 use std::os::unix::fs::symlink;
 

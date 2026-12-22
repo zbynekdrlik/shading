@@ -3,7 +3,7 @@
 //! `RelayState.outsideChanges`; a value the relay itself wrote never is. Against the fake camera of
 //! `rest_camera_6.rs` (the only replaced part).
 
-mod support;
+use crate::support;
 
 use std::sync::Arc;
 use std::time::Duration;

@@ -1,6 +1,11 @@
 //! shading#44: the panel lifecycle log in the service — `POST /api/panel/lifecycle` through the
 //! real router logs one INFO line per event and lists it at `GET /api/panel/lifecycle`; a garbage
 //! body is refused with 200 `{error}` and stores nothing; the list keeps the last 200.
+//!
+//! A program of its own, not in `tests/it/` (shading#88): these tests read the log through a
+//! subscriber of their own thread, but `tracing` remembers per PROCESS whether a log line is wanted.
+//! The line-budget warning is shared with the usage, presets and presence routes, so a test of those
+//! that reaches it first, on a thread without a subscriber, could switch it off here.
 
 use std::io::Write;
 use std::net::SocketAddr;

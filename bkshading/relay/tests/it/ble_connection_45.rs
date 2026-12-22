@@ -16,7 +16,7 @@ use bkshading_proto::bluetooth::{
 use bkshading_relay::admin::rootfs::RootMode;
 use bkshading_relay::admin::{decorate_scan, BleAdmin, BleRadio};
 
-mod ble_fakes;
+use crate::ble_fakes;
 use ble_fakes::*;
 
 const OTHER: &str = "7C:9E:BD:00:11:22";
