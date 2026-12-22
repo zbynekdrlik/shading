@@ -240,10 +240,10 @@ def test_the_check_reads_bluetoothds_main_pid_and_its_mount_namespace_45():
 
 
 def test_the_rules_describe_the_namespace_free_dropin_45():
-    sbc = _read(os.path.join(REPO, ".claude", "rules", "bkshading-sbc.md"))
+    sbc = _read(os.path.join(REPO, ".claude", "rules-reference", "bkshading-sbc.md"))
     assert "`ProtectSystem=no` `ProtectHome=no` `PrivateTmp=no`" in sbc
     assert "= `[Service]` `ProtectSystem=full`" not in sbc
-    main = _read(os.path.join(REPO, ".claude", "rules", "bkshading.md"))
+    main = _read(os.path.join(REPO, ".claude", "rules-reference", "bkshading.md"))
     assert "StateDirectory=bluetooth" in main
 
 
