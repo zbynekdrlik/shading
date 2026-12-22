@@ -1,0 +1,28 @@
+# bkshading service config for the shading#85 skin helper E2E (skin.spec.js), run by the binary
+# built WITHOUT `ndi`: only that build shows a picture file as a camera's preview
+# (`picture:<file>`, relative to this folder, where Playwright starts the service). The spec
+# writes the files as the camera would show them with the white balance of its stub relay.
+bind = "127.0.0.1:8777"
+
+[preview]
+reconnect_backoff_ms = 300
+
+[[camera]]
+id = "cam1"
+label = "Cam 1"
+transport = "cambox-relay"
+address = "127.0.0.1:8776"
+ndi_preview = "picture:.skin-cam1.ppm"
+
+[[camera]]
+id = "cam2"
+label = "Cam 2"
+transport = "cambox-relay"
+address = "127.0.0.1:8789"
+ndi_preview = "picture:.skin-cam2.ppm"
+
+[[camera]]
+id = "handheld"
+label = "Handheld"
+transport = "cambox-relay"
+address = "127.0.0.1:8789"

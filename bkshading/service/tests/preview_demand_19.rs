@@ -205,6 +205,7 @@ async fn service(previews: PreviewStore) -> SocketAddr {
         usage: bkshading::usage::UsageStore::memory(),
         lifecycle: bkshading::lifecycle::LifecycleLog::new(),
         presets: bkshading::presets::PresetStore::with_list(None, Default::default()),
+        skin_reference: Default::default(),
         presence: bkshading::presence::PresenceTable::new(),
         obs: bkshading::obs::ObsWatch::default(),
     };

@@ -11,6 +11,7 @@ use bkshading_proto::preset::PresetValues;
 use bkshading_proto::preset::{apply_delete, apply_save, Preset, PresetList, PresetRefusal};
 use std::collections::BTreeMap;
 
+use crate::json_file::{self, Found};
 use crate::layout::atomic_write;
 
 /// The default presets file name, beside the layout file.
@@ -49,33 +50,13 @@ pub enum Loaded {
 /// Reads the presets at `path`: no file = none; a file that is not a presets document is moved to
 /// `<file>.bad` (ERROR) and the venue starts with none; an unreadable file is [`Loaded::Unreadable`].
 pub fn load(path: &Path) -> Loaded {
-    let bytes = match std::fs::read(path) {
-        Ok(b) => b,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            tracing::info!(file = %path.display(), "presets: no file yet, no presets");
-            return Loaded::List(PresetList::default());
-        }
-        Err(e) => {
-            tracing::error!(file = %path.display(), error = %e,
-                "presets: file not readable; saves kept in memory only so the file is never \
-                 overwritten (fix its permissions and restart)");
-            return Loaded::Unreadable;
-        }
-    };
-    match serde_json::from_slice::<PresetList>(&bytes) {
-        Ok(list) => {
-            tracing::info!(file = %path.display(), presets = list.presets.len(), "presets: loaded");
+    match json_file::read::<PresetList>(path, "presets") {
+        Found::Doc(list) => {
+            tracing::info!(presets = list.presets.len(), "presets: loaded");
             Loaded::List(list)
         }
-        Err(e) => {
-            let mut bad = path.as_os_str().to_owned();
-            bad.push(".bad");
-            let moved = std::fs::rename(path, &bad);
-            tracing::error!(file = %path.display(), error = %e,
-                moved_to = %PathBuf::from(&bad).display(), moved_ok = moved.is_ok(),
-                "presets: file is not a presets document, moved aside; no presets");
-            Loaded::List(PresetList::default())
-        }
+        Found::Nothing => Loaded::List(PresetList::default()),
+        Found::Unreadable => Loaded::Unreadable,
     }
 }
 
