@@ -8,6 +8,9 @@
 //! with the reason in its header.
 
 mod bluetooth_45;
+mod chart_find_86;
+mod chart_pictures;
+mod chart_read_86;
 mod check_config;
 mod color_83;
 mod control_14;
