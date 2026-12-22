@@ -1,8 +1,13 @@
-# bkshading service config for the shading#85 skin helper E2E (skin.spec.js), run by the binary
+# bkshading service config for the shading#85 skin helper E2E (skin.spec.js) and the
+# grader's (grade.spec.js, shading#90), run by the binary
 # built WITHOUT `ndi`: only that build shows a picture file as a camera's preview
 # (`picture:<file>`, relative to this folder, where Playwright starts the service). The spec
 # writes the files as the camera would show them with the white balance of its stub relay.
 bind = "127.0.0.1:8777"
+
+# grade.spec.js (shading#90): the first stub's tally says who is in program.
+[tally]
+url = "http://127.0.0.1:8776/tally"
 
 [preview]
 reconnect_backoff_ms = 300

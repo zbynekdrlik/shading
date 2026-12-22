@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use bkshading_proto::skin::{SkinColor, SkinReport, SkinStatus};
+use bkshading_proto::skin::{SkinColor, SkinReading, SkinReport, SkinStatus};
 use leptos::ev;
 use leptos::html;
 use leptos::prelude::*;
@@ -17,6 +17,7 @@ use crate::behave::skin::{
     REFERENCE_CLEAR_TEXT, REFERENCE_TEXT, REFERENCE_TITLE, UNDO_TEXT,
 };
 use crate::components::color::focus;
+use crate::components::grade::{GradeDo, GradeLook, GradeModes, GradeSay, Grading};
 use crate::store::{net, skin_io, Store};
 
 /// The helper of the camera whose "Pleť" was pressed, or nothing.
@@ -39,8 +40,17 @@ fn Sheet(id: String) -> impl IntoView {
     let failure = RwSignal::new(None::<&'static str>);
     let busy = RwSignal::new(false);
 
+    // shading#90: the automatic grader of the same camera; while it is on, its texts and buttons
+    // take the place of the helper's.
+    let g = Grading::new(id, failure);
+    let graded = Memo::new(move |_| g.on());
+
     let asking = StoredValue::new(false);
     let ask = move || {
+        g.ask();
+        if graded.try_get_untracked().unwrap_or(true) {
+            return;
+        }
         if asking.try_get_value().unwrap_or(true) || !net::page_visible() {
             return;
         }
@@ -94,11 +104,26 @@ fn Sheet(id: String) -> impl IntoView {
         })
     };
     let status = move || {
-        let word = report.with(|r| r.as_ref().map(|r| serde_json::to_value(r.status)));
-        word.and_then(Result::ok)
-            .and_then(|v| v.as_str().map(str::to_string))
-            .unwrap_or_default()
+        report.with(|r| {
+            r.as_ref()
+                .map(|r| super::word(&r.status))
+                .unwrap_or_default()
+        })
     };
+    let reading = Memo::new(move |_| {
+        if graded.get() {
+            g.report.with(|r| r.as_ref()?.reading)
+        } else {
+            report.with(|r| r.as_ref()?.reading)
+        }
+    });
+    let target = Memo::new(move |_| {
+        if graded.get() {
+            g.report.with(|r| r.as_ref()?.target.map(|t| t.color))
+        } else {
+            report.with(|r| r.as_ref()?.target)
+        }
+    });
     let proposal =
         Memo::new(move |_| report.with(|r| cam.with(|c| applicable(r.as_ref(), c.as_ref()))));
     let back = Memo::new(move |_| store.skin_back(&id.get_value()));
@@ -175,16 +200,19 @@ fn Sheet(id: String) -> impl IntoView {
                 <span class="ctrouble" data-role="skin-trouble" role="status">{trouble}</span>
                 <button type="button" data-role="skin-close" on:click=move |_| close()>"Zavrieť"</button>
             </div>
+            <GradeModes g=g />
             <div class="sbody">
-                <Scope report=report />
-                <div class="ssay" role="status">
+                <Scope reading=reading target=target />
+                <div class="ssay gsay" role="status" hidden=move || !graded.get()><GradeSay g=g /></div>
+                <div class="sdo" hidden=move || !graded.get()><GradeDo g=g /></div>
+                <div class="ssay" role="status" hidden=graded>
                     <strong data-role="skin-headline">{move || shown(headline)}</strong>
                     <p data-role="skin-advice">{move || shown(advice)}</p>
                     <p class="sdim" data-role="skin-brightness">
                         {move || report.with(|r| brightness_text(r.as_ref().and_then(|r| r.reading.as_ref())))}
                     </p>
                 </div>
-                <div class="sdo">
+                <div class="sdo" hidden=graded>
                     <button
                         type="button"
                         class="sapply"
@@ -205,7 +233,8 @@ fn Sheet(id: String) -> impl IntoView {
                     </button>
                 </div>
             </div>
-            <div class="sref">
+            <div class="gmore" hidden=move || !graded.get()><GradeLook g=g /></div>
+            <div class="sref" hidden=graded>
                 <span data-role="skin-reference">{reference_line}</span>
                 <button
                     type="button"
@@ -232,9 +261,7 @@ fn Sheet(id: String) -> impl IntoView {
 /// The reading as a picture: the skin's place on a small vectorscope beside the target's, and the
 /// two colours next to each other.
 #[component]
-fn Scope(report: RwSignal<Option<SkinReport>>) -> impl IntoView {
-    let reading = Memo::new(move |_| report.with(|r| r.as_ref()?.reading));
-    let target = Memo::new(move |_| report.with(|r| r.as_ref()?.target));
+fn Scope(reading: Memo<Option<SkinReading>>, target: Memo<Option<SkinColor>>) -> impl IntoView {
     let at = |c: Option<SkinColor>| c.map(|c| place(&c));
     let point = move || at(reading.get().map(|r| r.color));
     let goal = move || at(target.get());

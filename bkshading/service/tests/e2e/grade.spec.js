@@ -1,0 +1,276 @@
+// @ts-check
+// shading#90: the automatic grader on the skin helper's instance (`skin-cameras.js`): the real
+// detector on picture files that follow the white balance of the stub relays.
+const { test, expect } = require("@playwright/test");
+const { consoleGate, neutraliseServiceWorker, waitForApp } = require("./next-helpers");
+const {
+  SVC,
+  STUBS,
+  role,
+  block,
+  button,
+  relay,
+  writes,
+  play,
+  setBalance,
+  stopPlaying,
+} = require("./skin-cameras");
+
+const wheel = (v) => ({ red: v, green: v, blue: v, luma: v });
+const corrector = (active) => ({
+  lift: wheel(0),
+  gamma: wheel(0),
+  gain: wheel(1),
+  offset: wheel(0),
+  contrast: { adjust: 1, pivot: 0.5 },
+  hue: 0,
+  saturation: 1,
+  lumaMix: 1,
+  active,
+});
+const color = async (request, id) => (await (await request.get(`${STUBS[id]}/api/state`)).json()).color;
+/** The writes since [`ready`]: a stub keeps those of earlier tests. */
+let earlier = 0;
+const sentTo = async (request) => (await writes(request, "cam1")).slice(earlier);
+const program = (request, pgm) => request.post(`${STUBS.cam1}/__tally`, { data: { pgm } });
+
+/** Both cameras with a relay at rest, cam1 with its corrector, cam2 in program. */
+async function ready(request, { raw = true, kelvin = 3800 } = {}) {
+  await request.post(`${STUBS.cam1}/__state`, { data: { color: corrector(raw) } });
+  await setBalance(request, "cam1", kelvin, 0);
+  await program(request, 2);
+  // A value the service reads only after the mode was pressed would count as a hand's.
+  await expect
+    .poll(async () => {
+      const seen = (await (await request.get(`${SVC}/api/cameras`)).json()).cameras.find((c) => c.id === "cam1");
+      return seen.state.params.kelvin;
+    })
+    .toBe(kelvin);
+  earlier = (await writes(request, "cam1")).length;
+}
+
+async function reset(request) {
+  for (const id of Object.keys(STUBS)) {
+    await request.put(`${SVC}/api/cameras/${id}/grade`, { data: { mode: "off", look: "film-warm", strength: 100 } });
+  }
+  await request.delete(`${SVC}/api/looks/${encodeURIComponent("Kázeň")}`);
+}
+
+test.beforeEach(async ({ page, request }) => {
+  test.setTimeout(180000);
+  await neutraliseServiceWorker(page);
+  await reset(request);
+  for (const url of Object.values(STUBS)) await request.post(`${url}/__reset`);
+});
+
+test.afterEach(async ({ request }) => {
+  await reset(request);
+  await stopPlaying();
+});
+
+async function open(page, mode) {
+  await page.goto(`${SVC}/`);
+  await waitForApp(page);
+  await expect(button(page, "cam1")).toBeEnabled({ timeout: 10000 });
+  await button(page, "cam1").click();
+  await expect(role(page, "skin")).toBeVisible();
+  await expect(role(page, "grade-mode-off")).toHaveAttribute("aria-pressed", "true");
+  if (mode) {
+    await role(page, `grade-mode-${mode}`).click();
+    await expect(role(page, `grade-mode-${mode}`)).toHaveAttribute("aria-pressed", "true");
+  }
+}
+
+const status = (page, word, timeout = 40000) =>
+  expect(role(page, "grade-headline")).toHaveAttribute("data-status", word, { timeout });
+
+test("a proposal says what it changes and why, one press writes it, undo gives it back, console clean (shading#90)", async ({ page, request }, info) => {
+  const gate = consoleGate(page);
+  await page.setViewportSize({ width: 1600, height: 1100 });
+  await ready(request);
+  play(request);
+  await open(page, "propose");
+  await status(page, "proposal");
+  await expect(role(page, "skin-apply")).toBeHidden();
+  await expect(role(page, "grade-headline")).toHaveText("Mám návrh.");
+  await expect(role(page, "grade-proposal")).toContainText("Farba pleti: Kelvin 3800 → ");
+  await expect(role(page, "grade-proposal")).toContainText("sýtosť 1 → 1,1");
+  await expect(button(page, "cam1")).toHaveText("Návrh");
+  await page.screenshot({ path: info.outputPath("grade-propose.png") });
+  expect(await sentTo(request)).toEqual([]);
+
+  await role(page, "grade-apply").click();
+  await expect.poll(async () => (await relay(request, "cam1")).kelvin).toBeGreaterThan(3800);
+  expect((await color(request, "cam1")).saturation).toBe(1.1);
+  expect((await sentTo(request)).length).toBe(1);
+  await expect(role(page, "grade-log")).toContainText("Použitý návrh.");
+
+  await role(page, "grade-undo").click();
+  await expect.poll(async () => (await relay(request, "cam1")).kelvin).toBe(3800);
+  expect((await color(request, "cam1")).saturation).toBe(1);
+  await expect(role(page, "grade-undo")).toBeDisabled();
+
+  // In program the same press asks first, and "no" writes nothing.
+  await program(request, 1);
+  await status(page, "proposal");
+  const before = (await sentTo(request)).length;
+  await role(page, "grade-apply").click();
+  await expect(role(page, "grade-question")).toHaveText("Kamera je v programe, zmenu uvidia všetci. Zapísať?");
+  await role(page, "grade-cancel").click();
+  await expect(role(page, "grade-question")).toBeHidden();
+  expect((await sentTo(request)).length).toBe(before);
+
+  // Every control of the sheet is its own in the usage log.
+  const bad = await role(page, "skin").evaluate((el) =>
+    [...el.querySelectorAll("button, select, input")].filter((b) => !b.getAttribute("data-role")).map((b) => b.outerHTML),
+  );
+  expect(bad).toEqual([]);
+  gate.assertClean();
+});
+
+test("automatic goes in small steps in program, also with the panel closed, a hand stops it, and one press puts the look back, console clean (shading#90)", async ({ page, request }, info) => {
+  const gate = consoleGate(page);
+  await page.setViewportSize({ width: 1600, height: 1100 });
+  await ready(request, { kelvin: 4100 });
+  await program(request, 1);
+  play(request);
+  await open(page, "auto");
+  await expect(button(page, "cam1")).toHaveText("Auto");
+  const count = async () => (await sentTo(request)).length;
+  await expect.poll(count, { timeout: 60000 }).toBeGreaterThan(0);
+  await expect(role(page, "grade-why")).toContainText("Kamera je v programe, preto idem po malých krokoch");
+  await expect(role(page, "grade-log")).toContainText("(v programe)");
+  await page.screenshot({ path: info.outputPath("grade-auto.png") });
+
+  // Nobody watches any more: the preview's viewers time out after 10 seconds.
+  await page.goto("about:blank");
+  await page.waitForTimeout(12000);
+  const alone = await count();
+  await expect.poll(count, { timeout: 40000 }).toBeGreaterThan(alone);
+  const sent = await sentTo(request);
+  for (const w of sent) {
+    expect([w.iso, w.shutter, w.apertureNorm, w.apertureStep, w.fps, w.autoWb].filter((v) => v != null)).toEqual([]);
+  }
+  const kelvins = [4100, ...sent.map((w) => w.kelvin).filter(Boolean)];
+  for (let i = 1; i < kelvins.length; i++) {
+    expect(Math.abs(1e6 / kelvins[i] - 1e6 / kelvins[i - 1])).toBeLessThanOrEqual(3.4);
+  }
+
+  // Somebody turns the kelvin on the camera itself.
+  await setBalance(request, "cam1", 6500, 0);
+  await expect.poll(async () => (await (await request.get(`${SVC}/api/grade`)).json()).cameras.cam1.status).toBe("paused");
+  const paused = await count();
+  await page.goto(`${SVC}/`);
+  await waitForApp(page);
+  await expect(button(page, "cam1")).toHaveText("Stojí");
+  await button(page, "cam1").click();
+  await expect(role(page, "grade-headline")).toHaveText("Stojím: niekto zmenil kameru ručne.");
+  await expect(role(page, "grade-why")).toContainText("Zmenené: Kelvin");
+  await page.waitForTimeout(12000);
+  expect(await count()).toBe(paused);
+
+  await role(page, "grade-resume").click();
+  await expect(role(page, "grade-resume")).toBeDisabled();
+  await expect(button(page, "cam1")).toHaveText("Auto");
+
+  await role(page, "grade-stop").click();
+  await expect(role(page, "grade-question")).toBeVisible();
+  // It is off already, whatever the answer.
+  await expect(role(page, "grade-mode-off")).toHaveAttribute("aria-pressed", "true");
+  await role(page, "grade-confirm").click();
+  // With the panel's own reason beside it, should the write not get there.
+  const restored = async () => [(await relay(request, "cam1")).kelvin, await role(page, "skin-trouble").textContent()];
+  await expect.poll(restored).toEqual([4800, ""]);
+  const look = await color(request, "cam1");
+  expect(look.contrast.adjust).toBe(1.1);
+  expect(look.gamma).toMatchObject({ red: 0.008, blue: -0.008 });
+  await expect(button(page, "cam1")).toHaveText("Pleť");
+  gate.assertClean();
+});
+
+test("without Blackmagic RAW it says so and changes only the white balance, a look is saved and chosen, console clean (shading#90)", async ({ page, request }) => {
+  const gate = consoleGate(page);
+  await page.setViewportSize({ width: 1600, height: 1100 });
+  await ready(request, { raw: false });
+  const light = play(request);
+  await open(page, "propose");
+  await status(page, "proposal");
+  await expect(role(page, "grade-proposal")).not.toContainText("sýtosť");
+
+  await role(page, "grade-look").selectOption({ label: "Prirodzený" });
+  await expect.poll(async () => (await (await request.get(`${SVC}/api/cameras/cam1/grade`)).json()).look).toBe("natural");
+  await role(page, "grade-strength").fill("40");
+  await expect(role(page, "grade-strength-text")).toHaveText("40 %");
+  await expect.poll(async () => (await (await request.get(`${SVC}/api/cameras/cam1/grade`)).json()).strength).toBe(40);
+
+  await status(page, "proposal");
+  await role(page, "grade-look-name").fill("Kázeň");
+  await role(page, "grade-look-save").click();
+  await expect(role(page, "grade-look").locator("option")).toHaveText(["Filmový teplý", "Prirodzený", "Kázeň"]);
+  await role(page, "grade-look").selectOption("Kázeň");
+  await role(page, "grade-strength").fill("100");
+  await status(page, "in-look");
+
+  light.cam1 = [0.25, 0.35, 1.1];
+  await status(page, "coloured-light");
+  await expect(role(page, "grade-headline")).toHaveText("Čakám: na tvár svieti farebné svetlo.");
+  await expect(role(page, "grade-apply")).toBeDisabled();
+
+  await role(page, "grade-look-delete").click();
+  await expect(role(page, "grade-look").locator("option")).toHaveText(["Filmový teplý", "Prirodzený"]);
+  await expect(role(page, "grade-look")).toHaveValue("film-warm");
+
+  // A camera that went away can still be read about and switched off.
+  await request.post(`${STUBS.cam1}/__state`, { data: { online: false } });
+  await status(page, "camera-offline");
+  await role(page, "skin-close").click();
+  await expect(button(page, "cam1")).toBeEnabled();
+  await button(page, "cam1").click();
+  await role(page, "grade-mode-off").click();
+  await expect(button(page, "cam1")).toHaveText("Pleť");
+  await expect(button(page, "cam1")).toBeDisabled();
+  await request.post(`${STUBS.cam1}/__state`, { data: { online: true } });
+  await expect(button(page, "cam1")).toBeEnabled({ timeout: 10000 });
+  gate.assertClean();
+});
+
+test("on a phone it fits without sideways scrolling and no text moves the buttons, console clean (shading#90)", async ({ page, request }, info) => {
+  const gate = consoleGate(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await ready(request);
+  const light = play(request, { cam1: [0, 0, 0] });
+  await open(page, "propose");
+  await status(page, "no-face");
+  const place = () =>
+    role(page, "skin").evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      const shown = [...el.querySelectorAll("button, p, strong, select, input, ul")].filter((c) => c.getClientRects().length);
+      const out = shown.filter((c) => {
+        const r = c.getBoundingClientRect();
+        return r.right > box.right + 0.5 || r.left < box.left - 0.5;
+      });
+      const top = (r) => {
+        const b = el.querySelector(`[data-role="${r}"]`).getBoundingClientRect();
+        return Math.round(b.top - box.top + el.scrollTop);
+      };
+      return { sideways: el.scrollWidth - el.clientWidth, out: out.length, apply: top("grade-apply"), look: top("grade-look") };
+    });
+  const start = await place();
+  expect(start).toMatchObject({ sideways: 0, out: 0 });
+  light.cam1 = [1, 1, 1];
+  await status(page, "proposal");
+  expect(await place()).toEqual(start);
+  await page.screenshot({ path: info.outputPath("grade-phone.png") });
+  await program(request, 1);
+  await page.waitForTimeout(1500);
+  await role(page, "grade-apply").click();
+  await expect(role(page, "grade-question")).toBeVisible();
+  expect(await place()).toEqual(start);
+  await role(page, "grade-cancel").click();
+  await role(page, "grade-mode-auto").click();
+  await expect(role(page, "grade-stop")).toBeVisible();
+  expect((await place()).sideways).toBe(0);
+  await role(page, "grade-log").scrollIntoViewIfNeeded();
+  await page.screenshot({ path: info.outputPath("grade-phone-auto.png") });
+  gate.assertClean();
+});

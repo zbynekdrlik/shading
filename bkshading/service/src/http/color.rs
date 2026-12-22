@@ -13,7 +13,7 @@ use bkshading_proto::preset::{has_tally_number, TallyKnowledge};
 use bkshading_proto::wire::Tally;
 
 use super::presets::tally_knowledge;
-use super::{post_client, push_camera_update, AppState};
+use super::{post_client, AppState};
 use crate::tally::camera_tally;
 
 /// Why the switch may not go to camera `id` now, by the tally. A camera the tally cannot name
@@ -46,9 +46,11 @@ pub(super) async fn raw_codec(
         return Json(RawCodecAnswer::refused(refusal)).into_response();
     }
     tracing::info!(id = %cam.id, client, "switch to Blackmagic RAW asked for");
+    let keys = vec![crate::grade::values::CODEC.to_string()];
+    state.grade.hand(&cam.id, keys, &client).await;
     let mut answer = state.agg.forward_raw_codec(cam).await;
     if let Some(relay_state) = answer.state.take() {
-        push_camera_update(&state, cam, *relay_state);
+        state.agg.publish_update(&state.live_tx, cam, *relay_state);
     }
     Json(answer).into_response()
 }

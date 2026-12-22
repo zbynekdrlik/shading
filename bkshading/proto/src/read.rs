@@ -265,6 +265,8 @@ pub fn params_and_caps(read: &RestRead) -> (ShadingParams, CameraCaps) {
         iris_range_pos: crate::mapping::iris_range_pos(
             read.iris.as_ref().and_then(|i| i.normalised),
         ),
+        // The relay reads the zoom apart, with its lens memory.
+        focal_mm: None,
     };
     // A firmware without `video/supportedISOs` (the 6K at fw 8.6) gets the standard Pocket list.
     let mut iso_choices: Vec<i64> = read

@@ -11,7 +11,7 @@ use axum::{
 
 use bkshading_proto::preset::TallyKnowledge;
 
-use super::{capped_body, post_client, push_camera_update, AppState};
+use super::{capped_body, post_client, AppState};
 use crate::aggregator::ForwardError;
 use crate::presets::PresetError;
 use crate::preview::store::wall_clock_ms;
@@ -158,6 +158,9 @@ pub(super) async fn recall_preset(
                     step.skipped,
                 );
             };
+            // shading#90: a recall is a hand's change.
+            let keys = crate::grade::values::keys_of(&write);
+            state.grade.hand(&cam.id, keys, "a preset").await;
             match state.agg.forward_set(cam, &write).await {
                 Ok(relay_state) => {
                     let not_applied = relay_state
@@ -165,7 +168,7 @@ pub(super) async fn recall_preset(
                         .map(|rs| not_applied_of(&write, &rs.not_applied))
                         .unwrap_or_default();
                     if let Some(rs) = relay_state {
-                        push_camera_update(&state, cam, rs);
+                        state.agg.publish_update(&state.live_tx, cam, rs);
                     }
                     RecallResult::written(&step.id, step.skipped, not_applied, step.rounded)
                 }

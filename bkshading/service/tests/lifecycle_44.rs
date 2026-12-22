@@ -1,6 +1,11 @@
 //! shading#44: the panel lifecycle log in the service — `POST /api/panel/lifecycle` through the
 //! real router logs one INFO line per event and lists it at `GET /api/panel/lifecycle`; a garbage
 //! body is refused with 200 `{error}` and stores nothing; the list keeps the last 200.
+//!
+//! A program of its own, not in `tests/it/` (shading#88): these tests read the log through a
+//! subscriber of their own thread, but `tracing` remembers per PROCESS whether a log line is wanted.
+//! A line first reached on a thread without a subscriber is switched off for the others too, so
+//! every test here installs one, which the tests of the other files do not.
 
 use std::io::Write;
 use std::net::SocketAddr;
@@ -73,6 +78,7 @@ async fn serve(lifecycle: LifecycleLog) -> SocketAddr {
         lifecycle,
         presets: bkshading::presets::PresetStore::with_list(None, Default::default()),
         skin_reference: Default::default(),
+        grade: Default::default(),
         presence: bkshading::presence::PresenceTable::new(),
         obs: bkshading::obs::ObsWatch::default(),
     };
@@ -231,6 +237,7 @@ async fn a_garbage_body_is_refused_with_200_and_stores_nothing() {
 
 #[test]
 fn the_list_keeps_the_last_200_events_oldest_first() {
+    let _guard = Captured::default().install();
     // 300 events from one client: past the 200-a-minute budget, so this log has a larger one.
     let log = LifecycleLog::with_budget(1_000);
     let events: Vec<_> = (0..150)
@@ -260,6 +267,7 @@ fn the_list_keeps_the_last_200_events_oldest_first() {
 
 #[test]
 fn an_event_sent_twice_is_stored_once_by_panel_and_seq() {
+    let _guard = Captured::default().install();
     let log = LifecycleLog::new();
     let first = log.record(
         &batch(
@@ -324,6 +332,7 @@ fn an_event_sent_twice_is_stored_once_by_panel_and_seq() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_resent_batch_through_the_router_answers_its_duplicates() {
+    let _guard = Captured::default().install();
     let addr = serve(LifecycleLog::new()).await;
     let http = reqwest::Client::new();
     let url = format!("http://{addr}{LIFECYCLE_URL}");
@@ -418,6 +427,7 @@ fn a_client_past_its_line_budget_has_the_rest_dropped_and_one_warn_per_window() 
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_body_over_64_kib_is_refused_with_200_too_large() {
+    let _guard = Captured::default().install();
     let log = LifecycleLog::new();
     let addr = serve(log.clone()).await;
     let http = reqwest::Client::new();
@@ -490,6 +500,7 @@ async fn a_newer_panels_kind_and_a_sleep_reach_the_journal_and_the_list() {
 /// another LAN host posting a live panel's seqs first must not silence that panel's real events.
 #[test]
 fn another_client_posting_a_panels_seqs_does_not_silence_that_panel() {
+    let _guard = Captured::default().install();
     let log = LifecycleLog::new();
     let spoof = log.record(
         &batch("p1", vec![seq_ev(LifecycleKind::Stall, 1)]),
@@ -510,6 +521,7 @@ fn another_client_posting_a_panels_seqs_does_not_silence_that_panel() {
 /// not trusted.
 #[test]
 fn a_tunnel_client_is_the_one_cloudflare_names_only_over_loopback() {
+    let _guard = Captured::default().install();
     use bkshading::client_budget::client_of;
     let loopback: SocketAddr = "127.0.0.1:40000".parse().unwrap();
     let lan: SocketAddr = "10.77.9.50:40000".parse().unwrap();
@@ -524,6 +536,7 @@ fn a_tunnel_client_is_the_one_cloudflare_names_only_over_loopback() {
 /// outage queue + the send in flight), so the panel's own replay after an outage is never cut.
 #[test]
 fn the_default_budget_takes_a_whole_beacon_after_an_outage() {
+    let _guard = Captured::default().install();
     let log = LifecycleLog::new();
     let full: Vec<_> = (1..=bkshading_proto::lifecycle::MAX_BATCH_EVENTS as u64)
         .map(|i| seq_ev(LifecycleKind::Visible, i))

@@ -73,6 +73,10 @@ pub struct ShadingParams {
     /// `#[serde(default)]` so an older relay still deserializes.
     #[serde(default)]
     pub iris_range_pos: Option<f64>,
+    /// The focal length in whole mm (shading#90, 0.2.46). READ-ONLY. A zoom moves the f-number by
+    /// itself; this tells it from a hand. `None` when the camera does not give it, or an older relay.
+    #[serde(default)]
+    pub focal_mm: Option<i64>,
 }
 
 /// The camera's own fine-grained value lists/ranges — the web UI rebuilds its ISO and

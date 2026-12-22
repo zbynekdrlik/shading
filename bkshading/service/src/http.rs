@@ -23,15 +23,16 @@ use bkshading_proto::bluetooth::{
 use bkshading_proto::layout::{LayoutDoc, LayoutPut};
 use bkshading_proto::rig::{parse_state, ChangeError, PowerState};
 use bkshading_proto::wire::{
-    Aggregate, NotAppliedReason, RelayState, ServerMsg, SetRequest, CAMERA_STATUS_HEADER,
+    Aggregate, NotAppliedReason, ServerMsg, SetRequest, CAMERA_STATUS_HEADER,
     NOT_APPLIED_REASON_HEADER,
 };
 use rust_embed::RustEmbed;
 use tokio::sync::watch;
 
-use crate::aggregator::{aggregate_with_camera_update, Aggregator, ForwardError};
+use crate::aggregator::{Aggregator, ForwardError};
 use crate::client_budget::{client_of, ClientBudget, CF_CLIENT_HEADER, MAX_POST_BODY_BYTES};
-use crate::config::{CameraConfig, ServiceConfig};
+use crate::config::ServiceConfig;
+use crate::grade::run::Grader;
 use crate::layout::{LayoutStore, SaveError};
 use crate::lifecycle::LifecycleLog;
 use crate::obs::ObsWatch;
@@ -43,11 +44,13 @@ use crate::skin::reference::ReferenceStore;
 use crate::usage::UsageStore;
 
 mod color;
+mod grade;
 mod presence;
 mod presets;
 mod skin;
 
 pub use presence::viewer_beat;
+pub use presets::tally_knowledge;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -77,6 +80,8 @@ pub struct AppState {
     pub presets: PresetStore,
     /// The venue's skin reference (shading#85): `/api/skin/reference`.
     pub skin_reference: ReferenceStore,
+    /// The automatic colour grader (shading#90): `/api/grade`, `/api/looks`.
+    pub grade: Grader,
     /// The panels heard from (shading#68): `GET /api/panels`, `/api/status` `panels`.
     pub presence: PresenceTable,
     /// The named panels' machine OBS (shading#68): `/api/status` `panels.<name>.obs`.
@@ -119,6 +124,17 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/skin/reference",
             put(skin::put_reference).delete(skin::delete_reference),
+        )
+        .route("/api/grade", get(grade::badges))
+        .route(
+            "/api/cameras/:id/grade",
+            get(grade::get_grade).put(grade::put_grade),
+        )
+        .route("/api/cameras/:id/grade/:press", post(grade::press))
+        .route("/api/looks", get(grade::get_looks))
+        .route(
+            "/api/looks/:name",
+            put(grade::put_look).delete(grade::delete_look),
         )
         .route("/api/preview/viewer", post(presence::preview_viewer))
         .route("/api/panels", get(presence::get_panels))
@@ -617,19 +633,26 @@ async fn cameras(State(state): State<AppState>) -> Json<Aggregate> {
 
 async fn set_params(
     State(state): State<AppState>,
+    peer: Option<ConnectInfo<std::net::SocketAddr>>,
     Path(id): Path<String>,
     Json(req): Json<SetRequest>,
 ) -> Response {
     let Some(cam) = state.config.cameras.iter().find(|c| c.id == id) else {
         return (StatusCode::NOT_FOUND, format!("no camera '{id}'")).into_response();
     };
+    // shading#90: every write of this route is a hand's change.
+    let by = peer.map_or_else(|| "unknown".to_string(), |ConnectInfo(a)| a.to_string());
+    state
+        .grade
+        .hand(&id, crate::grade::values::keys_of(&req), &by)
+        .await;
     match state.agg.forward_set(cam, &req).await {
         Ok(relay_state) => {
             // issue 1337: push an IMMEDIATE confirmation over the WS if the relay returned its
             // projected state, instead of waiting for the next ~2 s pump tick. Only THIS camera's
             // view is rebuilt + replaced in the current aggregate (no re-poll of every relay).
             if let Some(rs) = relay_state {
-                push_camera_update(&state, cam, rs);
+                state.agg.publish_update(&state.live_tx, cam, rs);
             }
             Json(serde_json::json!({ "ok": true })).into_response()
         }
@@ -785,22 +808,6 @@ pub fn forward_error_response(e: &anyhow::Error) -> Response {
         }
     }
     resp
-}
-
-/// Pushes an immediate single-camera update over the live WS channel (issue 1337): take the
-/// current aggregate, rebuild ONLY `cam`'s view from the relay-returned state, and republish. A
-/// no-op if the camera vanished from the config in between. The pump keeps publishing full
-/// snapshots on its own cadence; this just shortcuts the confirmation for a just-applied write.
-fn push_camera_update(state: &AppState, cam: &CameraConfig, relay_state: RelayState) {
-    // Under the channel's lock (shading#27): the pump's merge and this update never interleave.
-    state.live_tx.send_modify(|current| {
-        // shading#54: a write answered after the service went off must not bring a camera back
-        // into the off view.
-        if !state.agg.power().is_on() {
-            return;
-        }
-        *current = Arc::new(aggregate_with_camera_update(current, cam, relay_state));
-    });
 }
 
 /// `GET /api/cameras/:id/preview.jpg` — the camera's latest preview frame, served only while it

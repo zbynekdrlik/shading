@@ -314,6 +314,27 @@ impl Aggregator {
         });
     }
 
+    /// Pushes an immediate single-camera update over the live WS channel (issue 1337): rebuilds ONLY
+    /// `cam`'s view from the state the relay answered a write with, and republishes. A no-op if the
+    /// camera vanished from the config in between. The pump keeps publishing full snapshots on its
+    /// own cadence; this just shortcuts the confirmation of a just-applied write.
+    pub fn publish_update(
+        &self,
+        live_tx: &watch::Sender<Arc<Aggregate>>,
+        cam: &CameraConfig,
+        relay_state: RelayState,
+    ) {
+        // Under the channel's lock (shading#27): the pump's merge and this update never interleave.
+        live_tx.send_modify(|current| {
+            // shading#54: a write answered after the service went off must not bring a camera back
+            // into the off view.
+            if !self.power.is_on() {
+                return;
+            }
+            *current = Arc::new(aggregate_with_camera_update(current, cam, relay_state));
+        });
+    }
+
     /// Attaches the service's HTTPS state (shading#41): every later snapshot reports it.
     pub fn set_tls(&self, tls: Arc<crate::tls::TlsState>) {
         *self.tls.lock().unwrap_or_else(|e| e.into_inner()) = Some(tls);

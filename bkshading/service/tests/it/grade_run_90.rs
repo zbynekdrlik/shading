@@ -1,0 +1,1021 @@
+//! shading#90: the grader in the service, against a fake relay that keeps what is written: what
+//! automatic writes and when it pauses, that every press on a camera that may be on air needs a
+//! confirmation, the routes, and that the pictures are asked for only as long as they are needed.
+
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+
+use bkshading::aggregator::Aggregator;
+use bkshading::config::{CameraConfig, ServiceConfig};
+use bkshading::grade::run::{apply, tick, Grader, RETRY_MS};
+use bkshading::grade::store::GradeStore;
+use bkshading::http::{router, AppState};
+use bkshading::layout::LayoutStore;
+use bkshading::power::ServicePower;
+use bkshading::preview::decimate::Decimator;
+use bkshading::preview::frame::RawFrame;
+use bkshading::preview::source::PreviewSource;
+use bkshading::preview::store::{wall_clock_ms, Demand, PreviewStore, GRADE_DEMAND_MS};
+use bkshading::preview::worker::{run_source, RepeatGate};
+use bkshading::preview::PreviewConfig;
+use bkshading::registry::RelayRegistry;
+use bkshading::skin::detector::Face;
+use bkshading::skin::watch::Seen;
+use bkshading::tally::TallyState;
+use bkshading_proto::color::{ColorState, Contrast, Wheel};
+use bkshading_proto::grade::{
+    GradeEvent, GradeMode, GradeRefusal, GradeReport, GradeStatus, Picture,
+};
+use bkshading_proto::rig::PowerState;
+use bkshading_proto::skin::{SkinColor, SkinReading};
+use bkshading_proto::wire::{RelayState, SetRequest};
+use serde_json::{json, Value};
+
+type During = Box<dyn FnOnce() + Send>;
+
+/// The camera behind the relay, and every write that reached it.
+#[derive(Clone)]
+struct Relay {
+    state: Arc<Mutex<RelayState>>,
+    writes: Arc<Mutex<Vec<Value>>>,
+    /// The next writes fail.
+    broken: Arc<Mutex<bool>>,
+    /// So many of the next writes leave the kelvin as it is; the relay reads that back and names it.
+    stuck: Arc<Mutex<u32>>,
+    /// Somebody else's kelvin, written right behind the next write and in its answer already.
+    newer: Arc<Mutex<Option<i64>>>,
+    /// Runs at the next write.
+    during: Arc<Mutex<Option<During>>>,
+}
+
+fn camera(kelvin: i64, raw: bool) -> RelayState {
+    let mut s = RelayState::offline("0.2.46");
+    s.online = true;
+    s.params.kelvin = Some(kelvin);
+    s.params.tint = Some(0);
+    s.params.iso = Some(800);
+    s.params.shutter = Some(50);
+    s.params.aperture_av = Some(4.0);
+    s.color = Some(ColorState {
+        lift: Some(Wheel::all(0.0)),
+        gamma: Some(Wheel::all(0.0)),
+        gain: Some(Wheel::all(1.0)),
+        offset: Some(Wheel::all(0.0)),
+        contrast: Some(Contrast {
+            pivot: 0.5,
+            adjust: 1.0,
+        }),
+        hue: Some(0.0),
+        saturation: Some(1.0),
+        luma_mix: Some(1.0),
+        active: Some(raw),
+    });
+    s
+}
+
+impl Relay {
+    fn take(&self, body: Value) -> Option<Value> {
+        self.writes.lock().unwrap().push(body.clone());
+        if let Some(during) = self.during.lock().unwrap().take() {
+            during();
+        }
+        if *self.broken.lock().unwrap() {
+            return None;
+        }
+        let req: SetRequest = serde_json::from_value(body).unwrap();
+        let mut s = self.state.lock().unwrap();
+        let mut stuck = self.stuck.lock().unwrap();
+        s.not_applied.clear();
+        if *stuck > 0 && req.kelvin.is_some() {
+            *stuck -= 1;
+            s.not_applied.push("kelvin".into());
+        } else {
+            s.params.kelvin = req.kelvin.or(s.params.kelvin);
+        }
+        s.params.kelvin = self.newer.lock().unwrap().take().or(s.params.kelvin);
+        s.params.tint = req.tint.or(s.params.tint);
+        s.params.iso = req.iso.or(s.params.iso);
+        if let (Some(set), Some(c)) = (req.color, s.color.as_mut()) {
+            c.saturation = set.saturation.or(c.saturation);
+            if let (Some(k), Some(to)) = (c.contrast.as_mut(), set.contrast) {
+                k.adjust = to.adjust.unwrap_or(k.adjust);
+                k.pivot = to.pivot.unwrap_or(k.pivot);
+            }
+            for (wheel, to) in [
+                (&mut c.lift, set.lift),
+                (&mut c.gamma, set.gamma),
+                (&mut c.gain, set.gain),
+            ] {
+                if let (Some(w), Some(to)) = (wheel.as_mut(), to) {
+                    w.red = to.red.unwrap_or(w.red);
+                    w.green = to.green.unwrap_or(w.green);
+                    w.blue = to.blue.unwrap_or(w.blue);
+                    w.luma = to.luma.unwrap_or(w.luma);
+                }
+            }
+        }
+        Some(json!({ "applied": 1, "state": *s }))
+    }
+
+    async fn serve(kelvin: i64, raw: bool) -> (Self, String) {
+        use axum::routing::{get, put};
+        let relay = Relay {
+            state: Arc::new(Mutex::new(camera(kelvin, raw))),
+            writes: Arc::default(),
+            broken: Arc::default(),
+            stuck: Arc::default(),
+            newer: Arc::default(),
+            during: Arc::default(),
+        };
+        let (read, write) = (relay.clone(), relay.clone());
+        let app = axum::Router::new()
+            .route(
+                "/api/state",
+                get(move || async move { axum::Json(read.state.lock().unwrap().clone()) }),
+            )
+            .route(
+                "/api/params",
+                put(move |axum::Json(body): axum::Json<Value>| async move {
+                    write
+                        .take(body)
+                        .map(axum::Json)
+                        .ok_or(axum::http::StatusCode::BAD_GATEWAY)
+                }),
+            );
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        (relay, addr)
+    }
+
+    /// Somebody turns the kelvin at the camera; the service hears of it with its next poll.
+    fn turn_kelvin(&self, kelvin: i64) {
+        self.state.lock().unwrap().params.kelvin = Some(kelvin);
+    }
+
+    fn kelvin(&self) -> Option<i64> {
+        self.state.lock().unwrap().params.kelvin
+    }
+
+    fn written(&self) -> usize {
+        self.writes.lock().unwrap().len()
+    }
+}
+
+struct Rig {
+    addr: SocketAddr,
+    state: AppState,
+    cam: CameraConfig,
+    relay: Relay,
+    /// The time the grader is told; the previews' and the watch's too.
+    now: u64,
+    skin: SkinReading,
+    /// The service's on/off file.
+    _dir: tempfile::TempDir,
+}
+
+const TALLY: &str = "[tally]\nurl = \"http://127.0.0.1:9/state\"\n";
+
+impl Rig {
+    async fn new(kelvin: i64, raw: bool, extra: &str, grader: Grader) -> Rig {
+        let (relay, address) = Relay::serve(kelvin, raw).await;
+        let toml = format!(
+            "bind = \"127.0.0.1:0\"\n{extra}[[camera]]\nid = \"cam1\"\nlabel = \"Cam 1\"\n\
+             transport = \"cambox-relay\"\naddress = \"{address}\"\nndi_preview = \"X\"\n\
+             [[camera]]\nid = \"cam2\"\nlabel = \"Cam 2\"\ntransport = \"cambox-relay\"\n\
+             address = \"127.0.0.1:9\"\n"
+        );
+        let config = Arc::new(ServiceConfig::from_toml_str(&toml).unwrap());
+        let registry = RelayRegistry::new();
+        let dir = tempfile::tempdir().unwrap();
+        let power = ServicePower::open(Some(dir.path().join("state.json")));
+        let agg = Aggregator::with_registry("test", registry.clone()).unwrap();
+        let agg = Arc::new(agg.with_power(Arc::new(power)));
+        let previews = PreviewStore::on_demand(10_000);
+        let first = agg.snapshot(&config, &previews).await;
+        let (live_tx, live) = tokio::sync::watch::channel(Arc::new(first));
+        let state = AppState {
+            config: config.clone(),
+            agg,
+            previews,
+            live,
+            live_tx: Arc::new(live_tx),
+            registry,
+            layout: LayoutStore::with_doc(None, Default::default()),
+            usage: bkshading::usage::UsageStore::memory(),
+            lifecycle: bkshading::lifecycle::LifecycleLog::new(),
+            presets: bkshading::presets::PresetStore::with_list(None, Default::default()),
+            skin_reference: Default::default(),
+            grade: grader,
+            presence: bkshading::presence::PresenceTable::new(),
+            obs: bkshading::obs::ObsWatch::default(),
+        };
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let app = router(state.clone());
+        tokio::spawn(async move {
+            axum::serve(l, app.into_make_service_with_connect_info::<SocketAddr>())
+                .await
+                .unwrap()
+        });
+        Rig {
+            addr,
+            state,
+            cam: config.cameras[0].clone(),
+            relay,
+            now: wall_clock_ms(),
+            // Paler and bluer than the look: it wants a higher kelvin.
+            skin: SkinReading {
+                color: SkinColor {
+                    hue: 112.0,
+                    saturation: 0.10,
+                },
+                brightness: 0.58,
+            },
+            _dir: dir,
+        }
+    }
+
+    async fn call(&self, method: &str, path: &str, body: Value) -> (u16, Value) {
+        let r = reqwest::Client::new()
+            .request(
+                method.parse().unwrap(),
+                format!("http://{}{path}", self.addr),
+            )
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        let status = r.status().as_u16();
+        let text = r.text().await.unwrap();
+        (status, serde_json::from_str(&text).unwrap_or(Value::Null))
+    }
+
+    async fn set(&self, body: Value) {
+        let (status, v) = self.call("PUT", "/api/cameras/cam1/grade", body).await;
+        assert!(status == 200 && v.get("error").is_none(), "{v}");
+    }
+
+    async fn report(&self) -> GradeReport {
+        let (_, v) = self
+            .call("GET", "/api/cameras/cam1/grade", Value::Null)
+            .await;
+        serde_json::from_value(v).unwrap()
+    }
+
+    async fn press(&self, what: &str, confirm: bool) -> Value {
+        let path = format!("/api/cameras/cam1/grade/{what}");
+        self.call("POST", &path, json!({ "confirm": confirm }))
+            .await
+            .1
+    }
+
+    /// Runs `work` and cuts to camera 1 while it waits for its first file write. For a runtime with
+    /// one blocking thread: it is held until the cut.
+    async fn cut_during<T>(&self, work: impl std::future::Future<Output = T>) -> T {
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let held = tokio::task::spawn_blocking(move || wait.recv());
+        let cut = async move {
+            self.in_program(1);
+            go.send(()).unwrap();
+        };
+        let (done, ()) = tokio::join!(work, cut);
+        held.await.unwrap().unwrap();
+        done
+    }
+
+    /// The pump's poll of the relay.
+    async fn poll(&self) {
+        let s = &self.state;
+        let next = s.agg.snapshot(&s.config, &s.previews).await;
+        s.live_tx.send_replace(Arc::new(next));
+    }
+
+    /// This rig's face in the picture of `now`.
+    fn see(&self) {
+        self.state.previews.put("cam1", vec![1], self.now);
+        let skin = self.skin;
+        let face = Face {
+            x: 100.0,
+            y: 100.0,
+            width: 60.0,
+            height: 80.0,
+        };
+        let picture = Picture {
+            black: 0.02,
+            middle: 0.3,
+            white: 0.9,
+            clipped_black: 0.0,
+            clipped_white: 0.0,
+            saturation: 0.1,
+            shadows: None,
+            midtones: None,
+            highlights: None,
+        };
+        let watch = self.state.previews.skin();
+        watch.look_with("cam1", self.now, |_| Seen {
+            faces: Ok(vec![face]),
+            skin: Ok(skin),
+            face: Some((face, true)),
+            picture: Some(picture),
+        });
+    }
+
+    /// `seconds` of the service with that face.
+    async fn run(&mut self, seconds: u64) {
+        for _ in 0..seconds {
+            self.now += 1_000;
+            self.see();
+            tick(&self.state, &self.cam, self.now).await;
+        }
+    }
+
+    /// The same while a panel shows the grader.
+    async fn watched(&mut self, seconds: u64) {
+        for _ in 0..seconds {
+            bkshading::grade::run::report(&self.state, "cam1", self.now);
+            self.run(1).await;
+        }
+    }
+
+    fn in_program(&self, pgm: u64) {
+        self.state.agg.set_tally(Some(TallyState {
+            pgm,
+            pvw: 0,
+            obs_connected: true,
+        }));
+    }
+}
+
+fn error(word: &str) -> Value {
+    json!({ "error": word })
+}
+
+#[tokio::test]
+async fn automatic_writes_small_steps_of_white_balance_and_the_corrector_and_logs_them() {
+    let mut rig = Rig::new(4500, true, "", Grader::default()).await;
+    rig.set(json!({ "mode": "auto" })).await;
+    rig.run(60).await;
+    let writes = rig.relay.writes.lock().unwrap().clone();
+    assert!((2..=6).contains(&writes.len()), "{writes:?}");
+    for w in &writes {
+        let set = w.as_object().unwrap().iter().filter(|(_, v)| !v.is_null());
+        let mut keys = set.map(|(k, _)| k.as_str());
+        assert!(
+            keys.all(|k| ["kelvin", "tint", "color"].contains(&k)),
+            "{w}"
+        );
+    }
+    let first = writes[0]["kelvin"].as_i64().unwrap();
+    assert!((4550..=4600).contains(&first), "{first}");
+    // With no tally the camera counts as on air, and the panel says that nobody knows.
+    let report = rig.report().await;
+    assert!(report.on_air.is_none() && report.corrector == Some(true));
+    assert_eq!(report.status, GradeStatus::Correcting);
+    let steps: Vec<_> = report
+        .log
+        .iter()
+        .filter(|l| l.event == GradeEvent::Step)
+        .collect();
+    assert_eq!(steps.len(), writes.len());
+    assert!(steps
+        .iter()
+        .all(|l| l.on_air.is_none() && !l.changes.is_empty()));
+    let badges = rig.call("GET", "/api/grade", Value::Null).await.1;
+    assert_eq!(
+        badges["cameras"],
+        json!({ "cam1": { "mode": "auto", "status": "correcting" } })
+    );
+}
+
+#[tokio::test]
+async fn off_air_it_goes_there_in_one_step() {
+    let mut rig = Rig::new(4500, true, TALLY, Grader::default()).await;
+    rig.in_program(2);
+    rig.set(json!({ "mode": "auto" })).await;
+    rig.run(14).await;
+    let writes = rig.relay.writes.lock().unwrap().clone();
+    assert!(!writes.is_empty());
+    assert!(writes[0]["kelvin"].as_i64().unwrap() > 4800);
+    assert_eq!(writes[0]["color"]["saturation"], 1.1);
+}
+
+#[tokio::test]
+async fn a_hand_change_from_anywhere_pauses_it_until_somebody_resumes() {
+    // At the camera itself, on the panel or a Stream Deck, by a preset, and the codec switch.
+    for way in ["body", "iris", "panel", "same", "codec"] {
+        let mut rig = Rig::new(4500, true, TALLY, Grader::default()).await;
+        rig.set(json!({ "mode": "auto" })).await;
+        rig.run(30).await;
+        assert!(rig.relay.written() > 0);
+        let expected = match way {
+            "body" => {
+                rig.relay.state.lock().unwrap().params.kelvin = Some(6000);
+                rig.poll().await;
+                "kelvin"
+            }
+            "iris" => {
+                rig.relay.state.lock().unwrap().params.aperture_av = Some(5.0);
+                rig.poll().await;
+                "aperture"
+            }
+            "panel" => {
+                let path = "/api/cameras/cam1/params";
+                rig.call("PUT", path, json!({ "iso": 400 })).await;
+                "iso"
+            }
+            // The very value the grader sent last: only the route can tell.
+            "same" => {
+                let kelvin = rig.relay.state.lock().unwrap().params.kelvin;
+                let path = "/api/cameras/cam1/params";
+                rig.call("PUT", path, json!({ "kelvin": kelvin })).await;
+                "kelvin"
+            }
+            _ => {
+                rig.in_program(2);
+                rig.call("POST", "/api/cameras/cam1/raw-codec", Value::Null)
+                    .await;
+                "codec"
+            }
+        };
+        let count = rig.relay.written();
+        rig.run(60).await;
+        assert_eq!(rig.relay.written(), count, "{way}: paused");
+        let report = rig.report().await;
+        assert_eq!(report.status, GradeStatus::Paused, "{way}");
+        assert_eq!(report.paused_by, [expected]);
+        assert_eq!(report.mode, GradeMode::Auto);
+
+        rig.set(json!({ "resume": true })).await;
+        rig.run(60).await;
+        assert!(rig.relay.written() > count, "{way}: resumed");
+        assert!(rig.report().await.paused_by.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_change_made_right_before_it_was_switched_on_is_no_hand() {
+    let mut rig = Rig::new(4500, true, TALLY, Grader::default()).await;
+    // At the camera's body; the service's view still shows the old value.
+    rig.relay.state.lock().unwrap().params.kelvin = Some(5000);
+    rig.set(json!({ "mode": "auto" })).await;
+    rig.run(13).await;
+    rig.poll().await;
+    rig.run(2).await;
+    assert_ne!(rig.report().await.status, GradeStatus::Paused);
+    // Later it is one, also before the first own step.
+    assert_eq!(rig.relay.written(), 0);
+    rig.relay.state.lock().unwrap().params.kelvin = Some(5600);
+    rig.poll().await;
+    rig.run(2).await;
+    assert_eq!(rig.report().await.paused_by, ["kelvin"]);
+}
+
+#[tokio::test]
+async fn a_recalled_preset_pauses_it() {
+    let mut rig = Rig::new(4500, true, "", Grader::default()).await;
+    let saved = rig.call("PUT", "/api/presets/A", Value::Null).await;
+    assert_eq!(saved.0, 200, "{saved:?}");
+    rig.set(json!({ "mode": "auto" })).await;
+    rig.run(30).await;
+    assert!(rig.relay.written() > 0);
+    let body = json!({ "cameras": ["cam1"], "confirmPgm": ["cam1"] });
+    let answer = rig.call("POST", "/api/presets/A/recall", body).await;
+    assert_eq!(answer.0, 200, "{answer:?}");
+    assert_eq!(rig.report().await.status, GradeStatus::Paused);
+}
+
+#[tokio::test]
+async fn a_restart_knows_its_own_write_and_sees_a_hand_from_the_time_it_was_down() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = || Grader::new(GradeStore::open(Some(dir.path().join("grade.json"))));
+    let mut rig = Rig::new(4500, true, "", open()).await;
+    rig.set(json!({ "mode": "auto" })).await;
+    rig.run(30).await;
+    let count = rig.relay.written();
+    assert!(count > 0);
+
+    rig.state.grade = open();
+    rig.state.previews.skin().restart("cam1", rig.now);
+    rig.run(12).await;
+    assert_eq!(rig.relay.written(), count, "a calm time comes first");
+    rig.run(30).await;
+    assert!(rig.relay.written() > count);
+    assert!(rig.state.grade.store.camera("cam1").runs());
+
+    rig.relay.state.lock().unwrap().params.kelvin = Some(3300);
+    rig.poll().await;
+    rig.state.grade = open();
+    let count = rig.relay.written();
+    rig.run(60).await;
+    assert_eq!(rig.relay.written(), count);
+    let paused = rig.state.grade.store.camera("cam1").paused_by;
+    assert_eq!(paused, Some(vec!["kelvin".to_string()]));
+}
+
+#[tokio::test]
+async fn a_proposal_writes_nothing_until_it_is_pressed_and_can_be_taken_back() {
+    let mut rig = Rig::new(4500, true, TALLY, Grader::default()).await;
+    rig.in_program(1);
+    rig.set(json!({ "mode": "propose" })).await;
+    rig.watched(12).await;
+    assert_eq!(rig.relay.written(), 0);
+    let report = rig.report().await;
+    assert_eq!(report.status, GradeStatus::Proposal);
+    assert!(report.proposal.iter().any(|c| c.key == "kelvin"));
+    assert!(report.proposal.iter().any(|c| c.key == "saturation"));
+    // Its numbers stand still while somebody reads them.
+    rig.skin.color.hue = 113.0;
+    rig.watched(3).await;
+    assert_eq!(rig.report().await.proposal, report.proposal);
+
+    assert_eq!(rig.press("apply", false).await, error("on-air"));
+    rig.state.agg.set_tally(None);
+    assert_eq!(rig.press("apply", false).await, error("maybe-on-air"));
+    assert_eq!(rig.relay.written(), 0);
+    let answer = rig.press("apply", true).await;
+    assert_eq!(
+        answer["log"].as_array().unwrap().last().unwrap()["event"],
+        "applied"
+    );
+    assert_eq!(rig.relay.written(), 1);
+    assert_eq!(rig.press("apply", true).await, error("nothing-to-do"));
+
+    assert_eq!(rig.press("undo", false).await, error("maybe-on-air"));
+    let answer = rig.press("undo", true).await;
+    assert!(answer.get("error").is_none(), "{answer}");
+    assert!(answer.get("undo").is_none(), "nothing left to undo");
+    let state = rig.relay.state.lock().unwrap().clone();
+    assert_eq!(state.params.kelvin, Some(4500));
+    assert_eq!(state.color.unwrap().saturation, Some(1.0));
+    assert_eq!(rig.press("undo", true).await, error("nothing-to-do"));
+}
+
+#[tokio::test]
+async fn a_proposal_for_values_somebody_changed_is_not_written() {
+    let mut rig = Rig::new(4500, true, TALLY, Grader::default()).await;
+    rig.in_program(2);
+    rig.set(json!({ "mode": "propose" })).await;
+    rig.watched(12).await;
+    rig.relay.state.lock().unwrap().params.kelvin = Some(5000);
+    rig.poll().await;
+    assert_eq!(rig.press("apply", false).await, error("nothing-to-do"));
+    assert_eq!(rig.relay.written(), 0);
+}
+
+#[tokio::test]
+async fn stop_switches_it_off_at_once_and_writes_the_look_only_when_confirmed() {
+    let mut rig = Rig::new(5600, true, TALLY, Grader::default()).await;
+    rig.in_program(1);
+    rig.set(json!({ "mode": "auto" })).await;
+    rig.run(30).await;
+    let count = rig.relay.written();
+    assert_eq!(rig.press("stop", false).await, error("on-air"));
+    assert_eq!(rig.report().await.mode, GradeMode::Off);
+    rig.run(60).await;
+    assert_eq!(rig.relay.written(), count, "it is off");
+    let answer = rig.press("stop", true).await;
+    assert!(answer.get("error").is_none(), "{answer}");
+    let state = rig.relay.state.lock().unwrap().clone();
+    assert_eq!(
+        (state.params.kelvin, state.params.tint),
+        (Some(4800), Some(0))
+    );
+    let color = state.color.unwrap();
+    assert_eq!(color.saturation, Some(1.1));
+    assert_eq!(color.gamma.unwrap().red, 0.008);
+}
+
+#[tokio::test]
+async fn stop_brings_the_whole_look_back_also_when_the_last_reading_is_old() {
+    let rig = Rig::new(4800, true, TALLY, Grader::default()).await;
+    rig.in_program(2);
+    rig.relay.turn_kelvin(6500);
+    let answer = rig.press("stop", false).await;
+    assert!(answer.get("error").is_none(), "{answer}");
+    assert_eq!(rig.relay.kelvin(), Some(4800));
+    // The log keeps to what is known to have changed.
+    let last = rig.report().await.log.pop().unwrap();
+    assert_eq!(last.event, GradeEvent::Restored);
+    assert!(last.changes.iter().any(|c| c.key == "saturation"));
+    assert!(last.changes.iter().all(|c| c.key != "kelvin"));
+
+    // Without Blackmagic RAW it is the white balance alone.
+    let rig = Rig::new(4800, false, TALLY, Grader::default()).await;
+    rig.in_program(2);
+    rig.relay.turn_kelvin(6500);
+    rig.press("stop", false).await;
+    assert_eq!(rig.relay.kelvin(), Some(4800));
+    assert!(rig.relay.writes.lock().unwrap()[0]["color"].is_null());
+}
+
+#[tokio::test]
+async fn a_look_the_camera_does_not_take_is_written_once_more_and_then_said() {
+    for (stuck, kelvin) in [(1, 4800), (2, 6500)] {
+        let rig = Rig::new(4800, true, TALLY, Grader::default()).await;
+        rig.in_program(2);
+        rig.relay.turn_kelvin(6500);
+        *rig.relay.stuck.lock().unwrap() = stuck;
+        let answer = rig.press("stop", false).await;
+        assert_eq!(rig.relay.written(), 2);
+        assert_eq!(rig.relay.kelvin(), Some(kelvin));
+        let last = rig.state.grade.store.camera("cam1").log.pop().unwrap();
+        if stuck == 1 {
+            assert!(answer.get("error").is_none(), "{answer}");
+            assert_eq!(last.event, GradeEvent::Restored);
+        } else {
+            assert_eq!(answer, error("not-written"));
+            assert_eq!(last.event, GradeEvent::Failed);
+            let what: Vec<_> = last.changes.iter().map(|c| c.key.as_str()).collect();
+            assert_eq!(what, ["kelvin"], "only what is missing");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_newer_press_in_the_answer_is_not_written_over() {
+    let rig = Rig::new(5000, true, TALLY, Grader::default()).await;
+    rig.in_program(2);
+    *rig.relay.newer.lock().unwrap() = Some(5600);
+    let answer = rig.press("stop", false).await;
+    assert!(answer.get("error").is_none(), "{answer}");
+    assert_eq!((rig.relay.written(), rig.relay.kelvin()), (1, Some(5600)));
+}
+
+#[tokio::test]
+async fn the_second_write_asks_about_the_program_again() {
+    for (confirm, writes, on_air) in [(false, 1, Some(false)), (true, 2, Some(true))] {
+        let rig = Rig::new(5000, true, TALLY, Grader::default()).await;
+        rig.in_program(2);
+        *rig.relay.stuck.lock().unwrap() = 1;
+        // The operator cuts to this camera while the first one is written.
+        let agg = rig.state.agg.clone();
+        let cut = move || {
+            agg.set_tally(Some(TallyState {
+                pgm: 1,
+                pvw: 0,
+                obs_connected: true,
+            }))
+        };
+        *rig.relay.during.lock().unwrap() = Some(Box::new(cut));
+        let answer = rig.press("stop", confirm).await;
+        assert_eq!(rig.relay.written(), writes);
+        let last = rig.state.grade.store.camera("cam1").log.pop().unwrap();
+        assert_eq!(last.on_air, on_air);
+        if confirm {
+            assert_eq!(last.event, GradeEvent::Restored, "{answer}");
+        } else {
+            assert_eq!(answer, error("not-written"));
+            assert_eq!(last.event, GradeEvent::Failed);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_stop_that_cannot_write_says_what_it_could_not() {
+    let rig = Rig::new(4800, false, TALLY, Grader::default()).await;
+    rig.in_program(2);
+    *rig.relay.broken.lock().unwrap() = true;
+    assert_eq!(rig.press("stop", false).await, error("not-written"));
+    let last = rig.state.grade.store.camera("cam1").log.pop().unwrap();
+    let what: Vec<_> = last.changes.iter().map(|c| c.key.as_str()).collect();
+    assert_eq!(what, ["kelvin", "tint"], "although both looked right");
+
+    // A camera that reports nothing to go back from gets nothing.
+    let count = rig.relay.written();
+    rig.relay.state.lock().unwrap().params = Default::default();
+    rig.poll().await;
+    assert_eq!(rig.press("stop", false).await, error("no-values"));
+    assert_eq!(rig.relay.written(), count);
+}
+
+#[tokio::test]
+async fn undo_gives_every_old_value_back_also_when_the_last_reading_is_old() {
+    let mut rig = Rig::new(4500, true, TALLY, Grader::default()).await;
+    rig.in_program(2);
+    rig.set(json!({ "mode": "propose" })).await;
+    rig.watched(12).await;
+    let answer = rig.press("apply", false).await;
+    assert!(answer.get("error").is_none(), "{answer}");
+    assert_ne!(rig.relay.kelvin(), Some(4500));
+    // Somebody turns it back by hand, the service sees that, and then turns it again.
+    rig.relay.turn_kelvin(4500);
+    rig.poll().await;
+    rig.relay.turn_kelvin(6500);
+    let answer = rig.press("undo", false).await;
+    assert!(answer.get("error").is_none(), "{answer}");
+    assert_eq!(rig.relay.kelvin(), Some(4500));
+}
+
+#[tokio::test]
+async fn a_failed_write_is_said_and_tried_again_only_after_a_while() {
+    let mut rig = Rig::new(4500, true, "", Grader::default()).await;
+    *rig.relay.broken.lock().unwrap() = true;
+    rig.set(json!({ "mode": "auto" })).await;
+    rig.run(40).await;
+    assert_eq!(rig.relay.written(), 1);
+    let report = rig.report().await;
+    assert_eq!(report.status, GradeStatus::WriteFailed);
+    assert_eq!(report.log.last().unwrap().event, GradeEvent::Failed);
+    *rig.relay.broken.lock().unwrap() = false;
+    rig.run(RETRY_MS / 1000).await;
+    assert!(rig.relay.written() > 1);
+    assert_ne!(rig.report().await.status, GradeStatus::WriteFailed);
+}
+
+#[tokio::test]
+async fn pictures_are_wanted_only_for_an_automatic_camera_and_not_with_the_service_off() {
+    let mut rig = Rig::new(4500, true, "", Grader::default()).await;
+    let previews = rig.state.previews.clone();
+    let wants = |now: u64| (previews.demand("cam1", now), previews.demand("cam2", now));
+    let nobody = (Demand::Nobody, Demand::Nobody);
+    rig.run(3).await;
+    assert_eq!(wants(rig.now), nobody, "off");
+    rig.set(json!({ "mode": "propose" })).await;
+    rig.run(3).await;
+    assert_eq!(wants(rig.now), nobody, "nobody looks at the proposal");
+    rig.set(json!({ "mode": "auto" })).await;
+    rig.run(3).await;
+    assert_eq!(wants(rig.now), (Demand::Grader, Demand::Nobody));
+    assert_eq!(wants(rig.now + GRADE_DEMAND_MS + 1), nobody);
+    previews.viewer_seen(rig.now);
+    assert_eq!(wants(rig.now), (Demand::Viewer, Demand::Viewer));
+
+    rig.now += 60_000;
+    rig.run(1).await;
+    assert_eq!(wants(rig.now).0, Demand::Grader);
+    let power = rig.state.agg.power();
+    power
+        .change(PowerState::Off, |_| power.apply_to_previews(&previews))
+        .unwrap();
+    assert_eq!(wants(rig.now), nobody);
+    let count = rig.relay.written();
+    rig.run(60).await;
+    assert_eq!(rig.relay.written(), count);
+    assert_eq!(rig.report().await.status, GradeStatus::ServiceOff);
+}
+
+/// A feed that delivers a frame every 20 ms, `left` times; how many were kept.
+struct Feed {
+    left: u32,
+    kept: u32,
+}
+
+impl PreviewSource for Feed {
+    fn name(&self) -> &str {
+        "feed"
+    }
+
+    fn next_frame(
+        &mut self,
+        _timeout: std::time::Duration,
+        keep: &mut dyn FnMut() -> bool,
+    ) -> anyhow::Result<Option<RawFrame>> {
+        if self.left == 0 {
+            anyhow::bail!("ended");
+        }
+        self.left -= 1;
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        if !keep() {
+            return Ok(None);
+        }
+        self.kept += 1;
+        Ok(Some(RawFrame::new(64, 36, vec![90; 64 * 36 * 3])))
+    }
+}
+
+#[test]
+fn for_the_grader_alone_the_worker_keeps_one_picture_a_second() {
+    let play = |snapshot: bool, viewer: bool, left: u32| {
+        let store = PreviewStore::on_demand(10_000);
+        store.grade_wants("cam1", wall_clock_ms());
+        if viewer {
+            store.viewer_seen(wall_clock_ms());
+        }
+        let cfg = PreviewConfig {
+            snapshot,
+            ..PreviewConfig::default()
+        };
+        let mut feed = Feed { left, kept: 0 };
+        run_source(
+            "cam1",
+            &mut feed,
+            &cfg,
+            &store,
+            &mut Decimator::new(cfg.fps),
+            &mut RepeatGate::default(),
+        );
+        feed
+    };
+    // 2 seconds of a feed: at 0 and 0.9, perhaps at 1.8.
+    let alone = play(false, false, 100).kept;
+    assert!((2..=3).contains(&alone), "{alone}");
+    assert!(play(false, true, 100).kept > alone);
+    // Snapshot mode does not even ask in between: 3 captures take almost 2 seconds.
+    let started = std::time::Instant::now();
+    assert_eq!(play(true, false, 3).kept, 3);
+    assert!(started.elapsed().as_millis() >= 1_800);
+}
+
+#[tokio::test]
+async fn the_routes_refuse_with_a_word() {
+    let mut rig = Rig::new(4500, false, TALLY, Grader::default()).await;
+    rig.in_program(2);
+    let grade = "/api/cameras/cam1/grade";
+    for (method, path, body, answer) in [
+        ("PUT", grade, json!({ "look": "nope" }), "unknown-look"),
+        ("PUT", grade, json!({ "strength": 101 }), "malformed"),
+        ("PUT", grade, json!({ "mode": "wild" }), "malformed"),
+        (
+            "PUT",
+            "/api/cameras/cam2/grade",
+            json!({ "mode": "auto" }),
+            "no-preview",
+        ),
+        (
+            "PUT",
+            "/api/looks/A",
+            json!({ "camera": "x" }),
+            "unknown-camera",
+        ),
+        (
+            "PUT",
+            "/api/looks/A",
+            json!({ "camera": "cam1" }),
+            "no-reading",
+        ),
+        (
+            "PUT",
+            "/api/looks/natural",
+            json!({ "camera": "cam1" }),
+            "invalid-name",
+        ),
+        ("DELETE", "/api/looks/film-warm", json!({}), "unknown-look"),
+    ] {
+        let got = rig.call(method, path, body).await;
+        assert_eq!(got, (200, error(answer)), "{method} {path}");
+    }
+    let x = rig.call("GET", "/api/cameras/x/grade", Value::Null).await;
+    assert_eq!(x.0, 404);
+    let y = format!("{grade}/explode");
+    assert_eq!(rig.call("POST", &y, json!({})).await.0, 404);
+    assert_eq!(rig.report().await.mode, GradeMode::Off, "nothing changed");
+
+    // A look from this camera's picture: its corrector does not act, so neutral wheels are kept.
+    rig.set(json!({ "mode": "propose" })).await;
+    rig.now = wall_clock_ms() - 8_000;
+    rig.watched(7).await;
+    let path = "/api/looks/Ve%C4%8Der";
+    let (_, looks) = rig.call("PUT", path, json!({ "camera": "cam1" })).await;
+    assert_eq!(looks["looks"][2]["name"], "Večer", "{looks}");
+    let look = rig.state.grade.store.doc().look("Večer").unwrap();
+    assert_eq!((look.balance.kelvin, look.skin), (4500, rig.skin));
+    rig.set(json!({ "look": "Večer" })).await;
+    let gone = rig.call("DELETE", path, json!({})).await;
+    assert_eq!(gone, (200, error("in-use")));
+    // The camera whose panel deletes it goes over to the default look.
+    let gone = rig
+        .call("DELETE", path, json!({ "camera": "cam1" }))
+        .await
+        .1;
+    assert_eq!(gone["looks"].as_array().unwrap().len(), 2, "{gone}");
+    let report = rig.report().await;
+    assert_eq!(
+        (report.mode, report.look.as_str()),
+        (GradeMode::Propose, "film-warm")
+    );
+}
+
+#[tokio::test]
+async fn a_zoom_that_moves_the_f_number_is_no_hand() {
+    let mut rig = Rig::new(4500, true, TALLY, Grader::default()).await;
+    let lens = |rig: &Rig, av: f64, mm: Option<i64>| {
+        let mut s = rig.relay.state.lock().unwrap();
+        s.params.aperture_av = Some(av);
+        s.params.focal_mm = mm;
+    };
+    lens(&rig, 4.1, Some(24));
+    rig.poll().await;
+    rig.set(json!({ "mode": "auto" })).await;
+    rig.run(30).await;
+    for (av, mm, looks) in [
+        (4.4, Some(108), 20),
+        // The f-number was read before the zoom moved it.
+        (4.4, Some(24), 3),
+        (4.1, Some(24), 20),
+        // The focal length was not read once.
+        (4.4, None, 3),
+        (4.4, Some(108), 35),
+    ] {
+        lens(&rig, av, mm);
+        rig.poll().await;
+        rig.run(looks).await;
+        let paused = rig.report().await.paused_by;
+        assert!(paused.is_empty(), "f {av} at {mm:?}: {paused:?}");
+    }
+    lens(&rig, 5.2, Some(108));
+    rig.poll().await;
+    rig.run(3).await;
+    assert_eq!(rig.report().await.paused_by, ["aperture"]);
+}
+
+#[test]
+fn a_cut_to_the_camera_while_a_write_is_prepared_stops_it() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(cut_while_writing());
+}
+
+async fn cut_while_writing() {
+    let mut rig = Rig::new(4500, true, TALLY, Grader::default()).await;
+    // A person's press without a confirmation: the settings file is being written when the cut comes.
+    rig.in_program(2);
+    rig.set(json!({ "mode": "propose" })).await;
+    rig.watched(12).await;
+    let (press, now) = (Default::default(), rig.now);
+    let done = rig
+        .cut_during(apply(&rig.state, &rig.cam, &press, now))
+        .await;
+    assert_eq!(done, Err(GradeRefusal::OnAir));
+    assert_eq!(rig.relay.written(), 0);
+    assert!(rig.report().await.undo.is_empty(), "nothing to take back");
+
+    // Automatic's own full step.
+    rig.set(json!({ "mode": "auto" })).await;
+    for _ in 0..14 {
+        rig.in_program(2);
+        rig.now += 1_000;
+        rig.see();
+        rig.cut_during(tick(&rig.state, &rig.cam, rig.now)).await;
+    }
+    assert_eq!(rig.relay.written(), 0);
+    rig.in_program(2);
+    rig.run(3).await;
+    assert_eq!(rig.relay.written(), 1, "it was ready to go");
+}
+
+#[tokio::test]
+async fn a_press_writes_only_the_proposal_that_was_on_the_screen() {
+    let mut rig = Rig::new(4500, true, TALLY, Grader::default()).await;
+    rig.in_program(1);
+    rig.set(json!({ "mode": "propose" })).await;
+    rig.watched(12).await;
+    let shown = rig.report().await.proposal;
+    let body = json!({ "confirm": true, "proposal": shown });
+    // While the question waited, another person came.
+    rig.skin.color.hue = 122.0;
+    rig.watched(45).await;
+    assert_ne!(rig.report().await.proposal, shown);
+    let path = "/api/cameras/cam1/grade/apply";
+    let answer = rig.call("POST", path, body).await.1;
+    assert_eq!(answer, error("nothing-to-do"));
+    assert_eq!(rig.relay.written(), 0);
+    let shown = rig.report().await.proposal;
+    let body = json!({ "confirm": true, "proposal": shown });
+    let answer = rig.call("POST", path, body).await.1;
+    // It measures again; it does not say that it corrects by itself.
+    assert_eq!(answer["status"], "measuring");
+    rig.watched(3).await;
+    assert_eq!(rig.report().await.status, GradeStatus::Measuring);
+}
+
+#[tokio::test]
+async fn off_counts_even_when_the_file_cannot_be_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("grade.json");
+    let grader = Grader::new(GradeStore::open(Some(path.clone())));
+    let mut rig = Rig::new(4500, true, "", grader).await;
+    rig.set(json!({ "mode": "auto" })).await;
+    rig.run(30).await;
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let url = "/api/cameras/cam1/grade";
+    let answer = rig.call("PUT", url, json!({ "mode": "off" })).await;
+    assert_eq!(answer, (500, error("write")));
+    assert_eq!(rig.report().await.mode, GradeMode::Off);
+    let count = rig.relay.written();
+    rig.run(60).await;
+    assert_eq!(rig.relay.written(), count);
+}
+
+#[tokio::test]
+async fn the_proposal_a_panel_sends_back_is_known_at_every_strength() {
+    for strength in (5..=100).step_by(5) {
+        let mut rig = Rig::new(4500, true, TALLY, Grader::default()).await;
+        rig.in_program(2);
+        let body = json!({ "mode": "propose", "strength": strength });
+        rig.set(body).await;
+        rig.watched(12).await;
+        // As a browser does it: read, written again, and read by the service.
+        let path = "/api/cameras/cam1/grade";
+        let shown = rig.call("GET", path, Value::Null).await.1["proposal"].clone();
+        assert!(!shown.as_array().unwrap().is_empty());
+        let body = json!({ "proposal": shown });
+        let answer = rig.call("POST", &format!("{path}/apply"), body).await.1;
+        assert!(answer.get("error").is_none(), "{strength}: {answer}");
+        assert_eq!(rig.relay.written(), 1);
+    }
+}

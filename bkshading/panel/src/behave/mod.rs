@@ -16,6 +16,7 @@
 //! - `usage`: which events are a use of a control, and the queue posted to the service (shading#43);
 //! - `lifecycle`: the page's transitions queued for the service, and the stall check (shading#44);
 //! - `skin`: the skin helper's sentences and its drawn scope, in Slovak (shading#85);
+//! - `grade`: what the automatic grader does and why it waits, in Slovak (shading#90);
 //! - `presence`: the panel's name and its beat (shading#68);
 //! - `presets`: the preset dialog's targets and the recall's result lines, in Slovak (shading#69).
 
@@ -26,6 +27,7 @@ pub mod block;
 pub mod bluetooth;
 pub mod color;
 pub mod control_info;
+pub mod grade;
 pub mod holds;
 pub mod lifecycle;
 pub mod look;

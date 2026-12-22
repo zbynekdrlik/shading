@@ -630,6 +630,7 @@ impl CameraSession {
         let Some(focal) = self.read_focal(link) else {
             return;
         };
+        params.focal_mm = focal;
         let mut lens = lock(&self.lens);
         lens.note_stop(focal, stop);
         if let Some(end) = lens.end_position(focal, stop) {

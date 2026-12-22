@@ -132,6 +132,17 @@ fn ratios(color: &SkinColor) -> (f64, f64) {
     ((r / g).ln(), (b / g).ln())
 }
 
+/// The whole way from `skin` to `target` in mireds and tint steps, by the measured response.
+pub fn whole_way(skin: &SkinColor, target: &SkinColor) -> (f64, f64) {
+    let ((r0, b0), (r1, b1)) = (ratios(skin), ratios(target));
+    let (red, blue) = (r1 - r0, b1 - b0);
+    let det = PER_MIRED.0 * PER_TINT.1 - PER_TINT.0 * PER_MIRED.1;
+    (
+        (red * PER_TINT.1 - PER_TINT.0 * blue) / det,
+        (PER_MIRED.0 * blue - PER_MIRED.1 * red) / det,
+    )
+}
+
 /// One step of the white balance from `from` that moves `skin` towards `target`.
 fn step(
     skin: &SkinColor,
@@ -139,11 +150,8 @@ fn step(
     from: WhiteBalance,
     (kelvin_min, kelvin_max): (i64, i64),
 ) -> WhiteBalance {
-    let ((r0, b0), (r1, b1)) = (ratios(skin), ratios(target));
-    let (red, blue) = (r1 - r0, b1 - b0);
-    let det = PER_MIRED.0 * PER_TINT.1 - PER_TINT.0 * PER_MIRED.1;
-    let mired = (red * PER_TINT.1 - PER_TINT.0 * blue) / det * DAMPING;
-    let tint = (PER_MIRED.0 * blue - PER_MIRED.1 * red) / det * DAMPING;
+    let (mired, tint) = whole_way(skin, target);
+    let (mired, tint) = (mired * DAMPING, tint * DAMPING);
     // Both parts are cut by the same factor, so a limited step keeps its direction.
     let cut = (MAX_MIRED / mired.abs())
         .min(MAX_TINT / tint.abs())
