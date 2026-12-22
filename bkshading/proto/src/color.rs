@@ -578,12 +578,33 @@ impl ColorSet {
         })
     }
 
-    /// Whether `state` holds every value this write gives, leaving out what it does not report.
-    pub fn shown_by(&self, state: &ColorState) -> bool {
-        ColorResource::ALL.into_iter().all(|r| {
-            let reported = ColorSet::of_state(state).and_then(|s| s.body(r)).is_some();
-            !reported || self.taken(r, state)
-        })
+    /// Whether `state` holds what this write gives for `resource`, or does not report it.
+    pub fn shown_by(&self, resource: ColorResource, state: &ColorState) -> bool {
+        let reported = ColorSet::of_state(state).is_some_and(|s| s.touches(resource));
+        !reported || self.taken(resource, state)
+    }
+
+    /// Whether this write gives a value of `resource`.
+    pub fn touches(&self, resource: ColorResource) -> bool {
+        self.reset || self.body(resource).is_some()
+    }
+
+    /// This write, a `reset` spelled out, with nothing for `resource`.
+    pub fn without(&self, resource: ColorResource) -> ColorSet {
+        let mut out = self.resolved();
+        match resource {
+            ColorResource::Lift => out.lift = None,
+            ColorResource::Gamma => out.gamma = None,
+            ColorResource::Gain => out.gain = None,
+            ColorResource::Offset => out.offset = None,
+            ColorResource::Contrast => out.contrast = None,
+            ColorResource::Color => {
+                out.hue = None;
+                out.saturation = None;
+            }
+            ColorResource::LumaContribution => out.luma_mix = None,
+        }
+        out
     }
 
     /// One log word per given value.

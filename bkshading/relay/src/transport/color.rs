@@ -86,30 +86,32 @@ impl ColorLane {
         (self.generation() == generation).then(|| f(&mut known))
     }
 
-    /// The corrector to report, `None` when the camera serves none of it.
+    /// The corrector to report, `None` when the camera serves none of it or it is not read yet; and
+    /// why the last write was not taken.
     fn view(&self) -> (Option<ColorState>, Option<NotAppliedReason>) {
         let known = lock(&self.known);
-        if known.parts.is_empty() {
-            return (None, None);
-        }
         let active = known.codec.as_deref().map(is_raw);
-        (
-            Some(ColorState {
-                active,
-                ..known.parts
-            }),
-            known.refused,
-        )
+        let color = (!known.parts.is_empty()).then_some(ColorState {
+            active,
+            ..known.parts
+        });
+        (color, known.refused)
     }
 
-    /// Reads `resources` that the camera is not known to lack. Stops at the first one that gets no
-    /// answer at all. A failed read keeps the last value.
-    fn read(&self, client: &RestClient, generation: u64, resources: &[ColorResource]) {
+    /// Reads `resources` that the camera is not known to lack and returns those it answered. Stops
+    /// at the first one that gets no answer at all. A failed read keeps the last value.
+    fn read(
+        &self,
+        client: &RestClient,
+        generation: u64,
+        resources: &[ColorResource],
+    ) -> Vec<ColorResource> {
         let started = Instant::now();
+        let mut fresh = Vec::new();
         let mut missing: Vec<&str> = Vec::new();
         for &r in resources {
             match self.note(generation, |k| k.not_served.contains(&r)) {
-                None => return,
+                None => return fresh,
                 Some(true) => continue,
                 Some(false) => {}
             }
@@ -121,7 +123,7 @@ impl ColorLane {
                         (took, took && k.failing.remove(&r))
                     });
                     match took {
-                        None => return,
+                        None => return fresh,
                         Some((true, recovered)) => {
                             if recovered {
                                 tracing::info!(
@@ -129,6 +131,7 @@ impl ColorLane {
                                     "colour corrector read works again"
                                 );
                             }
+                            fresh.push(r);
                             continue;
                         }
                         Some((false, _)) => RestError::Decode(format!(
@@ -158,6 +161,7 @@ impl ColorLane {
             camera = %client.addr, resources = resources.len(),
             duration_ms = started.elapsed().as_millis() as u64, "colour corrector read"
         );
+        fresh
     }
 }
 
@@ -264,9 +268,10 @@ impl CameraSession {
     /// One `PUT` per touched resource, then its read-back. Returns the number of PUTs.
     fn write_color(&self, set: &ColorSet) -> Result<usize> {
         let plan = set.plan()?;
-        let link = self.link().map_err(|_| CameraOffline)?;
         let _io = lock(&self.color.io);
+        // Before the link: values read over a link that drops meanwhile store nothing.
         let generation = self.color.generation();
+        let link = self.link().map_err(|_| CameraOffline)?;
         tracing::info!(set = %set.summary(), writes = plan.len(), camera = %link.client.addr, "colour SET");
         let mut written: Vec<ColorResource> = Vec::new();
         let mut failed: Option<anyhow::Error> = None;
@@ -288,7 +293,7 @@ impl CameraSession {
                     let what = if gone { "did not answer" } else { "refused" };
                     let msg = format!("camera {} {what} {request}: {error}", link.client.addr);
                     if gone {
-                        self.forget_link("a colour write got no answer");
+                        self.drop_link("a colour write got no answer");
                         return Err(camera_err(error, msg));
                     }
                     failed = Some(camera_err(error, msg));
@@ -296,12 +301,16 @@ impl CameraSession {
                 }
             }
         }
-        // Also after a refusal: what was written before it is on the camera.
-        self.color
-            .read(&self.color_reader(&link), generation, &written);
+        // Also after a refusal: what was written before it is on the camera. A lane that knows
+        // nothing yet (the link was just found) reads all of it, so no state shows half a corrector.
+        let empty = self.color.note(generation, |k| k.parts.is_empty()) == Some(true);
+        let back: &[ColorResource] = if empty { &ColorResource::ALL } else { &written };
+        let fresh = self.color.read(&self.color_reader(&link), generation, back);
         let kept = self.color.note(generation, |k| {
+            // Only what was read back can say the camera kept another value.
             let kept: Vec<&str> = written
                 .iter()
+                .filter(|r| fresh.contains(r))
                 .filter(|r| !set.taken(**r, &k.parts))
                 .map(|r| r.path())
                 .collect();
@@ -342,10 +351,17 @@ impl CameraSession {
         }
     }
 
+    /// Forgets the link after a request without an answer, and the read cache with it: the next
+    /// state is a real read, not the last one without its colours.
+    fn drop_link(&self, why: &str) {
+        self.forget_link(why);
+        *lock(&self.read_cache) = None;
+    }
+
     /// The refusal a failed request of the switch means.
     fn codec_refusal(&self, e: &RestError) -> RawCodecRefusal {
         if matches!(e, RestError::Transport(_)) {
-            self.forget_link("a codec request got no answer");
+            self.drop_link("a codec request got no answer");
             RawCodecRefusal::CameraNotAnswering
         } else {
             RawCodecRefusal::CameraRefused
@@ -426,6 +442,9 @@ pub fn without_color(
 ) -> Result<ApplyOutcome> {
     if req.color.is_none() {
         return submit(req);
+    }
+    if let Some(color) = &req.color {
+        color.validate()?;
     }
     let params = SetRequest {
         color: None,

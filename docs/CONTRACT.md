@@ -427,11 +427,11 @@ UseDomains=no
 - **Colour corrector (since v0.2.44, shading#83, additive).** No existing key, status or asset
   changes; nothing for camera-box to change beyond the pin.
   - **State field `color`:** `{lift, gamma, gain, offset: {red, green, blue, luma}, contrast:
-    {adjust, pivot}, hue, saturation, lumaMix, active}`. A part the camera does not serve is left
-    out. **The whole field is absent** when the camera serves none of it (404/501), over Bluetooth,
+    {adjust, pivot}, hue, saturation, lumaMix, active}`. A part the camera does not serve is `null`.
+    **The whole field is `null` or absent** when the camera serves none of it (404/501), over Bluetooth,
     while the camera is offline, and from an older relay. `active`: `true` = the camera's codec is
     Blackmagic RAW, so the values show in the picture; `false` = another codec, which stores the
-    values and ignores them; absent = the codec is not known.
+    values and ignores them; `null` = the codec is not known.
   - Read at the read floor after the exposure read is done, never in it. A part that could not be
     read keeps its last value.
   - **`PUT /api/params` key `color`:** the same shape, every field optional, plus `reset: true` =
@@ -446,7 +446,7 @@ UseDomains=no
       502 as for any key; next to exposure values, which are written, it is `notApplied: color`.
     - It is never listed in `outsideChanges`.
   - **`POST /api/color/raw-codec`** (no body): switches the camera to a Blackmagic RAW codec it
-    lists for its current resolution and frame rate (12:1 when offered) and changes nothing else of
+    lists for its current resolution, sensor area and frame rate (12:1 when offered) and changes nothing else of
     the format. Never a side effect of a colour write: it costs a few HDMI frames. Always 200:
     `{"ok": true, "codec": "BRaw:12_1", "state": {…}}` (also when it already was on one), or
     `{"ok": false, "refusal": <word>}`. Every word means the relay saw no switch; only after
@@ -833,7 +833,9 @@ UseDomains=no
   - NEW route `POST /api/cameras/<id>/raw-codec` -> the relay's `/api/color/raw-codec` answer. It
     sends nothing and answers `in-program` for a camera in PGM, and `tally-unknown` while a
     configured `[tally]` is failing or has lost OBS. Further words of its own: `relay-unreachable`,
-    `service-off`; a relay older than 0.2.44 is `not-supported`. An unknown camera is 404.
+    `service-off`; a relay older than 0.2.44 is `not-supported`.
+    `relay-unreachable` is also a relay that did not answer within 10 s: the switch may still have
+    been made, the next state tells. An unknown camera is 404.
   - A preset's camera values gain `color` (the corrector without `active`; absent in a preset saved
     before, which then leaves the colour alone). A recall writes it with the camera's other values;
     in PGM it is written, only the aperture waits. A camera that reports no `color` now gets

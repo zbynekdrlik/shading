@@ -132,16 +132,20 @@ fn a_read_back_that_differs_is_not_taken() {
         &json!({"red": 0.14990234375, "green": 0, "blue": 0, "luma": 0})
     ));
     assert!(s.taken(ColorResource::Lift, &st));
-    assert!(!s.shown_by(&st), "the hue is still the old one");
+    assert!(s.shown_by(ColorResource::Lift, &st));
+    assert!(
+        !s.shown_by(ColorResource::Color, &st),
+        "the hue is still the old one"
+    );
     assert!(st.absorb(
         ColorResource::Color,
         &json!({"hue": 0.25, "saturation": 1.0})
     ));
-    assert!(s.shown_by(&st));
+    assert!(s.shown_by(ColorResource::Color, &st));
     // A part the camera does not report cannot be waited for, and is not a write it took.
     st.hue = None;
     st.saturation = None;
-    assert!(s.shown_by(&st));
+    assert!(s.shown_by(ColorResource::Color, &st));
     assert!(!s.taken(ColorResource::Color, &st));
 }
 
@@ -366,4 +370,15 @@ fn an_empty_write_is_empty() {
         ..ColorSet::default()
     }
     .is_empty());
+}
+
+#[test]
+fn a_part_leaves_a_write_and_a_reset_is_spelled_out_first() {
+    let s = set(json!({"reset": true, "hue": 0.25}));
+    assert!(ColorResource::ALL.iter().all(|r| s.touches(*r)));
+    let rest = s.without(ColorResource::Lift);
+    assert!(!rest.touches(ColorResource::Lift) && !rest.reset);
+    assert_eq!((rest.hue, rest.saturation), (Some(0.25), Some(1.0)));
+    let none = ColorResource::ALL.iter().fold(s, |s, r| s.without(*r));
+    assert!(none.is_empty());
 }

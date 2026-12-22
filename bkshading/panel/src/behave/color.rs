@@ -6,9 +6,9 @@
 //! ranges, so a hand's drag is fine enough; a value beyond a span shows at the rim.
 
 use bkshading_proto::color::{
-    ColorSet, ColorState, Contrast, ContrastSet, RawCodecRefusal, Wheel, WheelKind, WheelSet,
-    COLOR_KEY, CONTRAST_RANGE, HUE_RANGE, NEUTRAL_CONTRAST, NEUTRAL_HUE, NEUTRAL_SATURATION,
-    SATURATION_RANGE,
+    ColorResource, ColorSet, ColorState, Contrast, ContrastSet, RawCodecRefusal, Wheel, WheelKind,
+    WheelSet, COLOR_KEY, CONTRAST_RANGE, HUE_RANGE, NEUTRAL_CONTRAST, NEUTRAL_HUE,
+    NEUTRAL_SATURATION, SATURATION_RANGE,
 };
 use bkshading_proto::wire::{CameraView, NotAppliedReason, Tally};
 
@@ -23,7 +23,7 @@ pub const RESET_ALL_TEXT: &str = "Vynulovať všetko";
 /// A drag writes at most once in this many ms.
 pub const SEND_MS: f64 = 100.0;
 
-/// How long the written values stay shown while the camera has not reported them.
+/// How long the written values stay shown at most while the camera has not reported them.
 pub const HOLD_MS: f64 = 4_000.0;
 
 /// A colour write without an answer after this long counts as failed (the service gives a relay
@@ -74,7 +74,7 @@ const DIRECTIONS: [(f64, f64); 3] = [
     (0.866_025_403_784_438_6, -0.5),
 ];
 
-/// Three decimals: finer than the camera keeps, and a short body.
+/// Three decimals: finer than a hand moves a point, inside the read-back tolerance, a short body.
 fn round3(v: f64) -> f64 {
     (v * 1000.0).round() / 1000.0
 }
@@ -347,27 +347,30 @@ pub enum Sent {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Sender {
     waiting: Option<ColorSet>,
-    in_flight: bool,
+    in_flight: Option<ColorSet>,
     started: Option<f64>,
-    /// Everything written that the camera has not shown yet.
+    /// What was written and the camera has not reported yet: shown instead of its values.
     held: Option<ColorSet>,
     hold_until: f64,
     failed: Option<Option<NotAppliedReason>>,
 }
 
+fn over(earlier: Option<ColorSet>, later: &ColorSet) -> ColorSet {
+    earlier.map_or(*later, |e| e.then(later))
+}
+
 impl Sender {
     pub fn push(&mut self, set: &ColorSet, now: f64) {
-        let merge = |old: Option<ColorSet>| old.map_or(*set, |o| o.then(set));
         // A hold that ran out is over: its values must not come back with this write.
         let held = self.held.filter(|_| self.busy() || now < self.hold_until);
-        self.held = Some(merge(held));
-        self.waiting = Some(merge(self.waiting));
+        self.held = Some(over(held, set));
+        self.waiting = Some(over(self.waiting, set));
         self.hold_until = now + HOLD_MS;
         self.failed = None;
     }
 
     fn busy(&self) -> bool {
-        self.in_flight || self.waiting.is_some()
+        self.in_flight.is_some() || self.waiting.is_some()
     }
 
     /// The write to start now, if any.
@@ -375,15 +378,15 @@ impl Sender {
         if self.wait(now)? > 0.0 {
             return None;
         }
-        self.in_flight = true;
         self.started = Some(now);
-        self.waiting.take()
+        self.in_flight = self.waiting.take();
+        self.in_flight
     }
 
     /// How long until the next write may start; `None` = nothing waits, or the answer of the one
     /// in flight comes first.
     pub fn wait(&self, now: f64) -> Option<f64> {
-        if self.in_flight || self.waiting.is_none() {
+        if self.in_flight.is_some() || self.waiting.is_none() {
             return None;
         }
         let left = self.started.map_or(0.0, |t| t + SEND_MS - now);
@@ -391,25 +394,59 @@ impl Sender {
         Some(left.clamp(0.0, SEND_MS))
     }
 
-    /// The write in flight ended.
+    /// The write in flight ended. A failed one is reported unless the waiting write replaces all of
+    /// it, and the camera's own values are shown again for it.
     pub fn answered(&mut self, sent: Sent, now: f64) {
-        self.in_flight = false;
+        let Some(set) = self.in_flight.take() else {
+            return;
+        };
         match sent {
             Sent::Ok => self.hold_until = now + HOLD_MS,
-            Sent::Failed(reason) if self.waiting.is_none() => {
-                // Nothing newer goes out: the camera's own values are the truth.
-                self.held = None;
+            Sent::Failed(reason) => {
+                if self.waiting.is_some_and(|w| set.then(&w) == w) {
+                    return;
+                }
                 self.failed = Some(reason);
+                let mut held = self.held.unwrap_or_default();
+                for r in ColorResource::ALL {
+                    if set.touches(r) {
+                        held = held.without(r);
+                    }
+                }
+                self.held = match self.waiting {
+                    Some(w) => Some(held.then(&w)),
+                    None => (!held.is_empty()).then_some(held),
+                };
             }
-            Sent::Failed(_) => {}
         }
     }
 
-    /// The colours to show: the camera's, with the written values on top until it reports them,
-    /// says it did not take them, or the hold runs out.
-    pub fn shown(&self, reported: &ColorState, refused: bool, now: f64) -> ColorState {
+    /// The camera reported `state` (`refused` = and that it did not take the last write). What it
+    /// shows of the written values is its own from now on, so a later change from elsewhere is
+    /// seen; a part still being written waits for its answer.
+    pub fn reported(&mut self, state: &ColorState, refused: bool) {
+        let Some(mut held) = self.held else { return };
+        if refused && !self.busy() {
+            self.held = None;
+            return;
+        }
+        for r in ColorResource::ALL {
+            let writing = [self.in_flight, self.waiting]
+                .iter()
+                .flatten()
+                .any(|w| w.touches(r));
+            if !writing && held.shown_by(r, state) {
+                held = held.without(r);
+            }
+        }
+        self.held = (!held.is_empty()).then_some(held);
+    }
+
+    /// The colours to show: the camera's, with what it has not reported yet of the written values
+    /// on top, for at most [`HOLD_MS`] after the last write.
+    pub fn shown(&self, reported: &ColorState, now: f64) -> ColorState {
         match &self.held {
-            Some(held) if self.busy() || (now < self.hold_until && !refused) => reported.with(held),
+            Some(held) if self.busy() || now < self.hold_until => reported.with(held),
             _ => *reported,
         }
     }

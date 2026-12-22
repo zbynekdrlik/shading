@@ -241,6 +241,72 @@ fn a_mixed_write_puts_the_params_and_the_colour() {
     );
 }
 
+/// The colour half of a mixed write that gets no answer, or that the camera has no endpoint for,
+/// is named: the exposure half alone must not read as "all applied".
+#[test]
+fn a_mixed_write_names_a_colour_that_got_no_answer_or_has_no_corrector() {
+    let cam = FakeCamera::start(pocket_4k_color());
+    let s = session_with_floor(&cam, 60_000);
+    s.read_state();
+    cam.cam()
+        .put_delay
+        .insert("/colorCorrection/color".into(), Duration::from_secs(3));
+    let set = json!({"iso": 800, "color": {"saturation": 0.5}});
+    let (_, st) = applied(s.submit(&req(set.clone())).unwrap());
+    assert_eq!(st.not_applied, ["color"]);
+    assert_eq!(
+        st.not_applied_reason["color"],
+        NotAppliedReason::CameraNotAnswering
+    );
+    // The next state is a real read even inside the floor: the wheels do not stay away with it.
+    cam.cam().put_delay.clear();
+    let st = s.read_state();
+    assert!(st.online && st.color.is_some_and(|c| c.active.is_some()));
+
+    let mut none = pocket_4k_color();
+    none.color.clear();
+    let cam = FakeCamera::start(none);
+    let s = session(&cam);
+    assert_eq!(read(&s).color, None);
+    let (_, st) = applied(s.submit(&req(set)).unwrap());
+    assert_eq!(st.not_applied, ["color"]);
+    assert_eq!(st.color, None);
+}
+
+#[test]
+fn an_unanswered_colour_write_does_not_hide_the_corrector_until_the_read_floor() {
+    let cam = FakeCamera::start(pocket_4k_color());
+    let s = session_with_floor(&cam, 60_000);
+    s.read_state();
+    cam.cam()
+        .put_delay
+        .insert("/colorCorrection/lift".into(), Duration::from_secs(3));
+    assert!(s
+        .submit(&req(json!({"color": {"lift": {"red": 0.1}}})))
+        .is_err());
+    cam.cam().put_delay.clear();
+    // Another wheel's write is the first exchange on the new link: the whole corrector is there.
+    let (_, st) = applied(s.submit(&req(json!({"color": {"hue": 0.2}}))).unwrap());
+    let color = st.color.unwrap();
+    assert_eq!(color.hue, Some(0.2));
+    assert!(color.lift.is_some() && color.gain.is_some() && color.active.is_some());
+}
+
+#[test]
+fn a_failed_read_back_is_not_a_value_the_camera_kept() {
+    let cam = FakeCamera::start(pocket_4k_color());
+    let s = session(&cam);
+    read(&s);
+    cam.cam()
+        .get_override
+        .insert("/colorCorrection/color".into(), (500, "busy".into()));
+    let (n, st) = applied(s.submit(&req(json!({"color": {"hue": 0.5}}))).unwrap());
+    assert_eq!(n, 1);
+    assert!(st.not_applied.is_empty(), "{:?}", st.not_applied);
+    cam.cam().get_override.clear();
+    assert_eq!(read(&s).color.unwrap().hue, Some(0.5));
+}
+
 #[test]
 fn a_colour_write_does_not_wait_for_an_exposure_write_in_progress() {
     let cam = FakeCamera::start(pocket_4k_color());
@@ -516,5 +582,9 @@ fn a_bluetooth_camera_takes_the_params_and_names_the_colour() {
         panic!("nothing to write")
     })
     .unwrap_err();
+    assert_eq!(bkshading_relay::http::set_error_status(&e), 422);
+    // Out of range refuses the whole request here too.
+    let set = req(json!({"iso": 400, "color": {"hue": 9}}));
+    let e = without_color(&set, |_| panic!("nothing may be written")).unwrap_err();
     assert_eq!(bkshading_relay::http::set_error_status(&e), 422);
 }

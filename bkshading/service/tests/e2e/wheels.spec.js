@@ -149,6 +149,7 @@ test("the last value of a drag is written even when the wheels are closed at onc
   await page.mouse.up();
   await page.keyboard.press("Escape");
   await expect(role(page, "colors")).toHaveCount(0);
+  await expect(farby(page, "cam4")).toBeFocused();
   // The mouse lands on whole pixels: 0.4 of the radius up is red 0.2 to about a pixel (0.006).
   await expect
     .poll(async () => Math.abs(((await colorWrites(request, "cam4")).at(-1)?.offset?.red ?? 9) - 0.2))
@@ -176,6 +177,7 @@ test("with ProRes a notice offers Blackmagic RAW; it asks first, names a refusal
   await expect(notice).toContainText("na chvíľu preblikne");
   await role(page, "codec-switch-no").click();
   await expect(role(page, "codec-switch")).toBeVisible();
+  await expect(role(page, "colors")).toBeFocused();
   expect(await calls()).toBe(0);
 
   // The camera records: the relay refuses, the panel says why.
@@ -247,7 +249,7 @@ test("a preset stores the colours and gives them back, console clean (shading#83
   gate.assertClean();
 });
 
-test("on a phone the wheels fit without sideways scrolling, console clean (shading#83)", async ({ page }) => {
+test("on a phone the wheels fit without sideways scrolling and no notice moves them, console clean (shading#83)", async ({ page, request }, info) => {
   const gate = consoleGate(page);
   await page.setViewportSize({ width: 390, height: 844 });
   await open(page, "cam1");
@@ -259,5 +261,31 @@ test("on a phone the wheels fit without sideways scrolling, console clean (shadi
     return { sideways: el.scrollWidth - el.clientWidth, out };
   });
   expect(over).toEqual({ sideways: 0, out: [] });
+  // The wheels stay under the finger whatever the lines above them say.
+  const top = () =>
+    role(page, "colors").evaluate((el) => {
+      const cut = [...el.querySelectorAll(".codec, .ctrouble")].filter((c) => c.scrollHeight > c.clientHeight);
+      const wheels = el.querySelector(".wheels").getBoundingClientRect().top;
+      return { wheels: Math.round(wheels - el.getBoundingClientRect().top + el.scrollTop), cut: cut.length };
+    });
+  await expect(role(page, "codec-switch")).toBeVisible();
+  const start = await top();
+  expect(start.cut).toBe(0);
+  await page.screenshot({ path: info.outputPath("wheels-phone.png") });
+  await role(page, "codec-switch").click();
+  await expect(role(page, "codec-switch-yes")).toBeVisible();
+  expect(await top()).toEqual(start);
+  await request.post(`${STUBS.cam1}/__codec`, { data: { refuse: "no-raw-codec" } });
+  await role(page, "codec-switch-yes").click();
+  await expect(role(page, "codec-notice")).toHaveText("Kamera pri tomto rozlíšení a snímkovaní Blackmagic RAW neponúka.");
+  expect(await top()).toEqual(start);
+  await request.post(`${STUBS.cam1}/__write`, { data: { refuse: true, reason: "camera-kept-value" } });
+  await role(page, "color-gain-luma").fill("3");
+  await expect(role(page, "colors-trouble")).not.toHaveText("");
+  expect(await top()).toEqual(start);
+  await request.post(`${STUBS.cam1}/__write`, { data: { refuse: false } });
+  await setState(request, "cam1", { color: neutral(true) });
+  await expect(role(page, "codec-notice")).toHaveText("", { timeout: 10000 });
+  expect(await top()).toEqual(start);
   gate.assertClean();
 });

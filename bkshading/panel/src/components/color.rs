@@ -55,7 +55,14 @@ fn Sheet(id: String) -> impl IntoView {
             let _ = s.focus();
         }
     });
-    let close = move || store.color_for.set(None);
+    // The focus goes back to the button that opened the sheet.
+    let close = move || {
+        let me = id.get_value();
+        focus(&format!(
+            "[data-role=\"camera-block\"][data-id=\"{me}\"] [data-role=\"color-open\"]"
+        ));
+        store.color_for.set(None);
+    };
     let label = move || cam.with(|c| c.as_ref().map(|c| c.label.clone()).unwrap_or_default());
     let trouble = move || {
         store
@@ -124,8 +131,18 @@ fn Sheet(id: String) -> impl IntoView {
     }
 }
 
-/// The line about the codec, with the switch to Blackmagic RAW and its confirmation. Always one
-/// place of a fixed height, so nothing under it moves.
+/// Moves the keyboard focus to the element `selector` finds, without scrolling to it.
+fn focus(selector: &str) {
+    let found = document().query_selector(selector).ok().flatten();
+    if let Some(el) = found.and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok()) {
+        let calm = web_sys::FocusOptions::new();
+        calm.set_prevent_scroll(true);
+        let _ = el.focus_with_options(&calm);
+    }
+}
+
+/// The line about the codec, with the switch to Blackmagic RAW and its confirmation. The style
+/// reserves the place of its longest text, so nothing under it moves.
 #[component]
 fn Codec(
     id: StoredValue<String>,
@@ -137,19 +154,26 @@ fn Codec(
     let answer = RwSignal::new(None::<&'static str>);
     let notice = Memo::new(move |_| now.with(|c| codec_notice(c.as_ref())));
     let pgm = Memo::new(move |_| cam.with(|c| c.as_ref().is_some_and(in_program)));
-    // The question belongs to the state it was asked in.
-    Effect::new(move |_| {
-        if notice.get() != CodecNotice::NotRaw || pgm.get() {
+    // The question and the answer belong to the codec state they were given in.
+    Effect::new(move |before: Option<CodecNotice>| {
+        let now = notice.get();
+        if now != CodecNotice::NotRaw || pgm.get() {
             asking.set(false);
         }
-        if notice.get() == CodecNotice::None {
+        if before.is_some_and(|b| b != now) {
             answer.set(None);
         }
+        now
     });
-    let switch = move |_| {
-        asking.set(false);
-        running.set(true);
+    let ask = move |on: bool| {
+        asking.set(on);
         answer.set(None);
+        // The pressed button hides: the focus stays in the sheet, so Escape still closes it.
+        focus("[data-role=\"colors\"]");
+    };
+    let switch = move |_| {
+        ask(false);
+        running.set(true);
         spawn_local(async move {
             let got = color_io::switch_to_raw(&id.get_value()).await;
             // The sheet may be closed by now.
@@ -181,7 +205,7 @@ fn Codec(
                 hidden=move || !offer() || asking.get()
                 disabled=pgm
                 title=move || if pgm.get() { SWITCH_IN_PGM } else { "" }
-                on:click=move |_| asking.set(true)
+                on:click=move |_| ask(true)
             >
                 {SWITCH_TEXT}
             </button>
@@ -198,7 +222,7 @@ fn Codec(
                 type="button"
                 data-role="codec-switch-no"
                 hidden=move || !offer() || !asking.get()
-                on:click=move |_| asking.set(false)
+                on:click=move |_| ask(false)
             >
                 {SWITCH_NO}
             </button>
@@ -215,6 +239,7 @@ struct Grab {
     y: f64,
     radius: f64,
     from: Wheel,
+    moved: bool,
 }
 
 /// One wheel. A drag moves the point by the hand's own movement (a touch alone changes nothing).
@@ -248,6 +273,7 @@ fn WheelControl(
             y: f64::from(e.client_y()),
             radius,
             from,
+            moved: false,
         }));
     };
     let on_move = move |e: ev::PointerEvent| {
@@ -256,6 +282,11 @@ fn WheelControl(
         };
         let dx = (f64::from(e.client_x()) - g.x) / g.radius;
         let dy = (f64::from(e.client_y()) - g.y) / g.radius;
+        // A touch may send a move of nothing; back at the start of a real drag is a write.
+        if !g.moved && dx == 0.0 && dy == 0.0 {
+            return;
+        }
+        grab.set_value(Some(Grab { moved: true, ..g }));
         write.run(ColorSet::of_wheel(kind, drag(kind, &g.from, dx, dy)));
     };
     let on_end = move |_: ev::PointerEvent| grab.set_value(None);

@@ -171,6 +171,7 @@ impl Store {
         if self.cameras.with_untracked(|c| *c != agg.cameras) {
             self.cameras.set(agg.cameras);
         }
+        self.settle_colors();
         if self.tls.with_untracked(|t| *t != agg.tls) {
             self.tls.set(agg.tls);
         }

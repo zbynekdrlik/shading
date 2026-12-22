@@ -167,34 +167,86 @@ fn a_failed_write_still_lets_the_last_value_go() {
     assert_eq!(s.next(100.0), Some(lift(0.2)));
     s.answered(Sent::Failed(Some(NotAppliedReason::CameraOffline)), 150.0);
     assert_eq!(s.failure(), Some("Kamera je offline, nič sa nezapísalo"));
-    assert_eq!(
-        s.shown(&state(), false, 160.0),
-        state(),
-        "back to the camera's"
-    );
+    assert_eq!(s.shown(&state(), 160.0), state(), "back to the camera's");
     s.push(&lift(0.3), 200.0);
     assert_eq!(s.failure(), None);
 }
 
 #[test]
-fn the_written_value_stays_until_the_camera_reports_it() {
-    let red = |c: ColorState| c.lift.unwrap().red;
+fn a_failed_part_that_nothing_replaces_is_named_and_shown_as_the_cameras() {
     let mut s = Sender::default();
     s.push(&lift(0.2), 0.0);
-    assert_eq!(red(s.shown(&state(), false, 0.0)), 0.2);
+    s.next(0.0);
+    s.push(&Knob::Hue.set(0.5), 10.0);
+    s.answered(Sent::Failed(None), 50.0);
+    assert!(s.failure().is_some(), "the lift was never written");
+    let shown = s.shown(&state(), 60.0);
+    assert_eq!((red(shown), shown.hue), (0.0, Some(0.5)));
+    assert_eq!(s.next(100.0), Some(Knob::Hue.set(0.5)));
+    s.answered(Sent::Ok, 120.0);
+    assert!(s.failure().is_some(), "still true after the next write");
+}
+
+fn red(c: ColorState) -> f64 {
+    c.lift.unwrap().red
+}
+
+fn with_lift(v: f64) -> ColorState {
+    state().with(&lift(v))
+}
+
+#[test]
+fn the_written_value_stays_until_the_camera_reports_it() {
+    let mut s = Sender::default();
+    s.push(&lift(0.2), 0.0);
+    assert_eq!(red(s.shown(&state(), 0.0)), 0.2);
     s.next(0.0);
     s.answered(Sent::Ok, 100.0);
-    assert_eq!(red(s.shown(&state(), false, 200.0)), 0.2, "an older push");
-    assert_eq!(red(s.shown(&state(), true, 200.0)), 0.0, "not taken");
-    assert_eq!(
-        red(s.shown(&state(), false, 4200.0)),
-        0.0,
-        "the hold ran out"
-    );
+    s.reported(&state(), false);
+    assert_eq!(red(s.shown(&state(), 200.0)), 0.2, "an older push");
+    assert_eq!(red(s.shown(&state(), 4200.0)), 0.0, "the hold ran out");
     // After it, a new write does not bring the old value of another part back.
     s.push(&Knob::Hue.set(0.5), 5000.0);
-    let shown = s.shown(&state(), false, 5000.0);
+    let shown = s.shown(&state(), 5000.0);
     assert_eq!((red(shown), shown.hue), (0.0, Some(0.5)));
+}
+
+#[test]
+fn a_change_from_elsewhere_shows_once_the_camera_took_the_write() {
+    let mut s = Sender::default();
+    s.push(&lift(0.2), 0.0);
+    s.next(0.0);
+    s.reported(&with_lift(0.2), false);
+    s.answered(Sent::Ok, 50.0);
+    // The operator goes on with another control; the camera reports the lift.
+    s.push(&Knob::Hue.set(0.5), 60.0);
+    s.reported(&with_lift(0.2), false);
+    assert_eq!(red(s.shown(&with_lift(0.4), 70.0)), 0.4, "another device");
+    assert_eq!(s.shown(&with_lift(0.4), 70.0).hue, Some(0.5));
+}
+
+#[test]
+fn a_reset_is_held_until_every_part_is_back() {
+    let mut s = Sender::default();
+    s.push(&reset_all(), 0.0);
+    s.next(0.0);
+    s.answered(Sent::Ok, 10.0);
+    s.reported(&with_lift(0.3), false);
+    assert_eq!(red(s.shown(&with_lift(0.3), 20.0)), 0.0);
+    s.reported(&state(), false);
+    assert_eq!(red(s.shown(&with_lift(0.3), 30.0)), 0.3);
+}
+
+#[test]
+fn a_write_the_camera_did_not_take_goes_back_after_its_answer() {
+    let mut s = Sender::default();
+    s.push(&lift(0.2), 0.0);
+    s.next(0.0);
+    s.reported(&state(), true);
+    assert_eq!(red(s.shown(&state(), 10.0)), 0.2, "of the write before");
+    s.answered(Sent::Ok, 20.0);
+    s.reported(&state(), true);
+    assert_eq!(red(s.shown(&state(), 20.0)), 0.0);
 }
 
 #[test]

@@ -27,9 +27,28 @@ impl Store {
         let reported = cam.state.as_ref()?.color?;
         let now = self.now.get().max(net::now_ms());
         Some(self.colors.with(|c| match c.get(&cam.id) {
-            Some(s) => s.shown(&reported, not_taken(cam).is_some(), now),
+            Some(s) => s.shown(&reported, now),
             None => reported,
         }))
+    }
+
+    /// Tells the senders what the cameras report now; after every state and every answer.
+    pub(super) fn settle_colors(&self) {
+        let settled = self.colors.with_untracked(|c| {
+            let mut c = c.clone();
+            self.cameras.with_untracked(|cams| {
+                for cam in cams {
+                    let reported = cam.state.as_ref().and_then(|s| s.color);
+                    if let (Some(s), Some(state)) = (c.get_mut(&cam.id), reported) {
+                        s.reported(&state, not_taken(cam).is_some());
+                    }
+                }
+            });
+            c
+        });
+        if self.colors.with_untracked(|c| *c != settled) {
+            self.colors.set(settled);
+        }
     }
 
     /// Why the last colour write of camera `id` failed (tracked).
@@ -57,6 +76,7 @@ fn pump(store: Store, id: String) {
                     s.answered(sent, now);
                 }
             });
+            store.settle_colors();
             pump(store, id);
         }),
         Some((None, Some(wait))) => set_timeout(
