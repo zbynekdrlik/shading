@@ -352,7 +352,7 @@ pub fn recall_request(
             shutter: values.shutter,
             kelvin: values.kelvin,
             tint: values.tint,
-            color: values.color.filter(|_| has_color),
+            color: values.color.filter(|_| has_color).map(Box::new),
             ..SetRequest::default()
         }
     };

@@ -290,6 +290,15 @@ pub fn format_body(format: &serde_json::Value, label: &str) -> String {
     serde_json::Value::Object(body).to_string()
 }
 
+/// The body that changes only the codec of `format` (the camera's own `GET system/format`,
+/// shading#83). Like [`format_body`], with the frame rate kept.
+pub fn codec_body(format: &serde_json::Value, codec: &str) -> String {
+    let mut with_codec = format.clone();
+    with_codec["codec"] = codec.into();
+    let rate = format.get("frameRate").and_then(|r| r.as_str());
+    format_body(&with_codec, rate.unwrap_or_default())
+}
+
 /// A write that did not happen, and the request that failed: the `PUT` with the body that was sent,
 /// or the `GET` a frame-rate write starts with.
 #[derive(Debug)]
@@ -462,17 +471,37 @@ impl RestClient {
             },
             _ => write_body(w),
         };
-        let body = body.as_deref();
+        self.put(path, body.as_deref())
+    }
+
+    /// One `PUT`, logged at INFO with its body, status and duration.
+    pub fn put(&self, path: &str, body: Option<&str>) -> Result<(), WriteFailed> {
+        self.put_logged(path, body, false)
+    }
+
+    /// One `PUT` of a stream of them (a colour wheel drag, shading#83): its success at DEBUG.
+    pub fn put_quiet(&self, path: &str, body: &str) -> Result<(), WriteFailed> {
+        self.put_logged(path, Some(body), true)
+    }
+
+    fn put_logged(&self, path: &str, body: Option<&str>, quiet: bool) -> Result<(), WriteFailed> {
         let sent = body.unwrap_or_default();
         let started = Instant::now();
         let result = self.request("PUT", path, body);
         let duration_ms = started.elapsed().as_millis() as u64;
         let error = match result {
             Ok(resp) if (200..300).contains(&resp.status) => {
-                tracing::info!(
-                    camera = %self.addr, path, body = sent,
-                    status = resp.status, duration_ms, "camera REST PUT"
-                );
+                if quiet {
+                    tracing::debug!(
+                        camera = %self.addr, path, body = sent,
+                        status = resp.status, duration_ms, "camera REST PUT"
+                    );
+                } else {
+                    tracing::info!(
+                        camera = %self.addr, path, body = sent,
+                        status = resp.status, duration_ms, "camera REST PUT"
+                    );
+                }
                 return Ok(());
             }
             Ok(resp) => {

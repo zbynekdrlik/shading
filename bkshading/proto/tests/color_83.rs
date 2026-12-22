@@ -264,7 +264,7 @@ fn the_wire_is_additive() {
         None
     );
     let req = SetRequest {
-        color: Some(set(json!({"lift": {"red": 0.1}}))),
+        color: Some(Box::new(set(json!({"lift": {"red": 0.1}})))),
         ..SetRequest::default()
     };
     assert_eq!(
@@ -294,7 +294,7 @@ fn a_preset_keeps_the_colour_and_an_old_one_leaves_it_alone() {
     assert!(!v.color.unwrap().reset);
 
     let (req, skipped, _) = recall_request(&v, None, true, None, false);
-    assert_eq!(req.color, v.color);
+    assert_eq!(req.color.as_deref(), v.color.as_ref());
     assert!(skipped.is_empty());
     // The colour does not move with the iris-only confirm.
     let (req, skipped, _) = recall_request(&v, None, true, None, true);
@@ -316,7 +316,7 @@ fn a_preset_keeps_the_colour_and_an_old_one_leaves_it_alone() {
     assert_eq!(serde_json::to_value(&old).unwrap(), json!({"iso": 800}));
 
     let written = SetRequest {
-        color: v.color,
+        color: v.color.map(Box::new),
         ..SetRequest::default()
     };
     assert_eq!(not_applied_of(&written, &["color".into()]), ["color"]);

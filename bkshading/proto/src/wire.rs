@@ -378,7 +378,7 @@ pub struct SetRequest {
     /// The colour corrector's parts to write (shading#83, 0.2.44, additive). A value outside the
     /// camera's range refuses the whole request. An older relay ignores the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub color: Option<crate::color::ColorSet>,
+    pub color: Option<Box<crate::color::ColorSet>>,
 }
 
 /// Whether a camera's reported frame rate matches the box's grab mode (issue 809). A

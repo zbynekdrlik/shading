@@ -37,6 +37,7 @@ use bkshading_proto::wire::{
 };
 
 pub mod ble;
+pub mod color;
 pub mod discover;
 pub mod drift;
 pub mod focus;
@@ -284,6 +285,11 @@ pub struct CameraSession {
     drift: Mutex<DriftTracker>,
     /// The display LUT reads (shading#47): the display list per link, the last state logged.
     lut: lut::LutReader,
+    /// The colour corrector's own lane (shading#83).
+    color: color::ColorLane,
+    /// Held over a write of `system/format`: a frame rate and a codec switch each send the whole
+    /// format, so one must not write back what the other just changed (shading#83).
+    format_io: Mutex<()>,
     /// Focus commands and reads past every lock above (shading#74).
     focus: Arc<focus::FocusLane>,
 }
@@ -311,6 +317,8 @@ impl CameraSession {
             set_queue: Mutex::new(SetQueue::default()),
             drift: Mutex::new(DriftTracker::default()),
             lut: lut::LutReader::default(),
+            color: color::ColorLane::default(),
+            format_io: Mutex::new(()),
             focus: Arc::new(focus::FocusLane::new(
                 focus::FOCUS_TIMEOUT,
                 focus::FOCUS_MAX_WAIT,
@@ -518,6 +526,7 @@ impl CameraSession {
         lock(&self.lens).clear();
         lock(&self.reported_missing).clear();
         self.lut.forget();
+        self.color.forget();
         let mut link = lock(&self.link);
         // Under the link lock, as in `link()`, so the two copies change in the same order.
         self.focus.set_camera(None);
@@ -563,6 +572,8 @@ impl CameraSession {
                         self.note_endpoint_failure(path, e);
                     }
                 }
+                self.color
+                    .set_codec(read.format.as_ref().and_then(|f| f.codec.clone()));
                 let (mut params, mut caps) = params_and_caps(&read);
                 let mut basis = WriteBasis::from_read(&read);
                 self.widen_slider_grid(&read, &mut params, &mut caps, &mut basis);
@@ -695,11 +706,22 @@ impl CameraSession {
     /// `min_read_interval_ms` of the last real read it is served from the cache with no camera
     /// traffic. Never panics.
     pub fn read_state(&self) -> RelayState {
+        let (state, real) = self.read_params_state();
+        // shading#83: after the exposure read is stored and its lock released, so a write never
+        // waits for the corrector's reads.
+        if real && state.online {
+            self.read_color();
+        }
+        self.overlay_color(state)
+    }
+
+    /// The state without the colour, and whether it was a real read.
+    fn read_params_state(&self) -> (RelayState, bool) {
         let mut cache = lock(&self.read_cache);
         let now_ms = self.clock.now_ms();
         if let Some(c) = cache.as_ref() {
             if read_is_fresh(Some(c.read_at_ms), now_ms, self.min_read_interval_ms) {
-                return c.state.clone();
+                return (c.state.clone(), false);
             }
         }
         let mut reading = self.read_now();
@@ -717,7 +739,7 @@ impl CameraSession {
             basis: reading.basis,
             read_at_ms: now_ms,
         });
-        reading.state
+        (reading.state, true)
     }
 
     /// shading#46: compares a plain read with the baseline (`compare`) or only keeps it, and puts
@@ -779,14 +801,14 @@ impl CameraSession {
         Some((basis, link))
     }
 
-    /// Submits a shading write through the single-flight FIFO gate (issue 1309/1337) — the entry
-    /// point of `PUT /api/params`. With no write in flight this call plans on the cached read (one
+    /// Submits the exposure values of a write through the single-flight FIFO gate (issue
+    /// 1309/1337); [`CameraSession::submit`] is the entry point of `PUT /api/params`. With no write in flight this call plans on the cached read (one
     /// real read when it is older than the floor), writes this SET and every SET that queues behind
     /// it IN ORDER, then reads the camera back (after [`APERTURE_READBACK_DELAY_MS`] when the iris
     /// was written) and returns that state with `notApplied` filled. The gate stays shut through
     /// the read-back; a SET that arrived during it is written in a further round. With a write in flight the SET is queued and `Queued`
     /// returned at once.
-    pub fn submit(self: &Arc<Self>, req: &SetRequest) -> Result<ApplyOutcome> {
+    fn submit_params(self: &Arc<Self>, req: &SetRequest) -> Result<ApplyOutcome> {
         let current = match lock(&self.set_queue).submit(req.clone()) {
             SubmitAction::Queued { total } => {
                 tracing::info!(
@@ -922,7 +944,7 @@ impl CameraSession {
         }
         Ok(ApplyOutcome::Applied {
             count,
-            state: Box::new(state),
+            state: Box::new(self.overlay_color(state)),
         })
     }
 
@@ -944,6 +966,7 @@ impl CameraSession {
             "shading SET"
         );
         for w in &writes {
+            let _format = matches!(w, RestWrite::FrameRate(_)).then(|| lock(&self.format_io));
             if let Err(WriteFailed { error: e, request }) = link.client.write(w) {
                 // A slider position past the end of a lens with no description (the default range
                 // 2.8..22 on an f/4 lens) may be refused as out of range: the camera did not take
