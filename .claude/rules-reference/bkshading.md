@@ -993,6 +993,17 @@ goes onto one camera, all, or the cameras selected on the cards, each camera get
   NEW `/tally` (`POST /__tally {"pgm": N}`). Delete leftover presets in `beforeEach`: the file
   lives in the run's layout dir across tests.
 
+## Colour wheels (shading#83, v0.2.44)
+- **The corrector acts only with a `BRaw:*` codec** (cam5, 22.12.2026); with ProRes the camera takes
+  and reads back every value and the picture stays the same. "The write landed" proves nothing about
+  the picture: look at `color.active`.
+- The switch of the codec disturbs the HDMI output for a few frames, so it is only ever the
+  operator's own press (`POST …/raw-codec`), never a side effect of a colour write.
+- The panel's wheel spans are narrower than the camera's ranges (`panel/src/behave/color.rs`); a
+  value set beyond them elsewhere shows at the rim and a drag starts from there.
+- E2E `wheels.spec.js` runs on the presets instance (:8775); the stub serves `color` only after a
+  test puts it in with `/__state`, so the other specs have no "Farby" button.
+
 ## Panel presence + the panel machine's OBS (shading#68, v0.2.38)
 dcontroller#294 readiness: "is the PP grading notebook's panel open and its OBS live?".
 - `?panel=<name>` -> `localStorage shading.panel` (`behave/presence.rs`, `store/presence_io.rs`,

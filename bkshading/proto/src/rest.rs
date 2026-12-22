@@ -90,6 +90,9 @@ pub const FORMAT: &str = "/system/format";
 /// `GET` `{supportedFormats: [{codecs, frameRates, recordResolution, ...}]}`.
 pub const SUPPORTED_FORMATS: &str = "/system/supportedFormats";
 
+/// `GET` `{recording}` — whether the camera records now (shading#83: the codec never changes then).
+pub const RECORD: &str = "/transports/0/record";
+
 /// `GET` `{displays: [name]}` — the camera's monitoring outputs (`HDMI`, `LCD`, ...; shading#47).
 /// Not part of [`READ_ENDPOINTS`]: the relay reads the LUT state on its own, once per link.
 pub const MONITORING_DISPLAYS: &str = "/monitoring/display";
@@ -296,6 +299,7 @@ pub struct Format {
     pub min_off_speed_frame_rate: Option<f64>,
     pub max_off_speed_frame_rate: Option<f64>,
     pub record_resolution: Option<Resolution>,
+    pub sensor_resolution: Option<Resolution>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -304,6 +308,7 @@ pub struct SupportedFormat {
     pub codecs: Vec<String>,
     pub frame_rates: Vec<String>,
     pub record_resolution: Option<Resolution>,
+    pub sensor_resolution: Option<Resolution>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -358,4 +363,11 @@ pub struct DisplayLut {
 #[serde(default)]
 pub struct FocusAssist {
     pub enabled: Option<bool>,
+}
+
+/// `GET transports/0/record` (shading#83).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Record {
+    pub recording: Option<bool>,
 }

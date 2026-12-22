@@ -3,6 +3,7 @@
 //! a recall). The service decides the recall (`bkshading_proto::preset::plan_recall`); the panel
 //! only names the targets and says what came back.
 
+use bkshading_proto::color::COLOR_KEY;
 use bkshading_proto::preset::{
     KeySkip, Preset, PresetRefusal, RecallOutcome, RecallRequest, RecallResult, RecallSkip,
     SaveAnswer,
@@ -80,6 +81,7 @@ pub fn key_label(key: &str) -> &'static str {
         "shutter" => "uzávierka",
         "kelvin" => "biely bod",
         "tint" => "tint",
+        COLOR_KEY => "farby",
         _ => "hodnota",
     }
 }
@@ -148,6 +150,9 @@ pub fn result_line(r: &RecallResult, label: &str) -> String {
                     key_label(&k.key)
                 ),
                 KeySkip::NoGrid => format!("{} — kamera nehlási clony", key_label(&k.key)),
+                KeySkip::NoCorrector => {
+                    format!("{} — kamera ich teraz nehlási", key_label(&k.key))
+                }
                 KeySkip::Unknown => key_label(&k.key).to_string(),
             })
             .collect::<Vec<_>>()
@@ -317,6 +322,17 @@ mod tests {
                 "CAM2"
             ),
             "CAM2: nepodarilo sa — Relé kamery je nedostupné"
+        );
+        let no_color = SkippedKey {
+            key: "color".into(),
+            reason: KeySkip::NoCorrector,
+        };
+        assert_eq!(
+            result_line(
+                &RecallResult::written("cam1", vec![no_color], vec!["color".into()], None),
+                "CAM1"
+            ),
+            "CAM1: nastavené okrem: farby — kamera ich teraz nehlási · kamera neprijala: farby"
         );
         let held = |reason| {
             RecallResult::written(

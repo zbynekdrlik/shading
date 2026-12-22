@@ -194,7 +194,7 @@ pub fn Presets() -> impl IntoView {
         >
             <h2 id="presets-title">"Presety"</h2>
             <p class="hint">
-                "Preset uloží clonu, ISO, uzávierku a biely bod všetkých kamier. Pri vyvolaní dostane každá kamera svoje vlastné uložené hodnoty."
+                "Preset uloží clonu, ISO, uzávierku, biely bod a farby všetkých kamier. Pri vyvolaní dostane každá kamera svoje vlastné uložené hodnoty."
             </p>
             <form class="psave" on:submit=on_save>
                 <input

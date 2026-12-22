@@ -180,6 +180,11 @@ pub struct RelayState {
     /// firmware answering 404, offline) and from an older relay. `#[serde(default)]`.
     #[serde(default)]
     pub lut: Option<crate::lut::LutState>,
+    /// The camera's colour corrector (shading#83, 0.2.44, additive): REST `colorCorrection/*`, read
+    /// at the read floor and after a colour write. `None` when the camera does not serve it, over
+    /// Bluetooth, offline, and from an older relay. `#[serde(default)]`.
+    #[serde(default)]
+    pub color: Option<crate::color::ColorState>,
 }
 
 /// The most [`RelayState::outside_changes`] a relay keeps (shading#46); older ones drop first.
@@ -339,6 +344,7 @@ impl RelayState {
             outside_changes: Vec::new(),
             bluetooth: None,
             lut: None,
+            color: None,
         }
     }
 }
@@ -369,6 +375,10 @@ pub struct SetRequest {
     /// ignores the field.
     #[serde(default)]
     pub aperture_step: Option<i64>,
+    /// The colour corrector's parts to write (shading#83, 0.2.44, additive). A value outside the
+    /// camera's range refuses the whole request. An older relay ignores the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<Box<crate::color::ColorSet>>,
 }
 
 /// Whether a camera's reported frame rate matches the box's grab mode (issue 809). A
@@ -743,6 +753,9 @@ pub fn summarize_set_request(req: &SetRequest) -> String {
     }
     if let Some(v) = req.aperture_step {
         parts.push(format!("aperture_step={v}"));
+    }
+    if let Some(v) = &req.color {
+        parts.push(format!("color[{}]", v.summary()));
     }
     if parts.is_empty() {
         "(none)".to_string()

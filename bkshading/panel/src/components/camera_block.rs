@@ -20,6 +20,7 @@ use crate::behave::block::{
     tally_badge,
 };
 use crate::behave::bluetooth::{link_line, Link, LINK_TITLE};
+use crate::behave::color::{OPEN_TEXT, OPEN_TITLE};
 use crate::behave::holds::WriteAnswer;
 use crate::behave::refusal::{header_reason, new_refusal_note, reason_text};
 use crate::behave::steppers::{Pane, Row, RowView, Steppers};
@@ -174,6 +175,20 @@ pub fn CameraBlock(id: String) -> impl IntoView {
     let ghost = Memo::new(move |_| store.arrange.with(|a| a.hidden_in_edit(&id.get_value())));
     // shading#69: whether the operator selected this camera for a preset recall.
     let selected = Memo::new(move |_| store.selected.with(|s| s.contains(&id.get_value())));
+    // Once the camera has reported its colours the button stays, so going offline moves nothing.
+    let has_color = Memo::new(move |was: Option<&bool>| {
+        was == Some(&true)
+            || cam.with(|c| {
+                c.as_ref()
+                    .and_then(|c| c.state.as_ref())
+                    .is_some_and(|s| s.color.is_some())
+            })
+    });
+    let colors_open = Memo::new(move |_| {
+        store
+            .color_for
+            .with(|c| c.as_deref() == Some(&*id.get_value()))
+    });
     let online = move || cam.with(|c| c.as_ref().is_some_and(is_online));
     let control = move || cam.with(|c| c.as_ref().map(control_word).unwrap_or_default());
     let label = move || cam.with(|c| c.as_ref().map(|c| c.label.clone()).unwrap_or_default());
@@ -370,8 +385,28 @@ pub fn CameraBlock(id: String) -> impl IntoView {
                 >
                     {move || badge().unwrap_or_default()}
                 </button>
-                <div class="pane-pill seg" role="tablist" aria-label=move || format!("{}: ovládače", label())>
-                    {tabs}
+                <div class="pane-bar">
+                    <div class="pane-pill seg" role="tablist" aria-label=move || format!("{}: ovládače", label())>
+                        {tabs}
+                    </div>
+                    // shading#83: only for a camera whose relay reports the colour corrector.
+                    <Show when=move || has_color.get()>
+                        <button
+                            type="button"
+                            class="farby"
+                            data-role="color-open"
+                            aria-haspopup="dialog"
+                            aria-expanded=move || colors_open.get().to_string()
+                            title=OPEN_TITLE
+                            disabled=move || !online()
+                            on:click=move |_| {
+                                let me = id.get_value();
+                                store.color_for.update(|c| *c = (c.as_ref() != Some(&me)).then_some(me));
+                            }
+                        >
+                            {OPEN_TEXT}
+                        </button>
+                    </Show>
                 </div>
                 // Both panes share one grid cell: the card is as tall as the taller pane, always.
                 <div class="panes" data-show=move || pane.get().word() data-role="params">

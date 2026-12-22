@@ -195,6 +195,11 @@ UseDomains=no
 | `lens/zoom` | `{focalLength, normalised}` | read only (v0.2.5): `focalLength` keys what the relay learns about the lens's aperture steps; a body without it is fine. Also read for `GET /api/focus-assist` (v0.2.41, shading#74) | — |
 | `system/format` | `{codec, frameRate, offSpeedFrameRate, min/maxOffSpeedFrameRate, recordResolution, …}` | read; set `{codec, frameRate, recordResolution, sensorResolution}` = the camera's own values (one it does not report is left out) with the new rate (v0.2.43, shading#79; before that `{frameRate}` alone, which the Pocket 4K refuses), never `offSpeedEnabled`. Its `offSpeedEnabled` is also read for `GET /api/focus-assist` (v0.2.42, shading#77) | `d006` / `d007` |
 | `system/supportedFormats` | `{supportedFormats: [{codecs, frameRates, recordResolution}]}` | read (the settable frame rates) | `d006` choices |
+| `colorCorrection/{lift,gamma,gain,offset}` | `{red, green, blue, luma}` | read + set (v0.2.44, shading#83), only the given fields | — |
+| `colorCorrection/contrast` | `{pivot, adjust}` | read + set (v0.2.44, shading#83) | — |
+| `colorCorrection/color` | `{hue, saturation}` | read + set (v0.2.44, shading#83) | — |
+| `colorCorrection/lumaContribution` | `{lumaContribution}` | read + set (v0.2.44, shading#83) | — |
+| `transports/0/record` | `{recording}` | read only, right before a switch to Blackmagic RAW (v0.2.44, shading#83) | — |
 | `monitoring/display` | `{displays: [name]}` | read only: once per camera link for the displays whose LUT state is read (v0.2.31, shading#47), and once more, repeated until it names a display, for `GET /api/focus-assist` (v0.2.40, shading#74) | — |
 | `monitoring/{display}/focusAssist` | `{enabled}` | read only, and only for `GET /api/focus-assist` (v0.2.40, shading#74); the name percent-encoded | — |
 | `monitoring/{display}/displayLUT` | `{enabled}` | read only (v0.2.31, shading#47): whether the display LUT is applied on that output; the name percent-encoded | — |
@@ -419,6 +424,38 @@ UseDomains=no
   - `autoWb: true` now runs the camera's auto white balance.
   - A camera that refuses a write (e.g. 403 while auto exposure owns the iris) answers 502 with
     the camera's own status and text.
+- **Colour corrector (since v0.2.44, shading#83, additive).** No existing key, status or asset
+  changes; nothing for camera-box to change beyond the pin.
+  - **State field `color`:** `{lift, gamma, gain, offset: {red, green, blue, luma}, contrast:
+    {adjust, pivot}, hue, saturation, lumaMix, active}`. A part the camera does not serve is `null`.
+    **The whole field is `null` or absent** when the camera serves none of it (404/501), over Bluetooth,
+    while the camera is offline, and from an older relay. `active`: `true` = the camera's codec is
+    Blackmagic RAW, so the values show in the picture; `false` = another codec, which stores the
+    values and ignores them; `null` = the codec is not known.
+  - Read at the read floor after the exposure read is done, never in it, and with the next state
+    after a lost camera link or a value that could not be read back. A part that could not be
+    read keeps its last value.
+  - **`PUT /api/params` key `color`:** the same shape, every field optional, plus `reset: true` =
+    everything neutral first. One camera `PUT` per touched resource, with only the given fields. It
+    does not wait for the exposure writes and they do not wait for it. Ranges: lift -2..2, gamma
+    -4..4, gain 0..16, offset -8..8, contrast `adjust` 0..2 and `pivot` 0..1, `hue` -1..1,
+    `saturation` 0..2, `lumaMix` 0..1.
+    - A value outside them answers 422 and nothing of the request is written, header
+      `x-bkshading-reason: not-in-choices`; so does a colour-only write over Bluetooth.
+    - A value the camera reads back differently lists `color` in `notApplied` (reason
+      `camera-kept-value`). A camera that refuses or does not answer fails a colour-only write with
+      502 as for any key; next to exposure values, which are written, it is `notApplied: color`.
+    - It is never listed in `outsideChanges`.
+  - **`POST /api/color/raw-codec`** (no body): switches the camera to a Blackmagic RAW codec it
+    lists for its current resolution, sensor area and frame rate (12:1 when offered) and changes nothing else of
+    the format. Never a side effect of a colour write: it costs a few HDMI frames. Always 200:
+    `{"ok": true, "codec": "BRaw:12_1", "state": {…}}` (also when it already was on one), or
+    `{"ok": false, "refusal": <word>}`. Every word means the relay saw no switch; only after
+    `camera-not-answering` may the camera still have made it (the next state tells). Words:
+    `recording`, `recording-unknown` (the camera does not say whether it records),
+    `no-raw-codec`, `camera-refused`, `camera-kept-codec`, `camera-not-answering`,
+    `camera-offline`, `not-supported` (Bluetooth), `relay-off`. The relay does not know the tally;
+    the service adds that rule. More words may come: read an unknown one as "not switched".
 - **Focus for autofocus on the same box: `PUT` / `GET /api/focus`, `GET /api/focus-assist` (since
   v0.2.40, shading#74, additive).** Agreed with autofocus. autofocus sets only focus, shading everything else.
   - **Loopback only.** Any other client gets 403, because the relay's API has no login on the rig
@@ -791,6 +828,19 @@ UseDomains=no
   - The NEW file `bkshading-presets.json` lives next to `--layout-file`, else next to `--config`
     (`--presets-file` moves it; none of the three = memory only). For camera-box: the strih unit's
     state directory gets one more file the service writes; nothing to provision.
+- **Colour wheels (since v0.2.44, shading#83, additive).** Service<->panel only.
+  - `CameraView.state.color` and the `color` key of `PUT /api/cameras/<id>/params` are the relay's,
+    passed through.
+  - NEW route `POST /api/cameras/<id>/raw-codec` -> the relay's `/api/color/raw-codec` answer. It
+    sends nothing and answers `in-program` for a camera in PGM, and `tally-unknown` while a
+    configured `[tally]` is failing or has lost OBS. Further words of its own: `relay-unreachable`,
+    `service-off`; a relay older than 0.2.44 is `not-supported`.
+    `relay-unreachable` is also a relay that did not answer within 10 s: the switch may still have
+    been made, the next state tells. An unknown camera is 404.
+  - A preset's camera values gain `color` (the corrector without `active`; absent in a preset saved
+    before, which then leaves the colour alone). A recall writes it with the camera's other values;
+    in PGM it is written, only the aperture waits. A camera that reports no `color` now gets
+    `skipped: [{key: "color", reason: "no-corrector"}]`.
 
 ## Not shading's
 
