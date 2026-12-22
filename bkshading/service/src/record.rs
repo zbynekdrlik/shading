@@ -251,6 +251,9 @@ impl RecordBook {
             if agg.off {
                 // Nothing is asked while the service is off, so nothing is missing either.
                 shown.alarm = None;
+                // What was heard before is old when it is switched on again.
+                let entry = inner.seen.entry(cam.id.clone()).or_default();
+                (entry.word, entry.silent_since) = (None, None);
             }
             cam.record = Some(shown);
             if learns {

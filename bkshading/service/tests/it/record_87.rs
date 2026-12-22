@@ -516,6 +516,11 @@ fn a_camera_that_is_on_bluetooth_now_is_missed_by_nobody() {
 
 /// One view, judged at `now_ms`.
 fn judge(book: &RecordBook, state: Option<RelayState>, now_ms: u64) -> RecordView {
+    judge_with(book, state, now_ms, false)
+}
+
+/// `off` = the service is switched off.
+fn judge_with(book: &RecordBook, state: Option<RelayState>, now_ms: u64, off: bool) -> RecordView {
     let toml = "bind = \"127.0.0.1:0\"\n[[camera]]\nid = \"cam1\"\nlabel = \"cam1\"\n\
                 transport = \"cambox-relay\"\naddress = \"127.0.0.1:9\"\n";
     let config = ServiceConfig::from_toml_str(toml).unwrap();
@@ -524,7 +529,7 @@ fn judge(book: &RecordBook, state: Option<RelayState>, now_ms: u64) -> RecordVie
         version: "test".into(),
         cameras: vec![cam],
         tls: None,
-        off: false,
+        off,
     };
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     let start = *START.get_or_init(std::time::Instant::now);
@@ -542,6 +547,22 @@ fn wanted() -> RecordBook {
     let file = dir.path().join("r.json");
     std::fs::write(&file, r#"{"cameras":{"cam1":{"wanted":true}}}"#).unwrap();
     RecordBook::open(Some(file))
+}
+
+#[test]
+fn what_was_heard_before_the_service_was_switched_off_is_old() {
+    let book = RecordBook::open(None);
+    judge(&book, Some(state(says(false, 7000))), 1000);
+    judge_with(&book, None, 2000, true);
+    // Started by hand meanwhile: nobody saw it begin.
+    let v = judge(&book, Some(state(says(true, 7000))), 3_600_000);
+    assert!(v.at_least, "{v:?}");
+    // And a silence starts to count when it is on again.
+    let book = wanted();
+    judge(&book, None, 1000);
+    assert_eq!(judge_with(&book, None, 2000, true).alarm, None);
+    assert_eq!(judge(&book, None, 3_600_000).alarm, None);
+    assert!(judge(&book, None, 3_610_000).alarm.is_some());
 }
 
 #[test]
