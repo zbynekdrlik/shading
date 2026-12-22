@@ -1,7 +1,8 @@
 //! The colour wheels of one camera (shading#83): a sheet docked at the bottom, so the cards and
 //! their pictures stay visible above it. Four wheels (balance) each with a luma slider and a reset,
-//! contrast, saturation and hue, and the line that says when the codec keeps the colours out of the
-//! picture. The rules are `behave::color`, the writes `store::color_io`.
+//! contrast, saturation and hue, every number a field to type in, and the line that says when the
+//! codec keeps the colours out of the picture. The rules are `behave::color`, the writes
+//! `store::color_io`.
 
 use bkshading_proto::color::{ColorState, Wheel, WheelKind};
 use leptos::ev;
@@ -11,12 +12,13 @@ use leptos::task::spawn_local;
 use wasm_bindgen::JsCast;
 
 use crate::behave::color::{
-    balance_text, codec_notice, drag, in_program, key_move, luma_set, luma_span, not_taken, number,
-    percent, point_place, reset_all, switch_refusal, wheel_name, wheel_reset, wheel_title,
-    CodecNotice, Knob, LUMA_TITLE, RESET_ALL_TEXT, RESET_TITLE, SWITCH_CONFIRM, SWITCH_IN_PGM,
-    SWITCH_NO, SWITCH_RUNS, SWITCH_TEXT, SWITCH_YES,
+    balance_text, codec_notice, drag, in_program, key_move, keyboard, luma_set, luma_span,
+    not_taken, number, percent, point_place, range_text, reset_all, switch_refusal, wheel_name,
+    wheel_reset, wheel_title, CodecNotice, Draft, Entry, Knob, Part, Undo, LUMA_TITLE, RANGE_MS,
+    RESET_ALL_TEXT, RESET_ALL_TITLE, RESET_TITLE, SWITCH_CONFIRM, SWITCH_IN_PGM, SWITCH_NO,
+    SWITCH_RUNS, SWITCH_TEXT, SWITCH_YES, UNDO_TEXT, UNDO_TITLE,
 };
-use crate::store::{color_io, Store};
+use crate::store::{color_io, net, Store};
 
 /// The sheet of the camera whose "Farby" was pressed, or nothing.
 #[component]
@@ -43,9 +45,30 @@ fn Sheet(id: String) -> impl IntoView {
     let shown =
         Memo::new(move |last: Option<&ColorState>| now.get().or(last.copied()).unwrap_or_default());
     let off = Signal::derive(move || now.with(Option::is_none));
-    let write = move |set| {
+    let undo = RwSignal::new(None::<Undo>);
+    let typing = Typing(StoredValue::new(None));
+    provide_context(typing);
+    let send = move |set| {
         if now.with_untracked(Option::is_some) {
             store.write_color(&id.get_value(), &set);
+        }
+    };
+    // Any other change ends the step back.
+    let write = move |set| {
+        undo.set(None);
+        send(set);
+    };
+    let reset = move |_| {
+        let before = Undo::after_reset(undo.get_untracked(), &shown.get_untracked());
+        send(reset_all());
+        undo.set(before);
+    };
+    let step_back = move |_| {
+        if let Some(u) = undo.get_untracked() {
+            send(u.look);
+            undo.set(Some(Undo { pressed: true, ..u }));
+            // The pressed button hides: the focus stays in the sheet.
+            focus(SHEET);
         }
     };
 
@@ -64,11 +87,28 @@ fn Sheet(id: String) -> impl IntoView {
         store.color_for.set(None);
     };
     let label = move || cam.with(|c| c.as_ref().map(|c| c.label.clone()).unwrap_or_default());
-    let trouble = move || {
+    let trouble = Memo::new(move |_| {
         store
             .color_failure(&id.get_value())
             .or_else(|| cam.with(|c| c.as_ref().and_then(not_taken)))
-    };
+    });
+    Effect::new(move |_| {
+        let failed = trouble.with(Option::is_some);
+        let Some(u) = undo.get() else { return };
+        if !shown.with(|c| u.stands(c)) {
+            undo.set(None);
+        } else if shown.with(|c| u.missed(c, failed)) {
+            // The look did not get back to the camera: offer it again.
+            undo.set(Some(Undo {
+                pressed: false,
+                ..u
+            }));
+        }
+    });
+    // A tap on a control leaves the field that is being typed in, also where the browser keeps the
+    // focus in it (iPhone): a button must not act before the typed value is written.
+    let leave = window_event_listener(ev::pointerdown, |e| leave_field(e.target()));
+    on_cleanup(move || leave.remove());
 
     view! {
         <section
@@ -86,12 +126,27 @@ fn Sheet(id: String) -> impl IntoView {
                 <h2 id="colors-title">
                     "Farby · "<span data-role="colors-camera">{label}</span>
                 </h2>
-                <span class="ctrouble" data-role="colors-trouble" role="status">{move || trouble().unwrap_or_default()}</span>
+                <span class="ctrouble" data-role="colors-trouble" role="status">{move || trouble.get().unwrap_or_default()}</span>
+                <button
+                    type="button"
+                    class="undo"
+                    class:gone=move || undo.get().is_none_or(|u| u.pressed)
+                    data-role="color-undo"
+                    title=UNDO_TITLE
+                    disabled=off
+                    // Before the field is left: a number begun after the reset must not be
+                    // written now, it would end the step back.
+                    on:pointerdown=move |_| typing.discard()
+                    on:click=step_back
+                >
+                    {UNDO_TEXT}
+                </button>
                 <button
                     type="button"
                     data-role="color-reset-all"
+                    title=RESET_ALL_TITLE
                     disabled=off
-                    on:click=move |_| write(reset_all())
+                    on:click=reset
                 >
                     {RESET_ALL_TEXT}
                 </button>
@@ -111,23 +166,67 @@ fn Sheet(id: String) -> impl IntoView {
                     .map(|k| {
                         let value = Memo::new(move |_| shown.with(|c| k.value(c)));
                         view! {
-                            <label class="knob">
+                            <div class="knob">
                                 <span class="klab">{k.label()}</span>
                                 <Slider
                                     role=k.role().to_string()
                                     label=k.label().to_string()
+                                    span=k.range()
                                     range=k.range()
                                     neutral=k.neutral()
                                     value=value
                                     off=off
                                     on_value=Callback::new(move |v| write(k.set(v)))
                                 />
-                            </label>
+                                <button
+                                    type="button"
+                                    class="back"
+                                    data-role=format!("{}-reset", k.role())
+                                    title=RESET_TITLE
+                                    aria-label=format!("{RESET_TITLE} {}", k.label())
+                                    disabled=off
+                                    on:click=move |_| write(k.reset())
+                                >
+                                    "↺"
+                                </button>
+                            </div>
                         }
                     })
                     .collect_view()}
             </div>
         </section>
+    }
+}
+
+/// The field somebody is in, for the one control that must not write it.
+#[derive(Clone, Copy)]
+struct Typing(StoredValue<Option<RwSignal<Option<Draft>>>>);
+
+impl Typing {
+    fn discard(self) {
+        if let Some(draft) = self.0.get_value() {
+            draft.set(None);
+        }
+    }
+}
+
+const SHEET: &str = "[data-role=\"colors\"]";
+
+/// Takes the focus out of the number field being typed in (which writes it), unless `target` is
+/// that field or no control at all.
+fn leave_field(target: Option<web_sys::EventTarget>) {
+    let Some(field) = document()
+        .active_element()
+        .filter(|a| a.class_list().contains("num"))
+        .and_then(|a| a.dyn_into::<web_sys::HtmlElement>().ok())
+    else {
+        return;
+    };
+    let pressed = target
+        .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+        .and_then(|t| t.closest("button, input, .wheel").ok().flatten());
+    if pressed.is_some_and(|p| !p.is_same_node(Some(&field))) {
+        let _ = field.blur();
     }
 }
 
@@ -169,7 +268,7 @@ fn Codec(
         asking.set(on);
         answer.set(None);
         // The pressed button hides: the focus stays in the sheet, so Escape still closes it.
-        focus("[data-role=\"colors\"]");
+        focus(SHEET);
     };
     let switch = move |_| {
         ask(false);
@@ -258,6 +357,8 @@ fn WheelControl(
         if dead.get_untracked() || !e.is_primary() || e.button() != 0 {
             return;
         }
+        // Before the drag's start is read: a typed value belongs to it.
+        leave_field(e.target());
         let (Some(from), Some(el)) = (
             value.get_untracked(),
             e.current_target()
@@ -341,28 +442,50 @@ fn WheelControl(
                     style:top=move || format!("{:.2}%", place.get().1)
                 ></span>
             </div>
-            <span class="wrgb" data-role=format!("color-{key}-rgb")>{move || balance_text(&wheel())}</span>
-            <label class="knob" title=LUMA_TITLE>
+            <div class="wrgb">
+                {Part::ALL
+                    .map(|p| {
+                        view! {
+                            <span class="part">
+                                <span class="letter" aria-hidden="true">{p.letter()}</span>
+                                <NumberField
+                                    role=format!("color-{key}-{}", p.key())
+                                    label=format!("{} {}", wheel_name(kind), p.name())
+                                    range=kind.range()
+                                    neutral=kind.neutral()
+                                    value=Memo::new(move |_| value.get().map(|w| p.value(&w)))
+                                    off=off
+                                    on_value=Callback::new(move |v| write.run(p.set(kind, v)))
+                                />
+                            </span>
+                        }
+                    })
+                    .collect_view()}
+            </div>
+            <div class="knob" title=LUMA_TITLE>
                 <span class="klab">{LUMA_TITLE}</span>
                 <Slider
                     role=format!("color-{key}-luma")
                     label=format!("{} {LUMA_TITLE}", wheel_name(kind))
-                    range=luma_span(kind)
+                    span=luma_span(kind)
+                    range=kind.range()
                     neutral=kind.neutral()
                     value=Memo::new(move |_| value.get().map(|w| w.luma))
                     off=off
                     on_value=Callback::new(move |v| write.run(luma_set(kind, v)))
                 />
-            </label>
+            </div>
         </div>
     }
 }
 
-/// A slider that writes while it moves, with its value beside it.
+/// A slider that writes while it moves, with its value as a field beside it. The field takes the
+/// camera's whole `range`, the slider only its `span`.
 #[component]
 fn Slider(
     role: String,
     label: String,
+    span: (f64, f64),
     range: (f64, f64),
     neutral: f64,
     value: Memo<Option<f64>>,
@@ -375,22 +498,156 @@ fn Slider(
         <input
             type="range"
             data-role=role
-            aria-label=label
-            min=range.0
-            max=range.1
+            aria-label=label.clone()
+            min=span.0
+            max=span.1
             step="0.01"
             disabled=move || off.get() || value.with(Option::is_none)
             prop:value=move || v().to_string()
-            style=("--p", move || format!("{:.2}%", percent(v(), range)))
+            style=("--p", move || format!("{:.2}%", percent(v(), span)))
             on:input=move |e| {
-                if let Some(el) = e
-                    .target()
-                    .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
-                {
+                if let Some(el) = input_of(e.target()) {
                     on_value.run(el.value_as_number());
                 }
             }
         />
-        <span class="kval" data-role=value_role>{move || number(v())}</span>
+        <NumberField
+            role=value_role
+            label=label
+            range=range
+            neutral=neutral
+            value=value
+            off=off
+            on_value=on_value
+        />
+    }
+}
+
+fn input_of(target: Option<web_sys::EventTarget>) -> Option<web_sys::HtmlInputElement> {
+    target?.dyn_into().ok()
+}
+
+/// A shown number that can be typed over: Enter or leaving the field writes it, Escape puts the old
+/// one back. While somebody is in it the camera's values do not change its text. Text it does not
+/// take writes nothing and names the range over the field.
+#[component]
+fn NumberField(
+    role: String,
+    label: String,
+    range: (f64, f64),
+    neutral: f64,
+    value: Memo<Option<f64>>,
+    off: Signal<bool>,
+    on_value: Callback<f64>,
+) -> impl IntoView {
+    let store = expect_context::<Store>();
+    let typing = expect_context::<Typing>();
+    let draft = RwSignal::new(None::<Draft>);
+    // The first click of a visit selects the old number too: Safari drops the focus's selection.
+    let fresh = StoredValue::new(false);
+    // Until when the range is named.
+    let refused = RwSignal::new(None::<f64>);
+    let dead = Signal::derive(move || off.get() || value.with(Option::is_none));
+    let shown = move || number(value.get().unwrap_or(neutral));
+    let text = move || draft.get().map_or_else(shown, |d| d.text);
+    let wrong = Memo::new(move |_| refused.get().is_some_and(|until| store.now.get() < until));
+    // A field that is switched off may keep the focus without an event.
+    Effect::new(move |_| {
+        if dead.get() {
+            draft.set(None);
+            refused.set(None);
+        }
+    });
+    // Leaving also happens when the sheet is taken away, after its signals are gone.
+    let take = move || draft.try_update(Option::take).flatten();
+    let on_blur = move |_: ev::FocusEvent| match take().map(|d| d.entry(range)) {
+        Some(Entry::Write(v)) => {
+            refused.set(None);
+            on_value.run(v);
+        }
+        Some(Entry::Refused) => refused.set(Some(net::now_ms() + RANGE_MS)),
+        Some(Entry::Nothing) => refused.set(None),
+        // Escape, "Vrátiť" or a camera gone offline took the text away before.
+        None => {
+            refused.try_set(None);
+        }
+    };
+    let on_key = move |e: ev::KeyboardEvent| match e.key().as_str() {
+        "Enter" => {
+            let entry = draft.with_untracked(|d| d.as_ref().map(|d| d.entry(range)));
+            if entry == Some(Entry::Refused) {
+                refused.set(Some(f64::INFINITY));
+            } else {
+                // Leaving writes it, and a phone's keyboard goes away.
+                focus(SHEET);
+            }
+        }
+        "Escape" => {
+            // The sheet stays open.
+            e.stop_propagation();
+            draft.set(None);
+            refused.set(None);
+            focus(SHEET);
+        }
+        _ => {}
+    };
+    let message_role = format!("{role}-range");
+
+    view! {
+        <input
+            type="text"
+            class="num"
+            class:wrong=wrong
+            inputmode=keyboard(range)
+            enterkeyhint="done"
+            autocomplete="off"
+            data-role=role
+            aria-label=label
+            aria-describedby=message_role.clone()
+            aria-invalid=move || wrong.get().to_string()
+            disabled=dead
+            prop:value=text
+            on:focus=move |e: ev::FocusEvent| {
+                refused.set(None);
+                typing.0.set_value(Some(draft));
+                fresh.set_value(true);
+                draft
+                    .set(
+                        Some(Draft {
+                            text: untrack(shown),
+                            touched: false,
+                        }),
+                    );
+                if let Some(el) = input_of(e.target()) {
+                    el.select();
+                }
+            }
+            on:input=move |e| {
+                if let Some(el) = input_of(e.target()) {
+                    refused.set(None);
+                    fresh.set_value(false);
+                    draft
+                        .set(
+                            Some(Draft {
+                                text: el.value(),
+                                touched: true,
+                            }),
+                        );
+                }
+            }
+            on:click=move |e| {
+                if fresh.get_value() {
+                    fresh.set_value(false);
+                    if let Some(el) = input_of(e.target()) {
+                        el.select();
+                    }
+                }
+            }
+            on:blur=on_blur
+            on:keydown=on_key
+        />
+        <span class="range" role="alert" id=message_role.clone() data-role=message_role hidden=move || !wrong.get()>
+            {move || wrong.get().then(|| range_text(range))}
+        </span>
     }
 }

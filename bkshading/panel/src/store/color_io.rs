@@ -32,15 +32,21 @@ impl Store {
         }))
     }
 
-    /// Tells the senders what the cameras report now; after every state and every answer.
+    /// Tells the senders what the cameras report now; after every state.
     pub(super) fn settle_colors(&self) {
+        self.settle(true);
+    }
+
+    /// `news` = the state has just arrived. After an answer it may be older than the write, so a
+    /// refusal in it is not about that write.
+    fn settle(&self, news: bool) {
         let settled = self.colors.with_untracked(|c| {
             let mut c = c.clone();
             self.cameras.with_untracked(|cams| {
                 for cam in cams {
                     let reported = cam.state.as_ref().and_then(|s| s.color);
                     if let (Some(s), Some(state)) = (c.get_mut(&cam.id), reported) {
-                        s.reported(&state, not_taken(cam).is_some());
+                        s.reported(&state, news && not_taken(cam).is_some());
                     }
                 }
             });
@@ -77,7 +83,7 @@ fn pump(store: Store, id: String) {
                     s.answered(sent, now);
                 }
             });
-            store.settle_colors();
+            store.settle(false);
             pump(store, id);
         }),
         Some((None, Some(wait))) => set_timeout(
