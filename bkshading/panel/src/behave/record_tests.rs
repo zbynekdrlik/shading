@@ -199,13 +199,13 @@ fn the_summary_counts_and_names_the_others() {
     let silent = |n| cam(n, None, None, RecordView::default());
     assert_eq!(
         text(&[on(1), idle(2), silent(3)]),
-        "Nahráva 1 z 3 · nenahráva: CAM2 · nevieme: CAM3"
+        "Nahráva 1 z 3 · nenahráva: CAM2 · nevieme, či nahráva: CAM3"
     );
     assert_eq!(
         text(&[idle(2), silent(3)]),
-        "Nenahráva: CAM2 · Nevieme: CAM3"
+        "Nenahráva: CAM2 · nevieme, či nahráva: CAM3"
     );
-    assert_eq!(text(&[silent(3)]), "Nevieme: CAM3");
+    assert_eq!(text(&[silent(3)]), "Nevieme, či nahráva: CAM3");
 }
 
 #[test]
@@ -232,6 +232,24 @@ fn the_summary_puts_every_alarm_first_hidden_cameras_too() {
 }
 
 #[test]
+fn a_camera_that_should_record_and_is_silent_is_named_before_its_alarm() {
+    let text = |cams: &[CameraView]| summary(cams, &["cam2".into()], PAGE).text;
+    let lost = |n| cam(n, None, None, wanted(None));
+    assert_eq!(text(&[lost(1)]), "Nevieme, či nahráva: CAM1");
+    assert_eq!(
+        text(&[on(1), lost(2)]),
+        "Nahráva 1 z 2 · nevieme, či nahráva: CAM2",
+        "a hidden one too"
+    );
+    let mut begins = idle(3);
+    begins.record = Some(RecordView {
+        working: Some(RecordPress::Start),
+        ..wanted(None)
+    });
+    assert_eq!(text(&[begins]), "Zapína sa: CAM3");
+}
+
+#[test]
 fn a_press_tells_only_what_did_not_work() {
     let done = |id: &str| RecordOutcome {
         id: id.into(),
@@ -241,7 +259,7 @@ fn a_press_tells_only_what_did_not_work() {
     };
     let text = |press, cams| {
         let r = RecordResult::of(press, cams);
-        result_text(Some(&r), press, |id| id.to_uppercase())
+        told(Some(&r), press, None, |id| id.to_uppercase()).map(|t| t.text)
     };
     assert_eq!(text(RecordPress::Start, vec![done("cam1")]), None);
     let mut no = RecordOutcome::refused("cam2", RecordRefusal::CameraRefused);
@@ -260,8 +278,17 @@ fn a_press_tells_only_what_did_not_work() {
         text(RecordPress::Start, vec![done("cam1"), hidden]).unwrap(),
         "Vynechané: CAM4 je skrytá"
     );
-    let none = result_text(None, RecordPress::Stop, |id| id.into());
-    assert!(none.unwrap().starts_with("Služba neodpovedala"));
+    let none = told(None, RecordPress::Stop, None, |id| id.into());
+    assert!(none.unwrap().text.starts_with("Služba neodpovedala"));
+}
+
+#[test]
+fn what_came_of_a_press_stands_until_a_press_on_the_same_camera() {
+    let gone = RecordOutcome::refused("cam1", RecordRefusal::RelayUnreachable);
+    let r = RecordResult::of(RecordPress::Stop, vec![gone]);
+    let t = told(Some(&r), RecordPress::Stop, None, |id| id.into()).unwrap();
+    assert!(!t.is_old_with(Some("cam2")));
+    assert!(t.is_old_with(Some("cam1")) && t.is_old_with(None));
 }
 
 #[test]

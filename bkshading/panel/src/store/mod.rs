@@ -33,7 +33,7 @@ use leptos::prelude::*;
 use crate::behave::arrange_drag::{Arrange, Note, NoteTimer, NOTE_MS};
 use crate::behave::color::Sender;
 use crate::behave::look::{CardLayout, ThemeMode};
-use crate::behave::record::RESULT_MS;
+use crate::behave::record::{Told, RESULT_MS};
 
 /// The page's state. Cheap to copy (signals).
 #[derive(Clone, Copy)]
@@ -96,7 +96,7 @@ pub struct Store {
     /// The presses for every camera whose answer is awaited (shading#87).
     pub record_busy: RwSignal<Vec<RecordPress>>,
     /// What came of the last recording press, while it shows.
-    pub record_result: RwSignal<Option<String>>,
+    pub record_result: RwSignal<Option<Told>>,
     record_timer: StoredValue<NoteTimer>,
 }
 
@@ -286,9 +286,9 @@ impl Store {
         );
     }
 
-    /// Shows what came of a recording press for [`RESULT_MS`], or clears it.
-    pub fn show_record_result(&self, text: Option<String>) {
-        self.record_result.set(text);
+    /// Shows what came of a recording press for [`RESULT_MS`].
+    pub fn show_record_result(&self, told: Told) {
+        self.record_result.set(Some(told));
         let mine = self
             .record_timer
             .try_update_value(|t| t.show())

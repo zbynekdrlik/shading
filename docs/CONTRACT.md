@@ -955,7 +955,8 @@ UseDomains=no
   shape. These two routes are also meant for a Stream Deck or any other client on the rig LAN.
   - `POST /api/record/start {"cameras"?: [id]}` and `POST /api/record/stop {"cameras"?: [id], "confirm":
     true}`. Without `cameras` (or with an empty body on a start) they are for every camera: a start for
-    those shown on the panel, a stop for those that record or should, hidden ones too. One camera = a list
+    those shown on the panel, a stop for those that say whether they record and those that should, hidden
+    ones too. One camera = a list
     with its id. **A stop without `confirm: true` does nothing** (`{"error": "confirm"}`): a client sends
     it on the second press.
   - Answer, 200, when the last camera is done (up to 20 s, and as long again when a camera first has to
@@ -964,7 +965,8 @@ UseDomains=no
     so before. `ok` of the answer = no camera failed, and a start needs one that records. The relay's words, and
     `relay-unreachable`, `relay-too-old` (older than 0.2.48), `service-off`, `unknown-camera`, and two
     that are no failure: `hidden` and `bluetooth` (left out). The cameras run side by side; a slow one
-    holds up neither the others nor their state on `/ws`. A caller that hangs up stops nothing.
+    holds up neither the others nor their state on `/ws`. The same press again while it runs shares its
+    outcome and sends nothing. A caller that hangs up stops nothing.
   - A press that is not understood does nothing: 200 `{"error": "malformed"|"confirm"|"too-large"}`. An
     unknown key, an empty list or a bad id never means "every camera".
   - **`cameras[].record`** in `GET /api/cameras` and `/ws`: `{wanted, working: "start"|"stop"|null,

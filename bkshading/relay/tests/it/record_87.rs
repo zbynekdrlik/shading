@@ -191,15 +191,20 @@ fn a_value_that_cannot_be_read_any_more_is_dropped() {
     cam.cam().get_override.insert(RECORD.into(), broken.clone());
     let once = later(&s, &clock);
     assert!(once.unwrap().is_recording(), "one lost answer says nothing");
-    let st = s.read_state();
+    let soon = || {
+        clock.0.fetch_add(2_000, Ordering::SeqCst);
+        s.read_state()
+    };
+    let st = soon();
     assert!(st.online);
-    assert_eq!(st.recording, None, "asked again at once, and unknown now");
+    assert_eq!(st.recording, None, "asked again soon, and unknown now");
     cam.cam()
         .get_override
         .insert(RECORD.into(), (200, "{}".into()));
-    assert_eq!(later(&s, &clock), None, "an answer without the flag");
+    assert_eq!(soon().recording, None, "an answer without the flag");
     cam.cam().get_override.clear();
-    assert!(later(&s, &clock).unwrap().is_recording());
+    let back = soon().recording;
+    assert!(back.unwrap().is_recording(), "not a read floor later");
 }
 
 #[test]
@@ -342,4 +347,17 @@ fn tempdir() -> std::path::PathBuf {
     let d = std::env::temp_dir().join(format!("bkshading-87-{}", std::process::id()));
     std::fs::create_dir_all(&d).unwrap();
     d
+}
+
+#[test]
+fn a_camera_that_says_it_after_all_is_read_from_then_on() {
+    let mut c = pocket_4k_card();
+    c.recording = None;
+    let (cam, s, clock) = start(c);
+    assert_eq!(s.read_state().recording, None);
+    cam.cam().recording = Some(false);
+    assert!(s.record(RecordPress::Start).ok);
+    // It stops on its own: the value from the press must not stand.
+    cam.cam().recording = Some(false);
+    assert_eq!(later(&s, &clock).unwrap().state, RecordWord::Idle);
 }

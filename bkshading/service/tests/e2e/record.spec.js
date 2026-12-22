@@ -63,6 +63,8 @@ async function expectFits(page) {
       .map((el) => el.textContent),
   );
   expect(over, "cut off").toEqual([]);
+  const sum = await role(page, "record-summary").evaluate((el) => el.scrollHeight - el.clientHeight);
+  expect(sum, "the summary is cut off").toBeLessThanOrEqual(1);
   expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
 }
 
@@ -143,6 +145,9 @@ test("a camera that does not record is an alarm in the strip and on its card (sh
   expect(await boxes(page)).toEqual(before);
   await expectFits(page);
   await shot(page, "alarm-desktop");
+  await page.setViewportSize({ width: 820, height: 1000 });
+  await expectFits(page);
+  await page.setViewportSize({ width: 1600, height: 1000 });
 
   // The card goes in: another try from the camera's own line.
   await set(request, "cam2", says("idle"));
@@ -203,5 +208,9 @@ test("on a phone the strip stays in sight and everything fits (shading#87)", asy
     expect((await role(page, name).boundingBox())?.height, name).toBeGreaterThanOrEqual(44);
   }
   await shot(page, "alarm-phone");
+  await set(request, "cam1", says("recording", 700));
+  await set(request, "cam4", { online: false, recording: null });
+  await expect(role(page, "record-summary")).toHaveText(/NEVIEME.*KONČÍ KARTA.*Nahráva 1 z 3$/, { timeout: 15000 });
+  await expectFits(page);
   gate.assertClean();
 });

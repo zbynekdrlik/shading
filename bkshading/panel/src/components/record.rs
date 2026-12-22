@@ -87,7 +87,13 @@ pub fn RecordStrip() -> impl IntoView {
         let hidden = store.layout.with(|l| l.hidden.clone());
         store.cameras.with(|c| summary(c, &hidden, page(store)))
     });
-    let result = move || store.record_result.get().unwrap_or_default();
+    let result = move || {
+        store
+            .record_result
+            .get()
+            .map(|t| t.text)
+            .unwrap_or_default()
+    };
     let busy = move |press| store.record_busy.with(|b| b.contains(&press));
     view! {
         <section class="rec-strip" class:alarm=move || sum.with(|s| s.alarm) data-role="record-strip" aria-label="Nahrávanie na karty v kamerách">

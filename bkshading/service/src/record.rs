@@ -13,20 +13,43 @@ pub mod run;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
-use bkshading_proto::record::{RecordAlarm, RecordPress, RecordView, RecordWord, RecordingState};
-use bkshading_proto::wire::Aggregate;
+use bkshading_proto::bluetooth::RelayTransport;
+use bkshading_proto::record::{
+    RecordAlarm, RecordOutcome, RecordPress, RecordView, RecordWord, RecordingState,
+};
+use bkshading_proto::wire::{Aggregate, CameraView};
 use serde::{Deserialize, Serialize};
 
 use crate::json_file::{self, Found};
 use crate::layout::atomic_write;
+use crate::preview::store::wall_clock_ms;
 
 /// The file's name, beside the layout file (or the config).
 pub const DEFAULT_RECORD_FILE: &str = "bkshading-record.json";
 
 /// How long a camera that should record may say nothing before it is an alarm: one lost poll of
 /// its relay (every 2 s, 1.5 s timeout) is none.
-pub const SILENCE_GRACE_MS: u64 = 6_000;
+pub const SILENCE_GRACE: Duration = Duration::from_secs(6);
+
+/// The moment of a look at the cameras.
+#[derive(Debug, Clone, Copy)]
+pub struct Now {
+    /// For the running time, which outlives a restart.
+    pub wall_ms: u64,
+    /// For a silence, which a step of the clock must not lengthen.
+    pub mono: Instant,
+}
+
+impl Now {
+    pub fn now() -> Self {
+        Now {
+            wall_ms: wall_clock_ms(),
+            mono: Instant::now(),
+        }
+    }
+}
 
 pub fn record_path(
     explicit: Option<&Path>,
@@ -59,7 +82,7 @@ struct Doc {
 struct Seen {
     working: Option<RecordPress>,
     word: Option<RecordWord>,
-    silent_since_ms: Option<u64>,
+    silent_since: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -67,6 +90,8 @@ struct Inner {
     doc: Doc,
     seen: HashMap<String, Seen>,
     unsaved: bool,
+    /// The last write failed (logged once until one works).
+    unwritable: bool,
 }
 
 pub struct RecordBook {
@@ -75,9 +100,11 @@ pub struct RecordBook {
     path: Option<PathBuf>,
     /// Held over a write of the file, so an older text never lands on a newer one.
     file: Mutex<()>,
-    /// One press at a time per camera.
-    turns: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// One press at a time per camera, and what came of the last one.
+    turns: Mutex<HashMap<String, Turn>>,
 }
+
+type Turn = Arc<tokio::sync::Mutex<Option<(RecordPress, RecordOutcome)>>>;
 
 impl Default for RecordBook {
     fn default() -> Self {
@@ -98,26 +125,30 @@ pub enum Learn<'a> {
 }
 
 /// The camera's own word, as a change of what is known about it.
-fn note(kept: &mut Kept, seen: &mut Seen, says: Option<&RecordingState>, now_ms: u64) {
+fn note(kept: &mut Kept, seen: &mut Seen, says: Option<&RecordingState>, now: Now) {
     match says.map(|r| r.state) {
         None => {
-            seen.silent_since_ms.get_or_insert(now_ms);
+            seen.silent_since.get_or_insert(now.mono);
+            if seen.word == Some(RecordWord::Idle) {
+                // When it records after this, nobody saw it begin.
+                seen.word = None;
+            }
             return;
         }
         Some(RecordWord::Idle) => (kept.since_ms, kept.at_least) = (None, false),
         Some(RecordWord::Recording) if kept.since_ms.is_none() => {
-            kept.since_ms = Some(now_ms);
-            // Seen idle before, or started from here: this is its beginning.
-            kept.at_least = seen.word.is_none() && !kept.wanted;
+            kept.since_ms = Some(now.wall_ms);
+            // Seen idle just before, or started from here ([`RecordBook::finish`]): its beginning.
+            kept.at_least = seen.word != Some(RecordWord::Idle);
         }
         Some(RecordWord::Recording) => {}
     }
     seen.word = says.map(|r| r.state);
-    seen.silent_since_ms = None;
+    seen.silent_since = None;
 }
 
 /// What the panel shows of one camera.
-fn view(kept: &Kept, seen: &Seen, says: Option<&RecordingState>, now_ms: u64) -> RecordView {
+fn view(kept: &Kept, seen: &Seen, says: Option<&RecordingState>, now: Now) -> RecordView {
     let recording = says.is_some_and(RecordingState::is_recording);
     let alarm = match says {
         // The press under way is not judged yet.
@@ -135,10 +166,10 @@ fn view(kept: &Kept, seen: &Seen, says: Option<&RecordingState>, now_ms: u64) ->
         Some(_) => None,
         None => {
             let expected = kept.wanted || kept.since_ms.is_some();
-            let silent_ms = seen
-                .silent_since_ms
-                .map_or(0, |since| now_ms.saturating_sub(since));
-            (expected && silent_ms >= SILENCE_GRACE_MS).then_some(RecordAlarm::Silent)
+            let silent = seen
+                .silent_since
+                .map_or(Duration::ZERO, |since| now.mono.duration_since(since));
+            (expected && silent >= SILENCE_GRACE).then_some(RecordAlarm::Silent)
         }
     };
     RecordView {
@@ -147,10 +178,15 @@ fn view(kept: &Kept, seen: &Seen, says: Option<&RecordingState>, now_ms: u64) ->
         elapsed_seconds: kept
             .since_ms
             .filter(|_| recording)
-            .map(|since| now_ms.saturating_sub(since) / 1000),
+            .map(|since| now.wall_ms.saturating_sub(since) / 1000),
         at_least: recording && kept.at_least,
         alarm,
     }
+}
+
+fn on_bluetooth(cam: &CameraView) -> bool {
+    let ble = cam.state.as_ref().and_then(|s| s.bluetooth.as_ref());
+    ble.is_some_and(|b| b.transport == RelayTransport::Ble)
 }
 
 impl RecordBook {
@@ -193,7 +229,7 @@ impl RecordBook {
 
     /// Puts each camera's [`RecordView`] into `agg`, and remembers what the cameras of `learn` say
     /// (a publish under the live channel's lock).
-    pub fn apply(&self, agg: &mut Aggregate, now_ms: u64, learn: Learn) {
+    pub fn apply(&self, agg: &mut Aggregate, now: Now, learn: Learn) {
         let mut inner = lock(&self.inner);
         let inner = &mut *inner;
         for cam in &mut agg.cameras {
@@ -203,9 +239,14 @@ impl RecordBook {
             let mut seen = inner.seen.get(&cam.id).cloned().unwrap_or_default();
             let learns = !agg.off && (learn == Learn::All || learn == Learn::One(&cam.id));
             if learns {
-                note(&mut kept, &mut seen, says, now_ms);
+                note(&mut kept, &mut seen, says, now);
+                if on_bluetooth(cam) {
+                    // Recording is not driven over Bluetooth and the card says so: it is no camera
+                    // that should record and does not.
+                    kept = Kept::default();
+                }
             }
-            let mut shown = view(&kept, &seen, says, now_ms);
+            let mut shown = view(&kept, &seen, says, now);
             if agg.off {
                 // Nothing is asked while the service is off, so nothing is missing either.
                 shown.alarm = None;
@@ -229,15 +270,20 @@ impl RecordBook {
         inner.seen.entry(id.into()).or_default().working = Some(press);
     }
 
-    /// The press on `id` is over. After a stop a camera that does not say it still records is not
-    /// missed any more, also when it could not be reached.
-    pub fn finish(&self, id: &str, still_records: bool) {
+    /// The press on `id` is over. `began` = the camera began to record on it; `still_records` =
+    /// it says that it records. After a stop a camera that does not say so is not missed any more,
+    /// also when it could not be reached.
+    pub fn finish(&self, id: &str, began: bool, still_records: bool) {
         let mut inner = lock(&self.inner);
         let inner = &mut *inner;
         let seen = inner.seen.entry(id.into()).or_default();
         let press = seen.working.take();
-        seen.silent_since_ms = None;
+        seen.silent_since = None;
+        if began {
+            seen.word = Some(RecordWord::Idle);
+        }
         if press == Some(RecordPress::Stop) && !still_records {
+            seen.word = None;
             let kept = inner.doc.cameras.entry(id.into()).or_default();
             (kept.since_ms, kept.at_least) = (None, false);
             inner.unsaved = true;
@@ -254,7 +300,7 @@ impl RecordBook {
         lock(&self.inner).seen.get(id).and_then(|s| s.working)
     }
 
-    fn turn(&self, id: &str) -> Arc<tokio::sync::Mutex<()>> {
+    fn turn(&self, id: &str) -> Turn {
         lock(&self.turns).entry(id.into()).or_default().clone()
     }
 
@@ -272,10 +318,17 @@ impl RecordBook {
         let done = serde_json::to_string_pretty(&doc)
             .map_err(std::io::Error::from)
             .and_then(|text| atomic_write(path, &text));
-        if let Err(e) = done {
+        let mut inner = lock(&self.inner);
+        if done.is_err() {
+            // Tried again at the next save (the pump asks for one every turn).
+            inner.unsaved = true;
+        }
+        let was = std::mem::replace(&mut inner.unwritable, done.is_err());
+        drop(inner);
+        if let (Err(e), false) = (done, was) {
             // A camera is started all the same: only a restart would forget it.
             tracing::error!(file = %path.display(), error = %e,
-                "recording: file not written; a restart would forget which cameras should record");
+                "recording: file not written (logged once until it is); a restart would forget which cameras should record");
         }
     }
 

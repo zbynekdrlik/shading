@@ -26,7 +26,7 @@ use bkshading_proto::wire::{NotAppliedReason, CAMERA_STATUS_HEADER, NOT_APPLIED_
 use crate::config::{CameraConfig, ServiceConfig};
 use crate::power::ServicePower;
 use crate::preview::store::{wall_clock_ms, PreviewStore};
-use crate::record::{Learn, RecordBook};
+use crate::record::{Learn, Now, RecordBook};
 use crate::registry::RelayRegistry;
 use crate::tally::{apply_tally, TallyState};
 
@@ -337,7 +337,7 @@ impl Aggregator {
             }
             let merged = merge_fresher(current, snapshot, polled_from, &self.last_writes());
             let mut next = apply_tally(&merged, self.tally().as_ref());
-            self.record.apply(&mut next, wall_clock_ms(), Learn::All);
+            self.record.apply(&mut next, Now::now(), Learn::All);
             *current = Arc::new(next);
         });
     }
@@ -346,17 +346,18 @@ impl Aggregator {
     pub fn republish(&self, live_tx: &watch::Sender<Arc<Aggregate>>) {
         live_tx.send_modify(|current| {
             let mut next = Aggregate::clone(current);
-            self.record.apply(&mut next, wall_clock_ms(), Learn::Nobody);
+            self.record.apply(&mut next, Now::now(), Learn::Nobody);
             *current = Arc::new(next);
         });
     }
 
-    /// The press on `cam` is over (shading#87), with the state its relay answered. Both land in one
+    /// The press on `cam` is over (shading#87), with the state its relay answered. `began` = it began to record on it. Both land in one
     /// publish, so no view judges the camera by what it said before the press.
     pub fn finish_record(
         &self,
         live_tx: &watch::Sender<Arc<Aggregate>>,
         cam: &CameraConfig,
+        began: bool,
         relay_state: Option<RelayState>,
     ) {
         if relay_state.is_some() {
@@ -365,7 +366,7 @@ impl Aggregator {
         let says = relay_state.as_ref().and_then(|s| s.recording.as_ref());
         let still_records = says.is_some_and(|r| r.is_recording());
         live_tx.send_modify(|current| {
-            self.record.finish(&cam.id, still_records);
+            self.record.finish(&cam.id, began, still_records);
             let (mut next, learn) = match relay_state {
                 Some(state) if self.power.is_on() => (
                     aggregate_with_camera_update(current, cam, state),
@@ -373,7 +374,7 @@ impl Aggregator {
                 ),
                 _ => (Aggregate::clone(current), Learn::Nobody),
             };
-            self.record.apply(&mut next, wall_clock_ms(), learn);
+            self.record.apply(&mut next, Now::now(), learn);
             *current = Arc::new(next);
         });
     }
@@ -397,7 +398,7 @@ impl Aggregator {
             }
             let mut next = aggregate_with_camera_update(current, cam, relay_state);
             self.record
-                .apply(&mut next, wall_clock_ms(), Learn::One(&cam.id));
+                .apply(&mut next, Now::now(), Learn::One(&cam.id));
             *current = Arc::new(next);
         });
     }
@@ -509,7 +510,7 @@ impl Aggregator {
             off,
         };
         let mut agg = apply_tally(&agg, self.tally().as_ref());
-        self.record.apply(&mut agg, now_ms, Learn::Nobody);
+        self.record.apply(&mut agg, Now::now(), Learn::Nobody);
         (agg, polled_from)
     }
 

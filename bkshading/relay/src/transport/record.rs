@@ -31,9 +31,11 @@ pub const RECORD_SETTLE: Duration = Duration::from_millis(3000);
 const SETTLE_POLL: Duration = Duration::from_millis(150);
 /// How long a press waits for the one before it, or for a change of the camera's format.
 const TURN_WAIT: Duration = Duration::from_millis(2000);
-/// Failed reads in a row until a value counts as unknown. The second try comes with the next state,
-/// not a whole read floor later.
+/// Failed reads in a row until a value counts as unknown.
 const MISSES: u32 = 2;
+/// After a failed read the camera is asked again this soon, not a whole read floor later: the
+/// service raises its alarm after 6 s without a word.
+const RETRY_MS: u64 = 2_000;
 
 #[derive(Default)]
 struct Known {
@@ -94,6 +96,10 @@ impl RecordLane {
     /// Whether the next state has to ask the camera.
     fn due(&self, now_ms: u64, floor_ms: u64) -> bool {
         let known = lock(&self.known);
+        let floor_ms = match known.misses {
+            0 => floor_ms,
+            _ => floor_ms.min(RETRY_MS),
+        };
         !known.not_served && !read_is_fresh(known.read_at_ms, now_ms, floor_ms)
     }
 
@@ -139,7 +145,8 @@ impl RecordLane {
                     } else if k.recording != Some(*recording) {
                         tracing::info!(camera = %client.addr, recording, "recording on the camera's card");
                     }
-                    (k.recording, k.misses) = (Some(*recording), 0);
+                    // A press asks a camera that did not serve it before as well.
+                    (k.recording, k.misses, k.not_served) = (Some(*recording), 0, false);
                 }
                 Err(e) if not_served(e) => {
                     tracing::info!(camera = %client.addr, error = %e, "the camera does not serve its recording state");
@@ -148,12 +155,10 @@ impl RecordLane {
                 }
                 Err(e) => {
                     k.misses = k.misses.saturating_add(1);
-                    if k.misses < MISSES {
-                        k.read_at_ms = None;
-                    } else {
-                        if k.misses == MISSES {
-                            tracing::warn!(camera = %client.addr, error = %e, "the camera does not say whether it records (logged once until it does)");
-                        }
+                    if k.misses == MISSES {
+                        tracing::warn!(camera = %client.addr, error = %e, "the camera does not say whether it records (logged once until it does)");
+                    }
+                    if k.misses >= MISSES {
                         k.recording = None;
                     }
                 }

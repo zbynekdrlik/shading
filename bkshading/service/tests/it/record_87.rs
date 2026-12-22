@@ -14,8 +14,9 @@ use bkshading::monitor::record_transitions;
 use bkshading::power::ServicePower;
 use bkshading::presets::PresetStore;
 use bkshading::preview::store::PreviewStore;
-use bkshading::record::{record_path, Learn, RecordBook, SILENCE_GRACE_MS};
+use bkshading::record::{record_path, Learn, Now, RecordBook, SILENCE_GRACE};
 use bkshading::registry::RelayRegistry;
+use bkshading_proto::bluetooth::{RelayBluetooth, RelayTransport};
 use bkshading_proto::layout::LayoutDoc;
 use bkshading_proto::preset::PresetList;
 use bkshading_proto::record::*;
@@ -321,9 +322,9 @@ async fn a_camera_that_fails_or_hangs_holds_up_no_other_and_is_an_alarm() {
     let hanging = rig.view("cam3");
     assert_eq!(hanging.working, Some(RecordPress::Start));
     assert_eq!(hanging.alarm, None, "not judged while the press runs");
-    // A second press meanwhile does not queue behind it.
+    // The same press from somewhere else shares its outcome, and nothing is sent twice.
     let again = rig.post("start", r#"{"cameras":["cam3"]}"#).await;
-    assert_eq!(line(&again, "cam3")["refusal"], "busy");
+    assert_eq!(line(&again, "cam3")["refusal"], "relay-unreachable");
     assert_eq!(stuck.presses(), ["start"]);
     let r = pressed.await.unwrap();
     assert_eq!(r["ok"], false);
@@ -426,7 +427,7 @@ async fn an_older_relay_and_a_service_that_is_off_are_named() {
 }
 
 #[tokio::test]
-async fn a_stop_that_does_not_reach_the_camera_can_be_let_go() {
+async fn a_stop_the_camera_does_not_follow_keeps_its_time() {
     let (a, at) = Relay::start(Some(true)).await;
     let rig = serve(&[("cam1", &at), ("cam2", DEAD)], None, &[], false).await;
     rig.pump().await;
@@ -444,6 +445,61 @@ async fn a_stop_that_does_not_reach_the_camera_can_be_let_go() {
     assert_eq!(rig.agg.record().kept("cam1").since_ms, before);
 }
 
+#[tokio::test]
+async fn a_stop_that_does_not_reach_the_camera_lets_it_go() {
+    let (a, at) = Relay::start(Some(false)).await;
+    let rig = serve(&[("cam1", &at)], None, &[], false).await;
+    rig.post("start", "").await;
+    assert!(!rig.view("cam1").at_least, "begun here");
+    // Its relay takes the stop and never answers.
+    a.set(|s| s.hangs = true);
+    let r = rig.post("stop", r#"{"confirm":true}"#).await;
+    assert_eq!(line(&r, "cam1")["refusal"], "relay-unreachable");
+    assert!(!rig.agg.record().expects("cam1"), "nobody waits for it");
+    // It records on after all. How long is not known any more, and that is said.
+    rig.pump().await;
+    let v = rig.view("cam1");
+    assert!(
+        v.at_least && v.elapsed_seconds.is_some() && !v.wanted,
+        "{v:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_camera_found_recording_at_the_press_may_have_run_longer() {
+    let (_a, at) = Relay::start(Some(true)).await;
+    let rig = serve(&[("cam1", &at)], None, &[], false).await;
+    assert_eq!(rig.post("start", "").await["ok"], true);
+    let v = rig.view("cam1");
+    assert!(v.wanted && v.at_least, "{v:?}");
+}
+
+#[test]
+fn a_file_that_cannot_be_written_is_tried_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("away").join("r.json");
+    let book = RecordBook::open(Some(file.clone()));
+    judge(&book, Some(state(says(true, 7000))), 1000);
+    book.save();
+    assert!(!file.exists());
+    std::fs::create_dir(dir.path().join("away")).unwrap();
+    book.save();
+    assert!(RecordBook::open(Some(file)).expects("cam1"));
+}
+
+#[test]
+fn a_camera_that_is_on_bluetooth_now_is_missed_by_nobody() {
+    let book = wanted();
+    assert!(judge(&book, None, 0).wanted, "its relay is off");
+    let mut ble = state(None);
+    ble.bluetooth = Some(RelayBluetooth {
+        transport: RelayTransport::Ble,
+        ..RelayBluetooth::default()
+    });
+    judge(&book, Some(ble.clone()), 1000);
+    assert_eq!(judge(&book, Some(ble), 60_000), RecordView::default());
+}
+
 /// One view, judged at `now_ms`.
 fn judge(book: &RecordBook, state: Option<RelayState>, now_ms: u64) -> RecordView {
     let toml = "bind = \"127.0.0.1:0\"\n[[camera]]\nid = \"cam1\"\nlabel = \"cam1\"\n\
@@ -456,7 +512,13 @@ fn judge(book: &RecordBook, state: Option<RelayState>, now_ms: u64) -> RecordVie
         tls: None,
         off: false,
     };
-    book.apply(&mut agg, now_ms, Learn::All);
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let start = *START.get_or_init(std::time::Instant::now);
+    let now = Now {
+        wall_ms: now_ms,
+        mono: start + Duration::from_millis(now_ms),
+    };
+    book.apply(&mut agg, now, Learn::All);
     agg.cameras[0].record.clone().unwrap()
 }
 
@@ -500,7 +562,7 @@ fn a_camera_that_goes_silent_while_it_records_is_an_alarm_after_the_grace() {
     // Its relay is gone; then the relay answers and the camera does not say.
     let v = judge(&book, None, 2000);
     assert_eq!((v.alarm, v.elapsed_seconds), (None, None));
-    let last = 2000 + SILENCE_GRACE_MS;
+    let last = 2000 + SILENCE_GRACE.as_millis() as u64;
     assert_eq!(judge(&book, Some(state(None)), last - 1).alarm, None);
     let v = judge(&book, Some(state(None)), last);
     assert_eq!(v.alarm, Some(RecordAlarm::Silent));

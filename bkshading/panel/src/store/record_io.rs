@@ -6,7 +6,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 
 use super::{net, Store};
-use crate::behave::record::{result_text, PRESS_TIMEOUT_MS};
+use crate::behave::record::{told, PRESS_TIMEOUT_MS};
 
 /// Sends `press` for `camera`, or for every camera.
 pub fn press(store: Store, press: RecordPress, camera: Option<String>) {
@@ -14,9 +14,12 @@ pub fn press(store: Store, press: RecordPress, camera: Option<String>) {
     if all {
         store.record_busy.update(|b| b.push(press));
     }
-    store.show_record_result(None);
+    let shown = store.record_result.get_untracked();
+    if shown.is_some_and(|t| t.is_old_with(camera.as_deref())) {
+        store.record_result.set(None);
+    }
     let ask = RecordAsk {
-        cameras: camera.map(|id| vec![id]),
+        cameras: camera.clone().map(|id| vec![id]),
         confirm: press == RecordPress::Stop,
     };
     spawn_local(async move {
@@ -31,7 +34,9 @@ pub fn press(store: Store, press: RecordPress, camera: Option<String>) {
             let cam = cams.into_iter().find(|c| c.id == id);
             cam.map_or_else(|| id.to_string(), |c| c.label)
         };
-        store.show_record_result(result_text(result.as_ref(), press, name));
+        if let Some(t) = told(result.as_ref(), press, camera.as_deref(), name) {
+            store.show_record_result(t);
+        }
         if all {
             store.record_busy.update(|b| b.retain(|p| *p != press));
         }

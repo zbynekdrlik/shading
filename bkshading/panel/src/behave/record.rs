@@ -205,7 +205,7 @@ fn alarm(alarm: Option<RecordAlarm>) -> Line {
     let (what, more) = match alarm {
         Some(RecordAlarm::NoCard) => ("⚠ NENAHRÁVA", "Bez karty"),
         Some(RecordAlarm::CardFull) => ("⚠ NENAHRÁVA", "Karta je plná"),
-        Some(RecordAlarm::Silent) => ("⚠ NEVIEME", "Kamera prestala hlásiť, či nahráva"),
+        Some(RecordAlarm::Silent) => ("⚠ NEVIEME", "Kamera nehlási, či nahráva"),
         _ => ("⚠ NENAHRÁVA", "Mala by nahrávať"),
     };
     Line {
@@ -235,18 +235,21 @@ pub fn summary(cams: &[CameraView], hidden: &[String], page: Page) -> Summary {
         return plain("Nevieme, čo kamery nahrávajú: Shading je vypnutý".into());
     }
     let (mut recording, mut all) = (0, 0);
-    let (mut idle, mut unknown) = (vec![], vec![]);
+    let (mut idle, mut unknown, mut starting) = (vec![], vec![], vec![]);
     let (mut not, mut silent, mut low) = (vec![], vec![], vec![]);
     for cam in cams {
         let rec = cam.record.clone().unwrap_or_default();
         let known = says(cam);
         let on = known.is_some_and(RecordingState::is_recording);
         let name = cam.label.clone();
-        if !on && !rec.wanted && rec.alarm.is_none() {
-            if hidden.contains(&cam.id) || on_bluetooth(cam) {
+        if !on && rec.alarm.is_none() {
+            let left_out = hidden.contains(&cam.id) || on_bluetooth(cam);
+            if left_out && !rec.wanted {
                 continue;
             }
+            // Also one that should record: before its alarm nobody knows more.
             match known {
+                _ if rec.working == Some(RecordPress::Start) => starting.push(name.clone()),
                 Some(_) => idle.push(name.clone()),
                 None => unknown.push(name.clone()),
             }
@@ -286,18 +289,19 @@ pub fn summary(cams: &[CameraView], hidden: &[String], page: Page) -> Summary {
         };
     }
     // "None records" is said only when every camera says so.
-    let head = match (&count, unknown.is_empty()) {
-        (None, true) => return plain("Nenahráva žiadna kamera".into()),
-        (None, false) => "Nenahráva",
-        (Some(_), _) => "nenahráva",
-    };
-    let nobody = if count.is_some() {
-        "nevieme"
-    } else {
-        "Nevieme"
-    };
-    let parts = [count, list(head, &idle), list(nobody, &unknown)];
-    plain(parts.into_iter().flatten().collect::<Vec<_>>().join(" · "))
+    if count.is_none() && unknown.is_empty() && starting.is_empty() {
+        return plain("Nenahráva žiadna kamera".into());
+    }
+    let parts = [
+        count,
+        list("zapína sa", &starting),
+        list("nenahráva", &idle),
+        list("nevieme, či nahráva", &unknown),
+    ];
+    let text = parts.into_iter().flatten().collect::<Vec<_>>().join(" · ");
+    let mut chars = text.chars();
+    let first = chars.next().map(|c| c.to_uppercase().to_string());
+    plain(first.unwrap_or_default() + chars.as_str())
 }
 
 /// Why a camera was not started or stopped.
@@ -325,31 +329,52 @@ pub fn refusal_text(o: &RecordOutcome) -> String {
     text.into()
 }
 
-/// What came of a press, for the strip's second line. `None` = nothing to tell: every camera did
-/// it, and the cards say so.
-pub fn result_text(
+/// What came of a press, for the strip's second line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Told {
+    pub text: String,
+    /// The cameras it is about; empty = all of them.
+    pub about: Vec<String>,
+}
+
+impl Told {
+    /// Whether a new press on `camera` (`None` = all) makes it out of date.
+    pub fn is_old_with(&self, camera: Option<&str>) -> bool {
+        camera.is_none_or(|id| self.about.is_empty() || self.about.iter().any(|a| a == id))
+    }
+}
+
+/// `None` = nothing to tell: every camera did it, and the cards say so.
+pub fn told(
     r: Option<&RecordResult>,
     press: RecordPress,
+    asked: Option<&str>,
     name: impl Fn(&str) -> String,
-) -> Option<String> {
+) -> Option<Told> {
     let Some(r) = r else {
-        return Some("Služba neodpovedala. Pozri, čo hlásia kamery.".into());
-    };
-    let of = |left_out: bool| -> Vec<String> {
-        let some = r.cameras.iter().filter(|c| !c.ok);
-        some.filter(|c| c.left_out() == left_out)
-            .map(|c| format!("{} {}", name(&c.id), refusal_text(c)))
-            .collect()
+        return Some(Told {
+            text: "Služba neodpovedala. Pozri, čo hlásia kamery.".into(),
+            about: asked.map(String::from).into_iter().collect(),
+        });
     };
     let head = match press {
         RecordPress::Start => "Nezapnuté",
         RecordPress::Stop => "Nezastavené",
     };
-    let (failed, left_out) = (of(false), of(true));
-    if !failed.is_empty() {
-        return Some(format!("{head}: {}", failed.join(", ")));
-    }
-    (!left_out.is_empty()).then(|| format!("Vynechané: {}", left_out.join(", ")))
+    [(false, head), (true, "Vynechané")]
+        .into_iter()
+        .find_map(|(left_out, head)| {
+            let some = r.cameras.iter().filter(|c| !c.ok);
+            let some: Vec<_> = some.filter(|c| c.left_out() == left_out).collect();
+            let lines = some
+                .iter()
+                .map(|c| format!("{} {}", name(&c.id), refusal_text(c)));
+            let text = format!("{head}: {}", lines.collect::<Vec<_>>().join(", "));
+            (!some.is_empty()).then(|| Told {
+                text,
+                about: some.iter().map(|c| c.id.clone()).collect(),
+            })
+        })
 }
 
 #[cfg(test)]

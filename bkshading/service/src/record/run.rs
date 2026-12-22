@@ -26,8 +26,8 @@ struct Rig {
 /// The cameras a press without a list is for, and those it leaves out on purpose.
 ///
 /// A start: every camera the panel shows. One that is hidden there is left out and named.
-/// A stop: every camera that records or should, hidden or not. One that is switched off and was
-/// never asked to record is no failed stop.
+/// A stop: every camera that says whether it records, and every one that should, hidden or not. One
+/// that is switched off and was never asked to record is no failed stop.
 fn everyone(
     state: &AppState,
     cfg: &ServiceConfig,
@@ -103,11 +103,17 @@ async fn one(rig: Rig, cam: CameraConfig, press: RecordPress) -> RecordOutcome {
     if !rig.agg.power().is_on() {
         return RecordOutcome::refused(&cam.id, RecordRefusal::ServiceOff);
     }
-    if book.working(&cam.id) == Some(press) {
-        return RecordOutcome::refused(&cam.id, RecordRefusal::Busy);
-    }
+    let joins = book.working(&cam.id) == Some(press);
     let turn = book.turn(&cam.id);
-    let _turn = turn.lock().await;
+    let mut turn = turn.lock().await;
+    if let (true, Some((last, outcome))) = (joins, &*turn) {
+        if *last == press {
+            // The same press from somewhere else while it ran: one answer for both.
+            tracing::info!(id = %cam.id, ?press, "recording: joined the press under way");
+            return outcome.clone();
+        }
+    }
+    *turn = None;
     book.begin(&cam.id, press);
     book.save_soon().await;
     rig.agg.republish(&rig.live_tx);
@@ -133,14 +139,18 @@ async fn one(rig: Rig, cam: CameraConfig, press: RecordPress) -> RecordOutcome {
         .and_then(|s| s.recording.as_ref())
         .map(|r| r.state);
     tracing::info!(id = %cam.id, ?press, ok, ?refusal, ?camera_status, ?says, "recording: camera done");
-    rig.agg.finish_record(&rig.live_tx, &cam, state.map(|s| *s));
+    let began = ok && press == RecordPress::Start;
+    rig.agg
+        .finish_record(&rig.live_tx, &cam, began, state.map(|s| *s));
     book.save_soon().await;
-    RecordOutcome {
+    let outcome = RecordOutcome {
         id: cam.id,
         ok: ok || there,
         refusal: refusal.filter(|_| !there),
         camera_status,
-    }
+    };
+    *turn = Some((press, outcome.clone()));
+    outcome
 }
 
 impl Aggregator {

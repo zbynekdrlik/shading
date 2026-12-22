@@ -2712,7 +2712,7 @@ cert info, token file, TlsState, start), acme.rs (+ acme/double.rs, acme/tests.r
   over REST at all, how long `recording` lags behind it (the relay allows 3 s), whether HDMI stays
   undisturbed, `workingset` with a card in it, how a full card reads, a 6K's firmware 8.6.
 - Unknown is its own state everywhere: `recording: null` is never shown as idle. The relay drops a value at the
-  second failed read; the service alarms after 6 s of silence of a camera that should record or did.
+  second failed read and asks again every 2 s; the service alarms after 6 s of silence of a camera that should record or did.
 - The record lane has its own read floor on purpose: each write's read-back renews the exposure cache, so with
   the grader or a drag running a read hung on it would not come for minutes.
 - A start's outcome is judged by the read-back alone, also when its POST got no answer. What was asked for is in the
