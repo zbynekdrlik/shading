@@ -616,9 +616,13 @@ fn two_people_taking_turns_do_not_make_it_go_to_and_fro() {
         for on_air in [true, false] {
             let mut sim = Sim::new(&film_warm(), 4500.0);
             sim.run(&one, on_air, 900);
-            // The first change of people cannot be told from a new light.
-            sim.run(&other, on_air, turn);
-            sim.run(&one, on_air, turn);
+            // The first change of people cannot be told from a new light; then what they share is
+            // corrected, and that is all.
+            for _ in 0..8 {
+                sim.run(&other, on_air, turn);
+                sim.run(&one, on_air, turn);
+            }
+            assert!(sim.turns(KELVIN) <= 3, "{turn} s, on air: {on_air}");
             let count = sim.steps.len();
             for _ in 0..30 {
                 sim.run(&other, on_air, turn);
@@ -630,6 +634,55 @@ fn two_people_taking_turns_do_not_make_it_go_to_and_fro() {
     // Whoever stays is graded in the end.
     sim.run(&other, true, 900);
     assert!(sim.steps.len() > count);
+}
+
+#[test]
+fn what_everybody_needs_is_corrected_also_while_it_changes() {
+    // A speaker who walks between two brightnesses, and two people in a light wrong for both.
+    let one = Scene::usual();
+    let mut dim = one;
+    dim.exposure = 0.78;
+    let mut other = one;
+    other.skin = SkinColor {
+        hue: 131.0,
+        saturation: 0.19,
+    };
+    for (what, second) in [("walking", dim), ("two people", other)] {
+        for turn in [30, 60, 120, 280] {
+            let mut sim = Sim::new(&film_warm(), 5600.0);
+            for _ in 0..(90 * 60 / (2 * turn)) {
+                sim.run(&one, true, turn);
+                sim.run(&second, true, turn);
+            }
+            let (first, last) = (sim.off(&one).0, sim.off(&second).0);
+            // In the look for one of them, or between the two: they lie 0.08 apart.
+            assert!(
+                first.min(last) < 0.024 || first + last < 0.09,
+                "{what} {turn} s: {first} {last}"
+            );
+            sim.assert_limits(what);
+            if turn < 100 {
+                assert!(sim.turns(KELVIN) <= 1, "{what} {turn} s");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_light_that_fades_for_a_minute_is_followed_in_the_end() {
+    for (mireds, seconds) in [(30.0, 60), (30.0, 75), (30.0, 90), (20.0, 60), (30.0, 180)] {
+        let mut sim = Sim::new(&film_warm(), 4500.0);
+        sim.run(&Scene::usual(), true, 900);
+        let light = |part: f64| Scene {
+            light_mired: mireds * part,
+            ..Scene::usual()
+        };
+        for s in 0..seconds {
+            sim.second(&light(s as f64 / seconds as f64), true);
+        }
+        sim.run(&light(1.0), true, 1200);
+        sim.assert_in_look(&light(1.0), "after the fade");
+    }
 }
 
 #[test]

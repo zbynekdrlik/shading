@@ -860,6 +860,8 @@ UseDomains=no
   - The NEW file `bkshading-skin.json` lives beside `bkshading-presets.json` by the same rule
     (`--skin-file` moves it). For camera-box: one more file in the strih unit's state directory,
     nothing to provision.
+- **New field `params.focalMm` (v0.2.46, shading#90, additive, read only).** The focal length in whole mm,
+  `null` when the camera does not give it. The relay read it already for its lens memory.
 - **Automatic grader (since v0.2.46, shading#90, additive).** Service<->panel only; NEW routes, every
   existing route keeps its shape. **New behaviour for camera-box:** with a camera on `auto` the
   service itself writes `kelvin`, `tint` and `color` through the relay's `PUT /api/params`, also in

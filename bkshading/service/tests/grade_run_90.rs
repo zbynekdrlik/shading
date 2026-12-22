@@ -719,20 +719,20 @@ async fn the_routes_refuse_with_a_word() {
 #[tokio::test]
 async fn a_zoom_that_moves_the_f_number_is_no_hand() {
     let mut rig = Rig::new(4500, true, TALLY, Grader::default()).await;
-    let lens = |rig: &Rig, av: f64, place: f64| {
+    let lens = |rig: &Rig, av: f64, mm: i64| {
         let mut s = rig.relay.state.lock().unwrap();
         s.params.aperture_av = Some(av);
-        s.params.iris_range_pos = Some(place);
+        s.params.focal_mm = Some(mm);
     };
-    lens(&rig, 4.1, 0.0);
+    lens(&rig, 4.1, 24);
     rig.poll().await;
     rig.set(json!({ "mode": "auto" })).await;
     rig.run(30).await;
-    lens(&rig, 4.4, 0.0);
+    lens(&rig, 4.4, 108);
     rig.poll().await;
     rig.run(3).await;
     assert_ne!(rig.report().await.status, GradeStatus::Paused);
-    lens(&rig, 5.2, 0.16);
+    lens(&rig, 5.2, 108);
     rig.poll().await;
     rig.run(3).await;
     assert_eq!(rig.report().await.paused_by, ["aperture"]);
@@ -818,4 +818,23 @@ async fn off_counts_even_when_the_file_cannot_be_written() {
     let count = rig.relay.written();
     rig.run(60).await;
     assert_eq!(rig.relay.written(), count);
+}
+
+#[tokio::test]
+async fn the_proposal_a_panel_sends_back_is_known_at_every_strength() {
+    for strength in (5..=100).step_by(5) {
+        let mut rig = Rig::new(4500, true, TALLY, Grader::default()).await;
+        rig.in_program(2);
+        let body = json!({ "mode": "propose", "strength": strength });
+        rig.set(body).await;
+        rig.watched(12).await;
+        // As a browser does it: read, written again, and read by the service.
+        let path = "/api/cameras/cam1/grade";
+        let shown = rig.call("GET", path, Value::Null).await.1["proposal"].clone();
+        assert!(!shown.as_array().unwrap().is_empty());
+        let body = json!({ "proposal": shown });
+        let answer = rig.call("POST", &format!("{path}/apply"), body).await.1;
+        assert!(answer.get("error").is_none(), "{strength}: {answer}");
+        assert_eq!(rig.relay.written(), 1);
+    }
 }

@@ -150,6 +150,7 @@ fn the_wide_end_is_learned_and_a_second_minus_is_refused_without_a_put_6() {
     let st = s.read_state();
     let p = iris_range_pos(&st).as_f64().unwrap();
     assert!(p > 0.0, "the camera never says 0 at tele: {p}");
+    assert_eq!(st.params.focal_mm, Some(108), "shading#90");
     // The first "-" probes down to the description min 4.1 and finds no wider step: the end. It is
     // reported (no longer quiet) and the panel gets irisRangePos 0.
     let st = press(&s, -1);

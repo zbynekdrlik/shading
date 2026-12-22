@@ -1045,10 +1045,12 @@ goes onto one camera, all, or the cameras selected on the cards, each camera get
   noticed.
 - A write's values are saved to `bkshading-grade.json` before they go out, so a service that dies in
   between does not take its own write for a hand's at the next start.
-- After two changes of the light or the person the calm must last three times the longest gap between
-  them (at most 5 minutes), so speakers taking turns are not graded one after the other. A venue where
-  a new light seems to be ignored for minutes is this, not a fault.
-- The f-number moves with a zoom; `irisRangePos` does not, so only a move of that counts as a hand.
+- While people or lights take turns only the error they SHARE is corrected (`control.rs`, `shared`), until
+  one of them stays three times the longest gap (at most 5 minutes). So "it does not follow this
+  speaker" in a dialogue is the rule, not a fault.
+- The f-number moves with a zoom, so it counts as a hand's only while `params.focalMm` stands still. A
+  relay before 0.2.46 does not send it: there a zoom still pauses. `irisRangePos` does not tell, on the
+  4K it moves with the zoom as well.
 - The picture's saturation and the colour of its dark and bright parts are shown and logged only:
   they follow the backdrop.
 - E2E `grade.spec.js` shares the skin helper's instance and `skin-cameras.js`. On dev1 port 8780

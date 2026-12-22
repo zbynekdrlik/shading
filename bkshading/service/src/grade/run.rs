@@ -578,7 +578,7 @@ pub async fn apply(
     let changes = match proposal {
         Some((from, changes, _))
             if from.stands(&values)
-                && (press.proposal.is_empty() || press.proposal == changes)
+                && (press.proposal.is_empty() || same_changes(&press.proposal, &changes))
                 && grader.store.camera(&cam.id).mode == GradeMode::Propose =>
         {
             changes
@@ -599,6 +599,15 @@ pub async fn apply(
         grader.store.update(&cam.id, |c| c.undo = before);
     }
     done
+}
+
+/// Whether the panel shows `changes`: a number may come back from JSON with another last digit.
+fn same_changes(shown: &[GradeChange], changes: &[GradeChange]) -> bool {
+    let one = |(a, b): (&GradeChange, &GradeChange)| {
+        let same = |x, y| values::same(&a.key, x, y);
+        a.key == b.key && same(a.from, b.from) && same(a.to, b.to)
+    };
+    shown.len() == changes.len() && shown.iter().zip(changes).all(one)
 }
 
 /// `POST …/grade/undo`: the values from before the last applied proposal.

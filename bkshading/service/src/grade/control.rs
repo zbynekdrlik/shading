@@ -113,13 +113,18 @@ pub const PACE_MS: u64 = 8_000;
 pub const CALM_MS: u64 = 6_000;
 pub const CALM_ON_AIR_MS: u64 = 20_000;
 /// People taking turns must not be graded one after the other: after two changes the calm must
-/// last this many times the longest time between the changes remembered, so whoever comes back at
-/// about the same pace is never graded.
+/// last this many times the longest time between the changes remembered. Until then only what the
+/// earlier ones need as well is corrected, see [`shared`].
 const TURNS: u64 = 3;
 /// At most so long: a light that stays changed is followed in the end.
 pub const CALM_MOST_MS: u64 = 300_000;
 /// How long a change is remembered.
 const JUMPS_MS: u64 = 3 * CALM_MOST_MS;
+/// So many earlier people or lights are remembered.
+const OTHERS: usize = 6;
+/// A light that fades for a minute outruns the small steps and looks like a camera that answers
+/// wrongly. So a stage that stopped tries once more after this time.
+const THAW_MS: u64 = 180_000;
 /// The part of the way the compared reading follows the present one each second: a light that
 /// changes over minutes is no jump.
 const FOLLOW: f64 = 0.03;
@@ -174,7 +179,10 @@ fn hold(status: GradeStatus, advice: Option<GradeAdvice>) -> Decision {
 #[derive(Debug, Clone, Copy, Default)]
 struct Stage {
     active: bool,
-    frozen: bool,
+    /// Its steps did not help, since when.
+    frozen: Option<u64>,
+    /// It has tried once more.
+    thawed: bool,
     /// The error the present account began with, and how much of it the steps should have taken.
     began: Option<f64>,
     expected: f64,
@@ -183,7 +191,7 @@ struct Stage {
 
 impl Stage {
     /// Takes the present error; whether the stage has work.
-    fn wants(&mut self, error: f64, band: &Band) -> bool {
+    fn wants(&mut self, error: f64, band: &Band, now: u64) -> bool {
         self.error = error;
         self.active = error > if self.active { band.stop } else { band.start };
         if !self.active {
@@ -191,10 +199,17 @@ impl Stage {
             return false;
         }
         if let Some(began) = self.began.filter(|_| self.expected >= band.start) {
-            self.frozen |= began - error < HELPS * self.expected;
+            if began - error < HELPS * self.expected {
+                self.frozen = self.frozen.or(Some(now));
+            }
             self.began = None;
         }
-        !self.frozen
+        let long_ago = |at: u64| now.saturating_sub(at) >= THAW_MS;
+        if !self.thawed && self.frozen.is_some_and(long_ago) {
+            self.frozen = None;
+            self.thawed = true;
+        }
+        self.frozen.is_none()
     }
 
     /// A step went out that should lower the error by `expected`.
@@ -237,7 +252,25 @@ pub struct Memory {
     /// The credits of the last decision's step and the reading it should lead to, taken once it is
     /// written.
     credits: Vec<(usize, f64)>,
-    leads_to: Option<Expected>,
+    leads_to: Option<LeadsTo>,
+    /// The earlier people or lights, as they would show with the camera's present values.
+    others: VecDeque<Scene>,
+    /// The picture's black at the last reading.
+    black: Option<f64>,
+}
+
+/// What was measured of one person in one light.
+#[derive(Debug, Clone, Copy)]
+struct Scene {
+    reading: SkinReading,
+    black: Option<f64>,
+}
+
+/// Where a step leads the present person and the earlier ones.
+#[derive(Debug, Clone)]
+struct LeadsTo {
+    now: Expected,
+    others: VecDeque<Scene>,
 }
 
 /// What the next reading should be when nothing but the grader changed anything.
@@ -249,6 +282,31 @@ struct Expected {
     slack: (f64, f64),
 }
 
+/// How many times larger `changes` make the value of `key`.
+fn grown(changes: &[GradeChange], key: &str) -> f64 {
+    let c = changes.iter().find(|c| c.key == key);
+    c.map_or(1.0, |c| c.to / c.from.max(0.1))
+}
+
+/// A brightness after `changes`: the wheel `key` moves it by `gain`, then the contrast.
+fn level_after(v: f64, changes: &[GradeChange], key: &str, gain: f64) -> f64 {
+    let c = changes.iter().find(|c| c.key == key);
+    let moved = v + c.map_or(0.0, |c| (c.to - c.from) * gain);
+    (moved - 0.5) * grown(changes, CONTRAST) + 0.5
+}
+
+/// The part of the error `own` that all of `others` have too: a correction of it helps everybody
+/// and carries nobody past the goal, so people taking turns never pull the picture to and fro.
+fn shared(own: f64, others: impl Iterator<Item = f64>) -> f64 {
+    others.fold(own, |all, e| {
+        if all * e <= 0.0 {
+            0.0
+        } else {
+            all.signum() * all.abs().min(e.abs())
+        }
+    })
+}
+
 impl Expected {
     /// `reading` again.
     fn same(reading: SkinReading) -> Self {
@@ -258,21 +316,17 @@ impl Expected {
         }
     }
 
-    /// After `changes`, of which the colour stage makes `part` of the way to `aim`.
-    fn after(reading: &SkinReading, changes: &[GradeChange], aim: &SkinColor, part: f64) -> Self {
-        let grown = |key: &str| {
-            let c = changes.iter().find(|c| c.key == key);
-            c.map_or(1.0, |c| c.to / c.from.max(0.1))
-        };
-        let ((cb, cr), (ab, ar)) = (reading.color.cb_cr(), aim.cb_cr());
-        let more = grown(SATURATION) * grown(CONTRAST);
-        let color = SkinColor::from_cb_cr(
-            (cb + (ab - cb) * part) * more,
-            (cr + (ar - cr) * part) * more,
+    /// `reading` after `changes`, of which the white balance moves the colour by `shift` (cb, cr).
+    fn after(reading: &SkinReading, changes: &[GradeChange], shift: (f64, f64)) -> Self {
+        let (cb, cr) = reading.color.cb_cr();
+        let more = grown(changes, SATURATION) * grown(changes, CONTRAST);
+        let color = SkinColor::from_cb_cr((cb + shift.0) * more, (cr + shift.1) * more);
+        let brightness = level_after(
+            reading.brightness,
+            changes,
+            GAMMA_LUMA,
+            assumed::FACE_PER_GAMMA,
         );
-        let gamma = changes.iter().find(|c| c.key == GAMMA_LUMA);
-        let lifted = gamma.map_or(0.0, |c| (c.to - c.from) * assumed::FACE_PER_GAMMA);
-        let brightness = (reading.brightness + lifted - 0.5) * grown(CONTRAST) + 0.5;
         Expected {
             slack: (
                 reading.color.distance(&color) / 2.0,
@@ -305,14 +359,18 @@ impl Memory {
     /// The step of the last decision went to the camera.
     pub fn wrote(&mut self, now_ms: u64) {
         self.last_step = Some(now_ms);
-        self.before = self.leads_to.take();
+        if let Some(to) = self.leads_to.take() {
+            self.before = Some(to.now);
+            self.others = to.others;
+        }
         self.anchor = None;
         for (stage, expected) in std::mem::take(&mut self.credits) {
             self.stages[stage].stepped(expected);
         }
     }
 
-    /// Whether the light and the person stayed the same for long enough; else why not.
+    /// Whether the light and the person stayed the same for long enough; else why not. From then
+    /// on, but not yet long enough to forget the earlier ones, those are in `others`.
     fn calm(&mut self, reading: &SkinReading, now: u64, on_air: bool) -> Result<(), GradeStatus> {
         // A clock that stepped back starts the times again.
         self.jumps.retain(|at| *at <= now && now - at < JUMPS_MS);
@@ -325,9 +383,17 @@ impl Memory {
             self.unsettle();
         }
         let part = if self.anchor.is_some() { FOLLOW } else { 1.0 };
-        if self.anchor.is_none() && self.before.take().is_some_and(|b| b.jumped(reading)) {
+        let before = self.before.take().filter(|_| self.anchor.is_none());
+        if let Some(b) = before.filter(|b| b.jumped(reading)) {
             self.calm_since = None;
             self.jumps.push_back(now);
+            self.others.push_back(Scene {
+                reading: b.reading,
+                black: self.black,
+            });
+            if self.others.len() > OTHERS {
+                self.others.pop_front();
+            }
         }
         self.anchor = Some(between(
             self.anchor.as_ref().unwrap_or(reading),
@@ -337,11 +403,12 @@ impl Memory {
         let since = *self.calm_since.get_or_insert(now);
         let gaps = self.jumps.iter().zip(self.jumps.iter().skip(1));
         let turn = gaps.map(|(a, b)| b - a).max().unwrap_or(0);
-        let needed = match self.jumps.len() {
-            0 if !on_air => CALM_MS,
-            _ => (TURNS * turn).clamp(CALM_ON_AIR_MS, CALM_MOST_MS),
-        };
-        if now - since >= needed {
+        let calm = now - since;
+        if calm >= (TURNS * turn).clamp(CALM_ON_AIR_MS, CALM_MOST_MS) {
+            self.others.clear();
+        }
+        let restless = on_air || !self.jumps.is_empty();
+        if calm >= if restless { CALM_ON_AIR_MS } else { CALM_MS } {
             Ok(())
         } else if self.jumps.is_empty() {
             Err(GradeStatus::Measuring)
@@ -381,16 +448,19 @@ impl Memory {
             return hold(GradeStatus::TooDark, Some(GradeAdvice::MoreLight));
         }
         let advice = advice(&reading, i);
-        if let Err(why) = self.calm(&reading, i.now_ms, i.on_air) {
+        let calm = self.calm(&reading, i.now_ms, i.on_air);
+        self.black = i.picture.map(|p| p.black);
+        if let Err(why) = calm {
             return hold(why, advice);
         }
         if i.values.get(KELVIN).is_none() || i.values.get(TINT).is_none() {
             return hold(GradeStatus::NoWhiteBalance, advice);
         }
-        let mut moves = vec![self.white_balance(&reading, i)];
+        let seen = self.seen(&reading, i);
+        let mut moves = vec![self.white_balance(&seen.reading, i)];
         if i.corrector {
-            moves.push(self.face(&reading, i));
-            moves.push(self.black(i));
+            moves.push(self.face(&seen.reading, i));
+            moves.push(self.deep(seen.black, i));
             moves.extend(look_values(i));
         }
         let limited = moves.iter().any(|m| m.limited);
@@ -403,10 +473,12 @@ impl Memory {
             }
         }
         if changes.is_empty() {
-            let status = if self.stages.iter().any(|s| s.frozen) {
+            let status = if self.stages.iter().any(|s| s.frozen.is_some()) {
                 GradeStatus::NotHelping
             } else if limited {
                 GradeStatus::AtLimit
+            } else if self.waits_for_longer(&reading, i) {
+                GradeStatus::Changing
             } else {
                 GradeStatus::InLook
             };
@@ -422,12 +494,61 @@ impl Memory {
         let error = self.stages[WB].error.max(1e-9);
         let credit = self.credits.iter().find(|c| c.0 == WB);
         let part = credit.map_or(0.0, |c| c.1 / error);
-        self.leads_to = Some(Expected::after(&reading, &changes, &aim(i), part));
+        let ((cb, cr), (ab, ar)) = (seen.reading.color.cb_cr(), aim(i).cb_cr());
+        let shift = ((ab - cb) * part, (ar - cr) * part);
+        let after = |r: &SkinReading| Expected::after(r, &changes, shift);
+        let lift = assumed::BLACK_PER_LIFT;
+        self.leads_to = Some(LeadsTo {
+            now: after(&reading),
+            others: self
+                .others
+                .iter()
+                .map(|o| Scene {
+                    reading: after(&o.reading).reading,
+                    black: o.black.map(|b| level_after(b, &changes, LIFT_LUMA, lift)),
+                })
+                .collect(),
+        });
         Decision {
             status: GradeStatus::Correcting,
             changes,
             advice,
         }
+    }
+
+    /// What to correct from: the reading, or while people take turns the nearest to the look that
+    /// all of them share.
+    fn seen(&self, reading: &SkinReading, i: &Input) -> Scene {
+        let black = i.picture.map(|p| p.black).filter(|b| *b < NOTHING_BLACK);
+        let (ab, ar) = aim(i).cb_cr();
+        let (cb, cr) = reading.color.cb_cr();
+        let all = || self.others.iter().map(|o| o.reading);
+        let level = i.target.skin.brightness;
+        let blacks = self.others.iter().filter_map(|o| o.black);
+        let deep = blacks.filter(|b| *b < NOTHING_BLACK);
+        let goal = i.target.black;
+        Scene {
+            reading: SkinReading {
+                color: SkinColor::from_cb_cr(
+                    ab - shared(ab - cb, all().map(|r| ab - r.color.cb_cr().0)),
+                    ar - shared(ar - cr, all().map(|r| ar - r.color.cb_cr().1)),
+                ),
+                brightness: level
+                    - shared(
+                        level - reading.brightness,
+                        all().map(|r| level - r.brightness),
+                    ),
+            },
+            black: black.map(|b| goal - shared(goal - b, deep.map(|o| goal - o))),
+        }
+    }
+
+    /// Nothing is corrected only because the earlier people or lights do not need it.
+    fn waits_for_longer(&self, reading: &SkinReading, i: &Input) -> bool {
+        let face = (reading.brightness - i.target.skin.brightness).abs();
+        !self.others.is_empty()
+            && (reading.color.distance(&aim(i)) > COLOR_BAND.start
+                || (i.corrector && face > FACE_BAND.start))
     }
 
     fn white_balance(&mut self, reading: &SkinReading, i: &Input) -> Move {
@@ -436,7 +557,7 @@ impl Memory {
         };
         let aim = aim(i);
         let error = reading.color.distance(&aim);
-        if !self.stages[WB].wants(error, &COLOR_BAND) {
+        if !self.stages[WB].wants(error, &COLOR_BAND, i.now_ms) {
             return Move::default();
         }
         let reach = reach(i.on_air);
@@ -499,9 +620,9 @@ impl Memory {
         self.level(i, FACE, GAMMA_LUMA, error)
     }
 
-    fn black(&mut self, i: &Input) -> Move {
-        match i.picture.filter(|p| p.black < NOTHING_BLACK) {
-            Some(p) => self.level(i, DEEP, LIFT_LUMA, i.target.black - p.black),
+    fn deep(&mut self, black: Option<f64>, i: &Input) -> Move {
+        match black {
+            Some(b) => self.level(i, DEEP, LIFT_LUMA, i.target.black - b),
             None => Move::default(),
         }
     }
@@ -517,7 +638,7 @@ impl Memory {
         let (Some(now), Some(own)) = (i.values.get(key), i.target.corrector.get(key)) else {
             return Move::default();
         };
-        if !self.stages[stage].wants(error.abs(), band) {
+        if !self.stages[stage].wants(error.abs(), band, i.now_ms) {
             return Move::default();
         }
         let go = within(
