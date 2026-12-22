@@ -91,7 +91,13 @@ pub const FORMAT: &str = "/system/format";
 pub const SUPPORTED_FORMATS: &str = "/system/supportedFormats";
 
 /// `GET` `{recording}` — whether the camera records now (shading#83: the codec never changes then).
+/// `POST` (no body needed) starts a recording (shading#87); `PUT` `{recording}` is its deprecated
+/// form, for a firmware without the POST.
 pub const RECORD: &str = "/transports/0/record";
+/// `POST` (no body) stops the recording (shading#87).
+pub const RECORD_STOP: &str = "/transports/0/stop";
+/// `GET` `{size, workingset: [slot | null]}` — the camera's cards (shading#87).
+pub const WORKING_SET: &str = "/media/workingset";
 
 /// `GET` `{displays: [name]}` — the camera's monitoring outputs (`HDMI`, `LCD`, ...; shading#47).
 /// Not part of [`READ_ENDPOINTS`]: the relay reads the LUT state on its own, once per link.
@@ -370,4 +376,27 @@ pub struct FocusAssist {
 #[serde(default)]
 pub struct Record {
     pub recording: Option<bool>,
+}
+
+/// One card of `GET media/workingset` (shading#87).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct MediaSlot {
+    pub active_disk: Option<bool>,
+    pub volume: Option<String>,
+    pub device_name: Option<String>,
+    /// Seconds, with the current codec.
+    #[serde(deserialize_with = "int_opt")]
+    pub remaining_record_time: Option<i64>,
+    #[serde(deserialize_with = "int_opt")]
+    pub total_space: Option<i64>,
+    #[serde(deserialize_with = "int_opt")]
+    pub remaining_space: Option<i64>,
+}
+
+/// `GET media/workingset` (shading#87): one entry per slot, `null` for an empty one.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct WorkingSet {
+    pub workingset: Vec<Option<MediaSlot>>,
 }

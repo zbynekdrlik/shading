@@ -28,6 +28,7 @@ fn view(preview_live: bool) -> CameraView {
         shutter_mismatch: false,
         expected_display_lut: Default::default(),
         lut_mismatch: false,
+        record: None,
     }
 }
 
