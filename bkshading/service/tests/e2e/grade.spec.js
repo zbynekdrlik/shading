@@ -178,7 +178,9 @@ test("automatic goes in small steps in program, also with the panel closed, a ha
   // It is off already, whatever the answer.
   await expect(role(page, "grade-mode-off")).toHaveAttribute("aria-pressed", "true");
   await role(page, "grade-confirm").click();
-  await expect.poll(async () => (await relay(request, "cam1")).kelvin).toBe(4800);
+  // With the panel's own reason beside it, should the write not get there.
+  const restored = async () => [(await relay(request, "cam1")).kelvin, await role(page, "skin-trouble").textContent()];
+  await expect.poll(restored).toEqual([4800, ""]);
   const look = await color(request, "cam1");
   expect(look.contrast.adjust).toBe(1.1);
   expect(look.gamma).toMatchObject({ red: 0.008, blue: -0.008 });
