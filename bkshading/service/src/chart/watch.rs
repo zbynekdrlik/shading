@@ -217,8 +217,9 @@ impl ChartWatch {
     /// Ends the readings whose time is over and drops the pictures nobody pointed at.
     pub fn expire(&self, now_ms: u64) {
         for s in self.lock().values_mut() {
-            if s.since_ms.is_some_and(|at| !runs(at, now_ms)) {
-                s.finish(now_ms);
+            // It was over then, not when somebody looks.
+            if let Some(at) = s.since_ms.filter(|at| !runs(*at, now_ms)) {
+                s.finish(now_ms.min(at + TIMEOUT_MS));
             }
             let old = |t: &Taken| now_ms.saturating_sub(t.at_ms) >= KEEP_MS;
             if s.since_ms.is_none() && s.taken.as_ref().is_none_or(old) {

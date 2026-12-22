@@ -388,6 +388,11 @@ async fn a_camera_that_is_right_already_is_kept_as_matched_without_a_write() {
     assert_eq!(rig.state.chart.offset("cam2").unwrap().mired, old);
     run::forget(&rig.state, "cam2", "test").await.unwrap();
     rig.apply(2, false).await.unwrap();
+    // Stored without a write and forgotten: nothing is left to take back.
+    assert!(rig.report(2).undo);
+    run::forget(&rig.state, "cam2", "test").await.unwrap();
+    assert!(!rig.report(2).undo);
+    rig.apply(2, false).await.unwrap();
     run::undo(&rig.state, &rig.cam(2), false, rig.now)
         .await
         .unwrap();
@@ -616,10 +621,13 @@ fn a_reading_takes_a_few_pictures_and_ends() {
     // The pictures stop and nobody asks any more: the clean-up ends the reading as well.
     let last = end + 10_000 + KEEP_MS;
     watch.start("cam1", Values::default(), None, last);
-    watch.look("cam1", &empty, last + SETTLE_MS);
-    watch.expire(last + TIMEOUT_MS + KEEP_MS);
-    watch.expire(last + TIMEOUT_MS + 2 * KEEP_MS);
-    assert!(!watch.has_shots("cam1", last + TIMEOUT_MS + KEEP_MS));
+    for i in 0..3 {
+        watch.look("cam1", &empty, last + SETTLE_MS + i * 300);
+    }
+    let over = last + TIMEOUT_MS + KEEP_MS;
+    watch.expire(over);
+    // Asked with an earlier time, so only what the clean-up did counts.
+    assert!(!watch.has_shots("cam1", over - KEEP_MS));
 }
 
 /// A source that says which size it was asked for. Once the full one is given back nobody watches.

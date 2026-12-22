@@ -107,6 +107,11 @@ impl ChartDoc {
             if let Some(b) = c.before.as_mut().filter(|b| void(&b.matched)) {
                 b.matched = None;
             }
+            // Nothing was written and there is no match to take back.
+            let empty = |b: &Before| b.changes.is_empty() && b.matched.is_none();
+            if c.matched.is_none() && c.before.as_ref().is_some_and(empty) {
+                c.before = None;
+            }
         }
         self.cameras
             .retain(|_, c| c.matched.is_some() || c.before.is_some());
