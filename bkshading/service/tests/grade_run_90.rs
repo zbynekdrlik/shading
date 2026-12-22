@@ -428,12 +428,11 @@ async fn a_change_made_right_before_it_was_switched_on_is_no_hand() {
     // At the camera's body; the service's view still shows the old value.
     rig.relay.state.lock().unwrap().params.kelvin = Some(5000);
     rig.set(json!({ "mode": "auto" })).await;
-    rig.run(3).await;
+    rig.run(13).await;
     rig.poll().await;
-    rig.run(3).await;
+    rig.run(2).await;
     assert_ne!(rig.report().await.status, GradeStatus::Paused);
     // Later it is one, also before the first own step.
-    rig.run(8).await;
     assert_eq!(rig.relay.written(), 0);
     rig.relay.state.lock().unwrap().params.kelvin = Some(5600);
     rig.poll().await;

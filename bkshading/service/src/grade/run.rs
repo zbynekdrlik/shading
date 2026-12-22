@@ -267,13 +267,13 @@ pub async fn tick(state: &AppState, cam: &CameraConfig, now: u64) {
         let turn = grader.write_turn(id);
         let Ok(_turn) = turn.try_lock() else { return };
         let (foreign, moved) = grader.store.update(id, |c| {
-            let before = c.known.clone();
+            let before = c.known.now.clone();
             let foreign = if c.runs() {
                 c.known.foreign(&values)
             } else {
                 Vec::new()
             };
-            (foreign, before != c.known)
+            (foreign, before != c.known.now)
         });
         let paused = !foreign.is_empty() && grader.pause(id, foreign, "outside the panel", now);
         if moved || paused {

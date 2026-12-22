@@ -212,13 +212,16 @@ pub struct Known {
     pub now: Values,
     pub sent: Values,
     /// So many more looks may find an f-number that a zoom has moved.
+    #[serde(skip)]
     pub zoom: u8,
     /// So many more looks take everything over, see [`Known::start`].
+    #[serde(skip)]
     pub learn: u8,
 }
 
-/// The service's view of a camera may be this many looks old.
-const LEARN_LOOKS: u8 = 10;
+/// The relay may read the camera only every 10 s and the service asks it every 2, so the service's
+/// view may be almost this many looks old.
+const LEARN_LOOKS: u8 = 15;
 
 /// The relay reads the f-number before the focal length, so the one of the old zoom can come with
 /// the new focal length. The relay may read again only 10 s later, and a
