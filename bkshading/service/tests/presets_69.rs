@@ -74,6 +74,7 @@ fn state(online: bool, f: f64, iso: i64) -> RelayState {
         outside_changes: vec![],
         bluetooth: None,
         lut: None,
+        color: None,
     }
 }
 

@@ -41,6 +41,7 @@ fn state(iso: i64) -> RelayState {
         outside_changes: Vec::new(),
         bluetooth: None,
         lut: None,
+        color: None,
     }
 }
 

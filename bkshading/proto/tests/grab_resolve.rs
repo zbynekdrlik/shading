@@ -140,6 +140,7 @@ fn relay_state_capture_fps_is_camel_case_and_defaults_none() {
         outside_changes: Vec::new(),
         bluetooth: None,
         lut: None,
+        color: None,
     };
     let json = serde_json::to_string(&st).unwrap();
     assert!(

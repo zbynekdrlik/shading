@@ -582,6 +582,7 @@ impl CameraSession {
                         outside_changes: Vec::new(),
                         bluetooth: None,
                         lut: None,
+                        color: None,
                     },
                     basis: Some(basis),
                 }

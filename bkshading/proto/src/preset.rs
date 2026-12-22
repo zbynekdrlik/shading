@@ -16,8 +16,9 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::color::{ColorSet, COLOR_KEY};
 use crate::mapping::{nearest_choice_index, nearest_choice_norm};
-use crate::wire::{CameraCaps, CameraView, ControlStatus, SetRequest, ShadingParams, Tally};
+use crate::wire::{CameraCaps, CameraView, ControlStatus, RelayState, SetRequest, Tally};
 
 /// The longest preset name, in characters.
 pub const MAX_NAME_CHARS: usize = 40;
@@ -41,6 +42,10 @@ pub struct PresetValues {
     pub kelvin: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tint: Option<i64>,
+    /// The colour corrector (shading#83). Absent in a preset saved before 0.2.44 and for a camera
+    /// without one: the recall then leaves the colour alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<ColorSet>,
 }
 
 impl PresetValues {
@@ -51,6 +56,7 @@ impl PresetValues {
             && self.shutter.is_none()
             && self.kelvin.is_none()
             && self.tint.is_none()
+            && self.color.is_none()
     }
 }
 
@@ -143,14 +149,16 @@ pub fn av_to_fnumber(av: f64) -> Option<f64> {
     Some((f * 100.0).round() / 100.0)
 }
 
-/// What a camera's live params give a preset; `None` when it reports none of the five.
-pub fn values_from_params(params: &ShadingParams) -> Option<PresetValues> {
+/// What a camera's live state gives a preset; `None` when it reports none of the values.
+pub fn values_from_state(state: &RelayState) -> Option<PresetValues> {
+    let params = &state.params;
     let values = PresetValues {
         f_number: params.aperture_av.and_then(av_to_fnumber),
         iso: params.iso,
         shutter: params.shutter,
         kelvin: params.kelvin,
         tint: params.tint,
+        color: state.color.as_ref().and_then(ColorSet::of_state),
     };
     (!values.is_empty()).then_some(values)
 }
@@ -169,7 +177,7 @@ pub fn capture(views: &[CameraView]) -> (BTreeMap<String, PresetValues>, Vec<Str
             .state
             .as_ref()
             .filter(|_| controllable(view))
-            .and_then(|s| values_from_params(&s.params));
+            .and_then(values_from_state);
         match values {
             Some(v) => {
                 cameras.insert(view.id.clone(), v);
@@ -285,6 +293,8 @@ pub enum KeySkip {
     NoGrid,
     /// The tally is configured but not known now: whether the camera is live cannot be told.
     TallyUnknown,
+    /// The camera reports no colour corrector now: the stored colour cannot be written.
+    NoCorrector,
     /// A reason this panel does not know (a newer service).
     #[serde(other)]
     Unknown,
@@ -304,7 +314,7 @@ pub const APERTURE_ROUND_EPS: f64 = 0.05;
 /// One value that was not written, and why.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SkippedKey {
-    /// `aperture` (the only value a recall can leave out on its own).
+    /// `aperture` or `color` (the values a recall can leave out on their own).
     pub key: String,
     pub reason: KeySkip,
 }
@@ -323,10 +333,12 @@ pub struct RecallStep {
 
 /// The write of `values` on a camera with `caps`: every stored value, the f-number as the
 /// `apertureNorm` of its nearest listed stop. `hold_iris` leaves the aperture out with that reason
-/// (PGM, or the tally unknown); `only_aperture` writes the aperture alone.
+/// (PGM, or the tally unknown); `only_aperture` writes the aperture alone. The stored colour is
+/// written like the other values, unless the camera reports no corrector now (`has_color`).
 pub fn recall_request(
     values: &PresetValues,
     caps: Option<&CameraCaps>,
+    has_color: bool,
     hold_iris: Option<KeySkip>,
     only_aperture: bool,
 ) -> (SetRequest, Vec<SkippedKey>, Option<ApertureRounded>) {
@@ -340,9 +352,16 @@ pub fn recall_request(
             shutter: values.shutter,
             kelvin: values.kelvin,
             tint: values.tint,
+            color: values.color.filter(|_| has_color),
             ..SetRequest::default()
         }
     };
+    if values.color.is_some() && !has_color && !only_aperture {
+        skipped.push(SkippedKey {
+            key: COLOR_KEY.into(),
+            reason: KeySkip::NoCorrector,
+        });
+    }
     if let Some(f) = values.f_number {
         let grid = caps.map(|c| c.fnumber_choices.as_slice()).unwrap_or(&[]);
         let index = nearest_choice_index(f, grid);
@@ -438,7 +457,9 @@ pub fn plan_recall(
                 _ => None,
             };
             let caps = view.state.as_ref().and_then(|s| s.caps.as_ref());
-            let (write, skipped, rounded) = recall_request(values, caps, hold, req.only_aperture);
+            let has_color = view.state.as_ref().is_some_and(|s| s.color.is_some());
+            let (write, skipped, rounded) =
+                recall_request(values, caps, has_color, hold, req.only_aperture);
             let write = if write_is_empty(&write) {
                 Err(RecallSkip::NothingToWrite)
             } else {
@@ -581,6 +602,13 @@ pub fn merge_results(answer: &RecallAnswer, confirmed: &RecallAnswer) -> RecallA
                 .chain(r.not_applied.iter())
                 .cloned()
                 .collect();
+            merged.skipped = slot
+                .skipped
+                .iter()
+                .filter(|k| k.key != "aperture")
+                .chain(r.skipped.iter())
+                .cloned()
+                .collect();
             merged.outcome = if merged.not_applied.is_empty()
                 && merged.skipped.is_empty()
                 && merged.aperture_rounded.is_none()
@@ -613,6 +641,7 @@ pub fn not_applied_of(written: &SetRequest, not_applied: &[String]) -> Vec<Strin
         "shutter" => written.shutter.is_some(),
         "kelvin" => written.kelvin.is_some(),
         "tint" => written.tint.is_some(),
+        COLOR_KEY => written.color.is_some(),
         _ => false,
     };
     let mut out: Vec<String> = Vec::new();
