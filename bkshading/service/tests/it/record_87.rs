@@ -14,7 +14,7 @@ use bkshading::monitor::record_transitions;
 use bkshading::power::ServicePower;
 use bkshading::presets::PresetStore;
 use bkshading::preview::store::PreviewStore;
-use bkshading::record::{record_path, Learn, Now, RecordBook, SILENCE_GRACE};
+use bkshading::record::{record_path, Learn, Moment, RecordBook, SILENCE_GRACE};
 use bkshading::registry::RelayRegistry;
 use bkshading_proto::bluetooth::{RelayBluetooth, RelayTransport};
 use bkshading_proto::layout::LayoutDoc;
@@ -528,7 +528,7 @@ fn judge(book: &RecordBook, state: Option<RelayState>, now_ms: u64) -> RecordVie
     };
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     let start = *START.get_or_init(std::time::Instant::now);
-    let now = Now {
+    let now = Moment {
         wall_ms: now_ms,
         mono: start + Duration::from_millis(now_ms),
     };

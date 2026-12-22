@@ -26,7 +26,7 @@ use bkshading_proto::wire::{NotAppliedReason, CAMERA_STATUS_HEADER, NOT_APPLIED_
 use crate::config::{CameraConfig, ServiceConfig};
 use crate::power::ServicePower;
 use crate::preview::store::{wall_clock_ms, PreviewStore};
-use crate::record::{Learn, Now, RecordBook};
+use crate::record::{Learn, Moment, RecordBook};
 use crate::registry::RelayRegistry;
 use crate::tally::{apply_tally, TallyState};
 
@@ -337,7 +337,7 @@ impl Aggregator {
             }
             let merged = merge_fresher(current, snapshot, polled_from, &self.last_writes());
             let mut next = apply_tally(&merged, self.tally().as_ref());
-            self.record.apply(&mut next, Now::now(), Learn::All);
+            self.record.apply(&mut next, Moment::now(), Learn::All);
             *current = Arc::new(next);
         });
     }
@@ -346,7 +346,7 @@ impl Aggregator {
     pub fn republish(&self, live_tx: &watch::Sender<Arc<Aggregate>>) {
         live_tx.send_modify(|current| {
             let mut next = Aggregate::clone(current);
-            self.record.apply(&mut next, Now::now(), Learn::Nobody);
+            self.record.apply(&mut next, Moment::now(), Learn::Nobody);
             *current = Arc::new(next);
         });
     }
@@ -374,7 +374,7 @@ impl Aggregator {
                 ),
                 _ => (Aggregate::clone(current), Learn::Nobody),
             };
-            self.record.apply(&mut next, Now::now(), learn);
+            self.record.apply(&mut next, Moment::now(), learn);
             *current = Arc::new(next);
         });
     }
@@ -398,7 +398,7 @@ impl Aggregator {
             }
             let mut next = aggregate_with_camera_update(current, cam, relay_state);
             self.record
-                .apply(&mut next, Now::now(), Learn::One(&cam.id));
+                .apply(&mut next, Moment::now(), Learn::One(&cam.id));
             *current = Arc::new(next);
         });
     }
@@ -510,7 +510,7 @@ impl Aggregator {
             off,
         };
         let mut agg = apply_tally(&agg, self.tally().as_ref());
-        self.record.apply(&mut agg, Now::now(), Learn::Nobody);
+        self.record.apply(&mut agg, Moment::now(), Learn::Nobody);
         (agg, polled_from)
     }
 

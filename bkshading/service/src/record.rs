@@ -35,16 +35,16 @@ pub const SILENCE_GRACE: Duration = Duration::from_secs(6);
 
 /// The moment of a look at the cameras.
 #[derive(Debug, Clone, Copy)]
-pub struct Now {
+pub struct Moment {
     /// For the running time, which outlives a restart.
     pub wall_ms: u64,
     /// For a silence, which a step of the clock must not lengthen.
     pub mono: Instant,
 }
 
-impl Now {
+impl Moment {
     pub fn now() -> Self {
-        Now {
+        Moment {
             wall_ms: wall_clock_ms(),
             mono: Instant::now(),
         }
@@ -125,7 +125,7 @@ pub enum Learn<'a> {
 }
 
 /// The camera's own word, as a change of what is known about it.
-fn note(kept: &mut Kept, seen: &mut Seen, says: Option<&RecordingState>, now: Now) {
+fn note(kept: &mut Kept, seen: &mut Seen, says: Option<&RecordingState>, now: Moment) {
     match says.map(|r| r.state) {
         None => {
             seen.silent_since.get_or_insert(now.mono);
@@ -148,7 +148,7 @@ fn note(kept: &mut Kept, seen: &mut Seen, says: Option<&RecordingState>, now: No
 }
 
 /// What the panel shows of one camera.
-fn view(kept: &Kept, seen: &Seen, says: Option<&RecordingState>, now: Now) -> RecordView {
+fn view(kept: &Kept, seen: &Seen, says: Option<&RecordingState>, now: Moment) -> RecordView {
     let recording = says.is_some_and(RecordingState::is_recording);
     let alarm = match says {
         // The press under way is not judged yet.
@@ -230,7 +230,7 @@ impl RecordBook {
 
     /// Puts each camera's [`RecordView`] into `agg`, and remembers what the cameras of `learn` say
     /// (a publish under the live channel's lock).
-    pub fn apply(&self, agg: &mut Aggregate, now: Now, learn: Learn) {
+    pub fn apply(&self, agg: &mut Aggregate, now: Moment, learn: Learn) {
         let mut inner = lock(&self.inner);
         let inner = &mut *inner;
         for cam in &mut agg.cameras {
