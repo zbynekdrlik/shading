@@ -30,6 +30,7 @@ use rust_embed::RustEmbed;
 use tokio::sync::watch;
 
 use crate::aggregator::{Aggregator, ForwardError};
+use crate::chart::store::ChartStore;
 use crate::client_budget::{client_of, ClientBudget, CF_CLIENT_HEADER, MAX_POST_BODY_BYTES};
 use crate::config::ServiceConfig;
 use crate::grade::run::Grader;
@@ -43,6 +44,7 @@ use crate::registry::{announced_address, valid_relay_id, Registration, RelayRegi
 use crate::skin::reference::ReferenceStore;
 use crate::usage::UsageStore;
 
+mod chart;
 mod color;
 mod grade;
 mod presence;
@@ -82,6 +84,8 @@ pub struct AppState {
     pub skin_reference: ReferenceStore,
     /// The automatic colour grader (shading#90): `/api/grade`, `/api/looks`.
     pub grade: Grader,
+    /// The colour chart's reference and matches (shading#86): `/api/cameras/:id/chart`.
+    pub chart: ChartStore,
     /// The panels heard from (shading#68): `GET /api/panels`, `/api/status` `panels`.
     pub presence: PresenceTable,
     /// The named panels' machine OBS (shading#68): `/api/status` `panels.<name>.obs`.
@@ -131,6 +135,9 @@ pub fn router(state: AppState) -> Router {
             get(grade::get_grade).put(grade::put_grade),
         )
         .route("/api/cameras/:id/grade/:press", post(grade::press))
+        .route("/api/cameras/:id/chart", get(chart::get_chart))
+        .route("/api/cameras/:id/chart.jpg", get(chart::chart_jpg))
+        .route("/api/cameras/:id/chart/:press", post(chart::press))
         .route("/api/looks", get(grade::get_looks))
         .route(
             "/api/looks/:name",

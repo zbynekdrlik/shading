@@ -79,6 +79,7 @@ async fn serve(lifecycle: LifecycleLog) -> SocketAddr {
         presets: bkshading::presets::PresetStore::with_list(None, Default::default()),
         skin_reference: Default::default(),
         grade: Default::default(),
+        chart: Default::default(),
         presence: bkshading::presence::PresenceTable::new(),
         obs: bkshading::obs::ObsWatch::default(),
     };

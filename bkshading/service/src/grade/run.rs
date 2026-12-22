@@ -23,7 +23,7 @@ use bkshading_proto::skin::SkinReading;
 use bkshading_proto::wire::RelayState;
 
 use super::control::{aim, Input, Memory};
-use super::look::{valid_name, Look};
+use super::look::{valid_name, Look, Offset};
 use super::store::{CameraGrade, GradeStore};
 use super::values::{self, corrector_acts, neutral, Known, Values, KELVIN, TINT};
 use crate::config::CameraConfig;
@@ -63,7 +63,7 @@ pub fn air(id: &str, knowledge: TallyKnowledge, tally: Option<&TallyState>) -> A
 
 impl Air {
     /// As the wire says it.
-    fn word(self) -> Option<bool> {
+    pub(crate) fn word(self) -> Option<bool> {
         match self {
             Air::On => Some(true),
             Air::Off => Some(false),
@@ -72,12 +72,12 @@ impl Air {
     }
 }
 
-fn air_now(state: &AppState, id: &str) -> Air {
+pub(crate) fn air_now(state: &AppState, id: &str) -> Air {
     air(id, tally_knowledge(state), state.agg.tally().as_ref())
 }
 
 /// A person's press on a camera: on air only when they said that they know it.
-fn allowed(state: &AppState, id: &str, confirm: bool) -> Result<Air, GradeRefusal> {
+pub(crate) fn allowed(state: &AppState, id: &str, confirm: bool) -> Result<Air, GradeRefusal> {
     match air_now(state, id) {
         Air::On if !confirm => Err(GradeRefusal::OnAir),
         Air::Unknown if !confirm => Err(GradeRefusal::MaybeOnAir),
@@ -98,6 +98,13 @@ struct Live {
     /// The values a proposal was made for, its changes, and when.
     proposal: Option<(Values, Vec<GradeChange>, u64)>,
     retry_ms: Option<u64>,
+}
+
+impl Live {
+    fn retarget(&mut self) {
+        self.memory.retarget();
+        self.proposal = None;
+    }
 }
 
 /// The grader's state. Cheap to clone.
@@ -125,9 +132,18 @@ impl Grader {
         f(self.lock().entry(id.to_string()).or_default())
     }
 
-    fn write_turn(&self, id: &str) -> Arc<tokio::sync::Mutex<()>> {
+    pub(crate) fn write_turn(&self, id: &str) -> Arc<tokio::sync::Mutex<()>> {
         let mut turns = self.writes.lock().unwrap_or_else(|e| e.into_inner());
         turns.entry(id.to_string()).or_default().clone()
+    }
+
+    /// What camera `id` steers to is another now.
+    pub(crate) fn retarget(&self, id: &str) {
+        self.live(id, Live::retarget);
+    }
+
+    pub(crate) fn retarget_all(&self) {
+        self.lock().values_mut().for_each(Live::retarget);
     }
 
     /// The document goes to its file off the async workers.
@@ -195,7 +211,7 @@ fn shown(c: &CameraGrade, seen: Option<GradeStatus>) -> GradeStatus {
 }
 
 /// The camera's present state, while it answers.
-fn relay_state(state: &AppState, id: &str) -> Option<RelayState> {
+pub(crate) fn relay_state(state: &AppState, id: &str) -> Option<RelayState> {
     let live = state.live.borrow();
     let view = live.cameras.iter().find(|c| c.id == id)?;
     view.state.clone().filter(|s| s.online)
@@ -288,7 +304,7 @@ pub async fn tick(state: &AppState, cam: &CameraConfig, now: u64) {
     let Some(look) = grader.store.doc().look(&settings.look) else {
         return wait(GradeStatus::NoLook);
     };
-    let target = look.at(settings.strength);
+    let target = look.on_camera(settings.strength, state.chart.offset(id).as_ref());
     let balance = Balance::of(Some(&relay));
     let skin = state.previews.skin();
     let view = skin.ask(id, balance.now, now);
@@ -377,7 +393,7 @@ async fn automatic_step(
 /// Writes `changes` through the relay path every press takes. What is sent is stored first, so a
 /// service that dies in between knows its own write at the next start. `go` is asked last, after every
 /// wait: whether it may still go out, and whether the camera is on air.
-async fn write(
+pub(crate) async fn write(
     state: &AppState,
     cam: &CameraConfig,
     changes: Vec<GradeChange>,
@@ -505,7 +521,7 @@ pub fn report(state: &AppState, id: &str, now: u64) -> GradeReport {
 }
 
 /// What a press of "undo" writes: the values from before, as far as the camera has others now.
-fn way_back(undo: &[GradeChange], now: &Values) -> Vec<GradeChange> {
+pub(crate) fn way_back(undo: &[GradeChange], now: &Values) -> Vec<GradeChange> {
     now.changes_to(&Values::default().with(undo))
 }
 
@@ -574,7 +590,7 @@ pub async fn set(
     Ok(())
 }
 
-async fn blocking<T: Send + 'static>(
+pub(crate) async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> Result<T, GradeRefusal> + Send + 'static,
 ) -> Result<T, GradeRefusal> {
     tokio::task::spawn_blocking(f).await.unwrap_or_else(|e| {
@@ -584,7 +600,7 @@ async fn blocking<T: Send + 'static>(
 }
 
 /// The camera's present values, for a press.
-fn present(state: &AppState, id: &str) -> Result<Values, GradeRefusal> {
+pub(crate) fn present(state: &AppState, id: &str) -> Result<Values, GradeRefusal> {
     let relay = relay_state(state, id).ok_or(GradeRefusal::NotWritten)?;
     Ok(Values::of(&relay))
 }
@@ -629,7 +645,7 @@ pub async fn apply(
 }
 
 /// Whether the panel shows `changes`: a number may come back from JSON with another last digit.
-fn same_changes(shown: &[GradeChange], changes: &[GradeChange]) -> bool {
+pub(crate) fn same_changes(shown: &[GradeChange], changes: &[GradeChange]) -> bool {
     let one = |(a, b): (&GradeChange, &GradeChange)| {
         let same = |x, y| values::same(&a.key, x, y);
         a.key == b.key && same(a.from, b.from) && same(a.to, b.to)
@@ -692,6 +708,7 @@ pub async fn stop(
     let changes = restore(
         &look.ok_or(GradeRefusal::UnknownLook)?,
         settings.strength,
+        state.chart.offset(&cam.id).as_ref(),
         &values,
     );
     if changes.is_empty() {
@@ -703,10 +720,15 @@ pub async fn stop(
     saved.then_some(()).ok_or(GradeRefusal::Write)
 }
 
-/// From the camera's values to the look's own, also those that `now` shows as right already: it may
-/// be an old reading. The corrector only where it acts.
-pub fn restore(look: &Look, strength: u8, now: &Values) -> Vec<GradeChange> {
-    let target = look.at(strength);
+/// From the camera's values to the look's own (with the camera's `offset`), also those that `now`
+/// shows as right already: it may be an old reading. The corrector only where it acts.
+pub fn restore(
+    look: &Look,
+    strength: u8,
+    offset: Option<&Offset>,
+    now: &Values,
+) -> Vec<GradeChange> {
+    let target = look.on_camera(strength, offset);
     let mut to = if corrector_acts(now) == Some(true) {
         target.corrector
     } else {
@@ -741,7 +763,8 @@ pub async fn save_look(
     let values = Values::of(&relay);
     // Wheels that do not act are no part of the picture somebody liked.
     let mut corrector = neutral();
-    if corrector_acts(&values) == Some(true) {
+    let acts = corrector_acts(&values) == Some(true);
+    if acts {
         for (key, _) in neutral().iter() {
             if let Some(v) = values.get(key) {
                 corrector.set(key, v);
@@ -757,13 +780,14 @@ pub async fn save_look(
         skin: reading,
         black: picture.black,
     };
+    // Every camera gets this look, so what only this one needs is no part of it.
+    let offset = state.chart.offset(&cam.id);
+    let offset = offset.map(|o| if acts { o } else { o.balance_only() });
+    let look = look.without(offset.as_ref());
     tracing::info!(by, ?look, "grader: look saved");
     let store = state.grade.store.clone();
     blocking(move || store.change(|doc| doc.save_look(look))).await?;
-    for l in state.grade.lock().values_mut() {
-        l.memory.retarget();
-        l.proposal = None;
-    }
+    state.grade.retarget_all();
     Ok(())
 }
 

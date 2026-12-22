@@ -9,6 +9,7 @@
 //!   - [`ble_read`] — live state from the camera's Bluetooth LE notifications + BLE write planning
 //!     (shading#45).
 //!   - [`ccp`] — the Blackmagic Camera Control Protocol packet codec (BLE, shading#45).
+//!   - [`chart`] — matching the cameras with a ColorChecker Classic (shading#86).
 //!   - [`color`] — the camera's colour corrector: values, ranges, writes, the RAW codec (shading#83).
 //!   - [`control`] — whether the panel can control a camera, and why not (shading#14).
 //!   - [`lut`] — the camera's display LUT state and the check against the venue's (shading#47).
@@ -25,6 +26,7 @@
 pub mod ble_read;
 pub mod bluetooth;
 pub mod ccp;
+pub mod chart;
 pub mod color;
 pub mod control;
 pub mod grade;

@@ -3,6 +3,7 @@
 pub mod arrange;
 pub mod bluetooth;
 pub mod camera_block;
+pub mod chart;
 pub mod color;
 pub mod control_info;
 pub mod grade;

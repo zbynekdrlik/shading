@@ -161,6 +161,7 @@ async fn serve_with(addresses: &[(&str, &str)], store: PresetStore, extra: &str)
         presets: store.clone(),
         skin_reference: Default::default(),
         grade: Default::default(),
+        chart: Default::default(),
         presence: bkshading::presence::PresenceTable::new(),
         obs: bkshading::obs::ObsWatch::default(),
     };

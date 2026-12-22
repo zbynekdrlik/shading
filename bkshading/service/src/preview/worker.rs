@@ -287,6 +287,8 @@ pub fn run_source(
                 parked: true,
             };
         }
+        // shading#86: the chart is read in the best picture there is.
+        src.full(store.chart().reading(cam_id, wall_clock_ms()));
         // The source asks at frame arrival, so a frame the decimator drops is never built
         // (shading#3) and the kept cadence does not drift. The slot is spent by an encode attempt:
         // a kept frame the source could not build leaves it for the next one.
@@ -317,6 +319,7 @@ pub fn run_source(
                 // shading#85: the raw frame, whose colours no JPEG blurred, once the picture is
                 // out. Returns at once unless a panel shows the skin helper of this camera.
                 store.skin().look(cam_id, &frame, wall_clock_ms());
+                store.chart().look(cam_id, &frame, wall_clock_ms());
                 // An encode attempt spends the slot whatever its result, so a frame that fails
                 // every time is tried once per period, never at the feed rate.
                 debug_assert!(

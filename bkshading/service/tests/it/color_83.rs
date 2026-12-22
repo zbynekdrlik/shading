@@ -93,6 +93,7 @@ async fn serve(address: &str, extra: &str) -> Rig {
         presets: PresetStore::with_list(None, PresetList::default()),
         skin_reference: Default::default(),
         grade: Default::default(),
+        chart: Default::default(),
         presence: bkshading::presence::PresenceTable::new(),
         obs: bkshading::obs::ObsWatch::default(),
     };

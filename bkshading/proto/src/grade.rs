@@ -124,6 +124,8 @@ pub enum GradeEvent {
     Undone,
     /// A person stopped it and the look's own values went to the camera.
     Restored,
+    /// A person matched the camera to the reference camera with the chart (shading#86).
+    Matched,
     /// Somebody changed the camera by hand.
     Paused,
     Resumed,
