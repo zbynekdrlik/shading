@@ -293,6 +293,8 @@ pub enum RecordAlarm {
 pub struct RecordView {
     /// The last press asked this camera to record.
     pub wanted: bool,
+    /// It should record, or did when it was last heard.
+    pub expected: bool,
     /// The press under way.
     pub working: Option<RecordPress>,
     /// How long it has been recording.

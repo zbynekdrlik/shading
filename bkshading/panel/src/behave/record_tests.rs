@@ -30,6 +30,7 @@ fn cam(n: u32, state: Option<RecordWord>, card: Option<Card>, record: RecordView
 fn wanted(alarm: Option<RecordAlarm>) -> RecordView {
     RecordView {
         wanted: true,
+        expected: true,
         alarm,
         ..RecordView::default()
     }
@@ -240,6 +241,15 @@ fn a_camera_that_should_record_and_is_silent_is_named_before_its_alarm() {
         text(&[on(1), lost(2)]),
         "Nahráva 1 z 2 · nevieme, či nahráva: CAM2",
         "a hidden one too"
+    );
+    let by_hand = RecordView {
+        expected: true,
+        ..RecordView::default()
+    };
+    assert_eq!(
+        text(&[idle(1), cam(2, None, None, by_hand)]),
+        "Nenahráva: CAM1 · nevieme, či nahráva: CAM2",
+        "a hidden one that was started by hand"
     );
     let mut begins = idle(3);
     begins.record = Some(RecordView {

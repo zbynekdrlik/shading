@@ -244,7 +244,7 @@ pub fn summary(cams: &[CameraView], hidden: &[String], page: Page) -> Summary {
         let name = cam.label.clone();
         if !on && rec.alarm.is_none() {
             let left_out = hidden.contains(&cam.id) || on_bluetooth(cam);
-            if left_out && !rec.wanted {
+            if left_out && !rec.expected {
                 continue;
             }
             // Also one that should record: before its alarm nobody knows more.

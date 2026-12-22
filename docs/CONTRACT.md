@@ -969,9 +969,9 @@ UseDomains=no
     outcome and sends nothing. A caller that hangs up stops nothing.
   - A press that is not understood does nothing: 200 `{"error": "malformed"|"confirm"|"too-large"}`. An
     unknown key, an empty list or a bad id never means "every camera".
-  - **`cameras[].record`** in `GET /api/cameras` and `/ws`: `{wanted, working: "start"|"stop"|null,
+  - **`cameras[].record`** in `GET /api/cameras` and `/ws`: `{wanted, expected, working: "start"|"stop"|null,
     elapsedSeconds, atLeast, alarm}`, beside the camera's own word in `cameras[].state.recording`.
-    `wanted` = the last press asked for it. `atLeast` = it recorded already when the service saw it first.
+    `wanted` = the last press asked for it; `expected` = that, or it recorded when it was last heard. `atLeast` = it recorded already when the service saw it first.
     `alarm`: `not-recording`, `no-card`, `card-full` (it should record and does not), `silent` (it should,
     or did, and for 6 s nothing says whether it does), `card-low` (it records and less than 15 minutes are
     left). Read an unknown word as an alarm.

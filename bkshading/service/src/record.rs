@@ -174,6 +174,7 @@ fn view(kept: &Kept, seen: &Seen, says: Option<&RecordingState>, now: Now) -> Re
     };
     RecordView {
         wanted: kept.wanted,
+        expected: kept.wanted || kept.since_ms.is_some(),
         working: seen.working,
         elapsed_seconds: kept
             .since_ms
@@ -280,7 +281,11 @@ impl RecordBook {
         let press = seen.working.take();
         seen.silent_since = None;
         if began {
+            // Whatever was known of a recording before: this one is new.
             seen.word = Some(RecordWord::Idle);
+            let kept = inner.doc.cameras.entry(id.into()).or_default();
+            (kept.since_ms, kept.at_least) = (None, false);
+            inner.unsaved = true;
         }
         if press == Some(RecordPress::Stop) && !still_records {
             seen.word = None;

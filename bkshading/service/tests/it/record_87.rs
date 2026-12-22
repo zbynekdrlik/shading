@@ -474,6 +474,20 @@ async fn a_camera_found_recording_at_the_press_may_have_run_longer() {
     assert!(v.wanted && v.at_least, "{v:?}");
 }
 
+#[tokio::test]
+async fn a_new_recording_never_takes_over_the_time_of_the_last_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("r.json");
+    let old = r#"{"cameras":{"cam1":{"wanted":true,"sinceMs":1000}}}"#;
+    std::fs::write(&file, old).unwrap();
+    // It stopped on its own and no poll has seen that yet.
+    let (_a, at) = Relay::start(Some(false)).await;
+    let rig = serve(&[("cam1", &at)], Some(&file), &[], false).await;
+    assert_eq!(rig.post("start", "").await["ok"], true);
+    let v = rig.view("cam1");
+    assert!(v.elapsed_seconds.unwrap() < 5 && !v.at_least, "{v:?}");
+}
+
 #[test]
 fn a_file_that_cannot_be_written_is_tried_again() {
     let dir = tempfile::tempdir().unwrap();
@@ -559,6 +573,7 @@ fn a_camera_that_goes_silent_while_it_records_is_an_alarm_after_the_grace() {
     let book = RecordBook::default();
     let v = judge(&book, Some(state(says(true, 7000))), 1000);
     assert!(v.at_least && !v.wanted, "started by hand before we looked");
+    assert!(v.expected);
     // Its relay is gone; then the relay answers and the camera does not say.
     let v = judge(&book, None, 2000);
     assert_eq!((v.alarm, v.elapsed_seconds), (None, None));
