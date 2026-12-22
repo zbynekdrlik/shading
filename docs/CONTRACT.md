@@ -971,11 +971,13 @@ UseDomains=no
     unknown key, an empty list or a bad id never means "every camera".
   - **`cameras[].record`** in `GET /api/cameras` and `/ws`: `{wanted, expected, working: "start"|"stop"|null,
     elapsedSeconds, atLeast, alarm}`, beside the camera's own word in `cameras[].state.recording`.
-    `wanted` = the last press asked for it; `expected` = that, or it recorded when it was last heard. `atLeast` = it recorded already when the service saw it first.
+    `wanted` = the last press asked for it; `expected` = that, or it recorded when it was last heard.
+    `atLeast` = nobody saw it begin, so it records at least this long.
     `alarm`: `not-recording`, `no-card`, `card-full` (it should record and does not), `silent` (it should,
     or did, and for 6 s nothing says whether it does), `card-low` (it records and less than 15 minutes are
     left). Read an unknown word as an alarm.
-  - `wanted` stays until a stop, also for a camera whose start failed. A restart starts and stops nothing.
+  - `wanted` stays until a stop, also for a camera whose start failed. It ends as well when the camera is
+    reached over Bluetooth, where recording is not driven. A restart starts and stops nothing.
   - The NEW file `bkshading-record.json` lives beside `bkshading-presets.json` by the same rule
     (`--record-file` moves it). For camera-box: one more file in the strih unit's state directory, nothing
     to provision.
