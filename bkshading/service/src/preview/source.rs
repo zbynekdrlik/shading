@@ -80,7 +80,9 @@ impl PreviewSource for StubSource {
 
 /// Build the preview source for `source_name` (an NDI source name from the camera config).
 ///
-/// Default build: always the [`StubSource`]. With `--features ndi`: the real NDI receiver at
+/// Without `ndi`: the [`StubSource`], or for a name `picture:<file>` that picture
+/// ([`crate::preview::picture`]; the panel E2E shows a face to the skin helper this way). No
+/// release is built without `ndi`, so neither ships. With `--features ndi`: the real NDI receiver at
 /// low bandwidth; a connect failure is propagated so the worker backs off and retries (a
 /// cambox NDI feed that comes and goes must self-heal) rather than silently faking a feed.
 #[cfg(not(feature = "ndi"))]
@@ -88,6 +90,11 @@ pub fn build_default_source(
     source_name: &str,
     _cfg: &crate::preview::PreviewConfig,
 ) -> anyhow::Result<Box<dyn PreviewSource>> {
+    if let Some(file) = source_name.strip_prefix("picture:") {
+        return Ok(Box::new(crate::preview::picture::PictureSource::open(
+            file,
+        )?));
+    }
     Ok(Box::new(StubSource::new(source_name)))
 }
 

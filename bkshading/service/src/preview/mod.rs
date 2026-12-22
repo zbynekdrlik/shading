@@ -29,6 +29,8 @@ pub mod worker;
 
 #[cfg(feature = "ndi")]
 pub mod ndi_source;
+#[cfg(not(feature = "ndi"))]
+pub mod picture;
 
 use serde::Deserialize;
 
