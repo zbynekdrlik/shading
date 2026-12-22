@@ -3,7 +3,10 @@
 #![allow(dead_code)]
 
 use bkshading::chart::fit::{place, Plane, Point, Rgb};
+use bkshading::chart::read::Reading;
+use bkshading::grade::values::{neutral, Values, CODEC, CONTRAST, KELVIN, SATURATION, TINT};
 use bkshading::preview::frame::RawFrame;
+use bkshading::skin::propose::{PER_MIRED, PER_TINT};
 use bkshading_proto::chart::{PATCHES, PUBLISHED};
 
 /// How the chart is held.
@@ -320,4 +323,73 @@ pub fn misses(plane: &Plane, pose: &Pose) -> f64 {
         (a.0 - b.0).hypot(a.1 - b.1) / pose.pitch
     };
     (0..PATCHES).map(off).fold(0.0, f64::max)
+}
+
+/// A camera with its settings: the white balance acts on the light, the corrector on the log
+/// signal, the LUT comes last. So none of the solve's formulas holds exactly here.
+#[derive(Clone, Copy)]
+pub struct Body {
+    pub camera: Camera,
+    /// How strongly kelvin and tint act on the light. 1.8 shows about the answer measured on cam5
+    /// in the middle greys of the developed picture.
+    pub balance_gain: f64,
+    /// Whether the LUT is on the output.
+    pub lut: bool,
+}
+
+impl Body {
+    pub fn new(exposure: f64, balance: Rgb, leak: f64) -> Self {
+        Body {
+            camera: Camera {
+                exposure,
+                balance,
+                leak,
+                curve: Curve::Film,
+            },
+            balance_gain: 1.8,
+            lut: true,
+        }
+    }
+
+    pub fn shows(&self, rgb: Rgb, v: &Values) -> Rgb {
+        let get = |k: &str| v.get(k).unwrap();
+        let mired = (1e6 / get(KELVIN) - 1e6 / 4500.0) * self.balance_gain;
+        let tint = get(TINT) * self.balance_gain;
+        let light = self.camera.light(rgb);
+        let light = [
+            light[0] * (PER_MIRED.0 * mired + PER_TINT.0 * tint).exp(),
+            light[1],
+            light[2] * (PER_MIRED.1 * mired + PER_TINT.1 * tint).exp(),
+        ];
+        let mut out = light.map(log);
+        if get(CODEC) > 0.5 {
+            for (x, part) in out.iter_mut().zip(["red", "green", "blue"]) {
+                let both = |w: &str| get(&format!("{w}.{part}")) + get(&format!("{w}.luma"));
+                let gain = both("gain") - 1.0;
+                *x = (*x * gain + both("lift") * (1.0 - *x))
+                    .max(0.0)
+                    .powf(1.0 / (1.0 + both("gamma")));
+                *x = (*x - 0.5) * get(CONTRAST) + 0.5;
+            }
+            let grey = bkshading::chart::read::luma(out);
+            out = out.map(|v| grey + (v - grey) * get(SATURATION));
+        }
+        out.map(|v| if self.lut { lut(v) } else { v.clamp(0.0, 1.0) })
+    }
+
+    pub fn reading(&self, v: &Values) -> Reading {
+        Reading {
+            patches: std::array::from_fn(|i| self.shows(reflects(i), v)),
+            ignored: Vec::new(),
+        }
+    }
+}
+
+/// A camera's values with everything else at rest.
+pub fn values(kelvin: f64, raw: bool) -> Values {
+    let mut v = neutral();
+    v.set(KELVIN, kelvin);
+    v.set(TINT, 0.0);
+    v.set(CODEC, f64::from(u8::from(raw)));
+    v
 }

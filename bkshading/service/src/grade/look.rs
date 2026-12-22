@@ -3,12 +3,20 @@
 //!
 //! Strength mixes a look with the natural one. White balance is not mixed: the look's own kelvin
 //! and tint are only the middle of what the grader may set, and what a press of "stop" writes.
+//!
+//! A camera matched with the colour chart (shading#86) has an [`Offset`]: what it needs beside the
+//! look to show the same as the reference camera. The look itself stays one for all cameras.
 
+use bkshading_proto::color::SATURATION_RANGE;
 use bkshading_proto::grade::{LookView, FILM_WARM, MAX_LOOK_NAME, NATURAL};
+use bkshading_proto::mapping::{KELVIN_MAX_FALLBACK, KELVIN_MIN_FALLBACK, TINT_RANGE};
 use bkshading_proto::skin::{SkinColor, SkinReading, WhiteBalance};
 use serde::{Deserialize, Serialize};
 
-use super::values::{neutral, Values, CONTRAST, SATURATION};
+use super::values::{
+    corrector_acts, neutral, same, Values, CONTRAST, HUE, KELVIN, LUMA_MIX, PIVOT, SATURATION, TINT,
+};
+use crate::skin::propose::KELVIN_STEP;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -33,6 +41,77 @@ pub struct Target {
     pub corrector: Values,
     pub skin: SkinReading,
     pub black: f64,
+}
+
+/// How a camera's own settings differ from the reference camera's when both show the same.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Offset {
+    pub mired: f64,
+    pub tint: f64,
+    /// What is added to the wheels, by key.
+    pub wheels: Values,
+    /// What the saturation is multiplied by.
+    pub saturation: f64,
+}
+
+/// What an offset leaves to the look alone.
+const LOOK_ONLY: [&str; 4] = [CONTRAST, PIVOT, HUE, LUMA_MIX];
+
+impl Offset {
+    /// From the values of the reference camera to those of a camera that shows the same; `None`
+    /// when one of them does not report its white balance.
+    pub fn between(reference: &Values, camera: &Values) -> Option<Offset> {
+        let kelvin = |v: &Values| v.get(KELVIN).filter(|k| *k > 0.0);
+        let mut wheels = Values::default();
+        let mut saturation = 1.0;
+        for (key, rest) in neutral().iter() {
+            // A corrector that does not act is one at rest.
+            let of = |v: &Values| {
+                let acts = corrector_acts(v) == Some(true);
+                v.get(key).filter(|_| acts).unwrap_or(rest)
+            };
+            let (a, b) = (of(reference), of(camera));
+            if key == SATURATION {
+                saturation = b / a.max(0.1);
+            } else if !LOOK_ONLY.contains(&key) && !same(key, a, b) {
+                wheels.set(key, b - a);
+            }
+        }
+        Some(Offset {
+            mired: 1e6 / kelvin(camera)? - 1e6 / kelvin(reference)?,
+            tint: camera.get(TINT)? - reference.get(TINT)?,
+            wheels,
+            saturation,
+        })
+    }
+
+    /// `balance` and `corrector` with this offset on (`way` 1) or taken off again (-1).
+    fn moved(&self, balance: WhiteBalance, corrector: &Values, way: f64) -> (WhiteBalance, Values) {
+        let mired = 1e6 / balance.kelvin.max(1) as f64 + way * self.mired;
+        let (coldest, warmest) = (
+            1e6 / KELVIN_MIN_FALLBACK as f64,
+            1e6 / KELVIN_MAX_FALLBACK as f64,
+        );
+        let kelvin = 1e6 / mired.clamp(warmest, coldest);
+        let mut out = corrector.clone();
+        for (key, d) in self.wheels.iter() {
+            if let Some(v) = corrector.get(key) {
+                out.set(key, v + way * d);
+            }
+        }
+        if let Some(v) = corrector.get(SATURATION) {
+            let (lo, hi) = SATURATION_RANGE;
+            let v = v * self.saturation.powf(way);
+            out.set(SATURATION, v.clamp(lo, hi));
+        }
+        let balance = WhiteBalance {
+            kelvin: (kelvin / KELVIN_STEP as f64).round() as i64 * KELVIN_STEP,
+            tint: (balance.tint + (way * self.tint).round() as i64)
+                .clamp(TINT_RANGE.0, TINT_RANGE.1),
+        };
+        (balance, out)
+    }
 }
 
 /// The natural picture: neutral wheels, and the skin, brightness and black level read on cam5 at
@@ -121,6 +200,33 @@ impl Look {
                 brightness: mix(from.skin.brightness, self.skin.brightness),
             },
             black: mix(from.black, self.black),
+        }
+    }
+
+    /// [`Self::at`] for a camera with its own `offset`: the one place where it enters the grader.
+    pub fn on_camera(&self, strength: u8, offset: Option<&Offset>) -> Target {
+        let target = self.at(strength);
+        let Some(offset) = offset else {
+            return target;
+        };
+        let (balance, corrector) = offset.moved(target.balance, &target.corrector, 1.0);
+        Target {
+            balance,
+            corrector,
+            ..target
+        }
+    }
+
+    /// The look for all cameras out of one that was taken from a camera with an `offset`.
+    pub fn without(self, offset: Option<&Offset>) -> Look {
+        let Some(offset) = offset else {
+            return self;
+        };
+        let (balance, corrector) = offset.moved(self.balance, &self.corrector, -1.0);
+        Look {
+            balance,
+            corrector,
+            ..self
         }
     }
 

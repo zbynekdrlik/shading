@@ -65,6 +65,16 @@ impl<const N: usize> Equations<N> {
     pub fn solve(self) -> Option<[f64; N]> {
         solve(self.a, self.b)
     }
+
+    /// The solution with every unknown held back by the part `short` of its own weight
+    /// (Levenberg-Marquardt).
+    pub fn solve_short(&self, short: f64) -> Option<[f64; N]> {
+        let mut a = self.a;
+        for (i, row) in a.iter_mut().enumerate() {
+            row[i] *= 1.0 + short;
+        }
+        solve(a, self.b)
+    }
 }
 
 /// A flat thing seen in perspective: from places on it to places in the picture.

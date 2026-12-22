@@ -122,7 +122,7 @@ fn a_chart_that_cannot_be_used_says_why() {
         (
             "many covered",
             Picture {
-                covered: vec![1, 2, 3],
+                covered: vec![2, 3, 4],
                 ..usual()
             },
             ChartStatus::Covered,
