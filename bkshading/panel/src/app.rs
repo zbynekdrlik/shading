@@ -23,6 +23,7 @@ pub fn App() -> impl IntoView {
     crate::store::presence_io::start();
     crate::store::lifecycle_io::start();
     net::start(store);
+    crate::store::grade_io::start(store);
     // shading#43: every control's use, recorded generically (fleet rule airuleset#1450).
     crate::store::usage_io::start();
     crate::components::arrange::end_on_page_hide(store);

@@ -5,7 +5,7 @@
 //! Every line is always present and one line high, so no push, tally or pane switch moves anything
 //! (no layout shift).
 
-use bkshading_proto::wire::{CameraView, Tally};
+use bkshading_proto::wire::Tally;
 use leptos::html;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -21,23 +21,15 @@ use crate::behave::block::{
 };
 use crate::behave::bluetooth::{link_line, Link, LINK_TITLE};
 use crate::behave::color::{OPEN_TEXT, OPEN_TITLE};
+use crate::behave::grade::badge_text;
 use crate::behave::holds::WriteAnswer;
 use crate::behave::refusal::{header_reason, new_refusal_note, reason_text};
-use crate::behave::skin;
 use crate::behave::steppers::{Pane, Row, RowView, Steppers};
 use crate::components::arrange::Cover;
 use crate::components::control_info::warning;
 use crate::components::preview::Preview;
 use crate::components::stepper_row::StepperRow;
 use crate::store::{net, Store};
-
-/// The kebab-case wire word of a camera's control status (`data-control`).
-fn control_word(cam: &CameraView) -> String {
-    serde_json::to_value(cam.control)
-        .ok()
-        .and_then(|v| v.as_str().map(str::to_string))
-        .unwrap_or_default()
-}
 
 /// `HH:MM:SS` of a relay's Unix-ms time in the browser's local time (shading#46).
 fn local_clock(at_ms: u64) -> String {
@@ -190,13 +182,21 @@ pub fn CameraBlock(id: String) -> impl IntoView {
             .color_for
             .with(|c| c.as_deref() == Some(&*id.get_value()))
     });
+    // shading#90: the same button says when the automatic grader works on this camera.
+    let grade = Memo::new(move |_| store.grades.with(|g| badge_text(g.get(&id.get_value()))));
     let skin_open = Memo::new(move |_| {
         store
             .skin_for
             .with(|c| c.as_deref() == Some(&*id.get_value()))
     });
     let online = move || cam.with(|c| c.as_ref().is_some_and(is_online));
-    let control = move || cam.with(|c| c.as_ref().map(control_word).unwrap_or_default());
+    let control = move || {
+        cam.with(|c| {
+            c.as_ref()
+                .map(|c| super::word(&c.control))
+                .unwrap_or_default()
+        })
+    };
     let label = move || cam.with(|c| c.as_ref().map(|c| c.label.clone()).unwrap_or_default());
     let badge = move || cam.with(|c| c.as_ref().and_then(warning));
     // shading#28: (line, tooltip, stale) — the line is never empty.
@@ -416,13 +416,14 @@ pub fn CameraBlock(id: String) -> impl IntoView {
                             type="button"
                             class="farby"
                             data-role="skin-open"
+                            data-grade=move || grade.with(|g| g.1)
                             aria-haspopup="dialog"
                             aria-expanded=move || skin_open.get().to_string()
-                            title=skin::OPEN_TITLE
+                            title=move || grade.with(|g| g.2.clone())
                             disabled=move || !online()
                             on:click=move |_| store.toggle_skin(id.get_value())
                         >
-                            {skin::OPEN_TEXT}
+                            {move || grade.with(|g| g.0)}
                         </button>
                     </Show>
                 </div>

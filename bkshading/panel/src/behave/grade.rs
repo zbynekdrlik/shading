@@ -1,0 +1,399 @@
+//! The automatic grader (shading#90), pure: what it does and why it waits, in Slovak for somebody
+//! who does not grade; the changes as sentences; the words of a refused press.
+
+use bkshading_proto::grade::{
+    GradeAdvice, GradeBadge, GradeChange, GradeEvent, GradeLogLine, GradeMode, GradeRefusal,
+    GradeReport, GradeStatus, FILM_WARM, NATURAL,
+};
+
+use super::steppers::tint_text;
+
+pub const MODES: [(GradeMode, &str, &str); 3] = [
+    (GradeMode::Off, "off", "Vypnuté"),
+    (GradeMode::Propose, "propose", "Navrhuje"),
+    (GradeMode::Auto, "auto", "Automaticky"),
+];
+pub const MODE_LABEL: &str = "Automatické farby";
+pub const APPLY_TEXT: &str = "Použiť";
+pub const UNDO_TEXT: &str = "Vrátiť späť";
+pub const RESUME_TEXT: &str = "Pokračovať";
+pub const STOP_TEXT: &str = "Zastaviť a vrátiť vzhľad";
+pub const CONFIRM_TEXT: &str = "Áno, zapísať";
+pub const CANCEL_TEXT: &str = "Nie";
+pub const SAVE_TEXT: &str = "Uložiť vzhľad";
+pub const SAVE_TITLE: &str = "Uloží, ako teraz vyzerá obraz tejto kamery, pod zadaným názvom";
+pub const DELETE_TEXT: &str = "Zmazať vzhľad";
+pub const NAME_HINT: &str = "Názov nového vzhľadu";
+pub const EMPTY_LOG: &str = "Zatiaľ nič nezmenil.";
+
+/// How often the cards ask which cameras are graded.
+pub const BADGES_MS: u64 = 2_000;
+
+/// A look's name on the screen; the two built-in ones have Slovak names.
+pub fn look_text(name: &str) -> String {
+    match name {
+        NATURAL => "Prirodzený".into(),
+        FILM_WARM => "Filmový teplý".into(),
+        own => own.into(),
+    }
+}
+
+/// The card's button: its word, a class for its colour, and the tooltip.
+pub fn badge_text(badge: Option<&GradeBadge>) -> (&'static str, &'static str, String) {
+    let Some(b) = badge.filter(|b| b.mode != GradeMode::Off) else {
+        return (
+            super::skin::OPEN_TEXT,
+            "",
+            super::skin::OPEN_TITLE.to_string(),
+        );
+    };
+    let title = format!("{MODE_LABEL}: {}", headline(b.mode, b.status));
+    match (b.mode, b.status) {
+        (_, GradeStatus::Paused) => ("Stojí", "waits", title),
+        (GradeMode::Auto, _) => ("Auto", "runs", title),
+        _ => ("Návrh", "runs", title),
+    }
+}
+
+/// What it does now, one line.
+pub fn headline(mode: GradeMode, status: GradeStatus) -> &'static str {
+    use GradeStatus as S;
+    match status {
+        S::Off => "Vypnuté.",
+        S::InLook => "Obraz sedí so vzhľadom.",
+        S::Correcting => "Dolaďujem obraz…",
+        S::Proposal => "Mám návrh.",
+        S::AtLimit => "Ďalej už farby nemením.",
+        S::NotHelping => "Úpravy nepomáhajú, prestal som.",
+        S::Paused => "Stojím: niekto zmenil kameru ručne.",
+        S::Measuring => "Meriam obraz…",
+        S::Changing => "Čakám: zmenilo sa svetlo alebo človek.",
+        S::NoPicture => "Čakám: kamera nedáva obraz.",
+        S::NoFace => "Čakám: v obraze nevidím tvár.",
+        S::FaceTooSmall => "Čakám: tvár je príliš malá.",
+        S::TooDark => "Čakám: tvár je príliš tmavá.",
+        S::Overexposed => "Čakám: tvár je presvetlená.",
+        S::ColouredLight => "Čakám: na tvár svieti farebné svetlo.",
+        S::CameraOffline => "Čakám: kamera neodpovedá.",
+        S::NoWhiteBalance => "Čakám: kamera nehlási Kelvin a tint.",
+        S::WriteFailed if mode == GradeMode::Auto => "Kamera zmenu neprijala, o minútu to skúsim.",
+        S::WriteFailed => "Kamera zmenu neprijala.",
+        S::ServiceOff => "Stojím: shading je vypnutý.",
+        S::NoLook => "Zvolený vzhľad už neexistuje.",
+        S::Failed => "Meranie nefunguje.",
+        S::Unknown => "Panel je starší ako služba.",
+    }
+}
+
+/// Why, and what happens next.
+pub fn explanation(report: &GradeReport) -> String {
+    use GradeStatus as S;
+    let auto = report.mode == GradeMode::Auto;
+    match report.status {
+        S::Off => String::new(),
+        S::InLook if auto => "Strážim ho ďalej. Keď sa svetlo zmení, doladím ho.".into(),
+        S::InLook => "Netreba nič meniť.".into(),
+        S::Correcting if report.on_air => {
+            "Kamera je v programe, preto idem po malých krokoch, ktoré nevidno.".into()
+        }
+        S::Correcting => "Kamera nie je v programe, preto to spravím naraz.".into(),
+        S::Proposal => format!("„{APPLY_TEXT}“ zapíše do kamery:"),
+        S::AtLimit => {
+            "Svetlo je priďaleko od vzhľadu. Skontroluj svetlo alebo nastav bielu ručne.".into()
+        }
+        S::NotHelping => "Kamera reaguje inak, než čakám. Skúsim to znova, keď sa zmení svetlo \
+                          alebo človek."
+            .into(),
+        S::Paused => format!(
+            "Zmenené: {}. Nechávam to tak. „{RESUME_TEXT}“ ma znova zapne.",
+            paused_text(&report.paused_by)
+        ),
+        S::Measuring => "Potrvá to pár sekúnd.".into(),
+        S::Changing => "Počkám, kým sa obraz ustáli, aby som nemenil farby tam a späť.".into(),
+        S::NoPicture => "Bez obrazu sa nedá merať. Nič nemením.".into(),
+        S::NoFace => "Farby ladím podľa pleti. Kým nevidím tvár, nič nemením.".into(),
+        S::FaceTooSmall => "Pri bližšom zábere budem pokračovať. Zatiaľ nič nemením.".into(),
+        S::TooDark => "Farba sa nedá odmerať. Zatiaľ nič nemením.".into(),
+        S::Overexposed => "Farba sa nedá odmerať. Zatiaľ nič nemením.".into(),
+        S::ColouredLight => "Kým je svetlo farebné, farby nechám tak.".into(),
+        S::CameraOffline => "Keď sa kamera ohlási, pokračujem.".into(),
+        S::NoWhiteBalance => "Bez nich neviem, z čoho vychádzam. Nič nemením.".into(),
+        S::WriteFailed => "Skontroluj spojenie s kamerou.".into(),
+        S::ServiceOff => "Po zapnutí pokračujem.".into(),
+        S::NoLook => "Vyber iný vzhľad.".into(),
+        S::Failed => "Ostatné ovládanie funguje. Daj vedieť technikovi.".into(),
+        S::Unknown => "Obnov stránku.".into(),
+    }
+}
+
+/// What only a person at the camera can do; else, that the wheels do nothing with this codec.
+pub fn note(report: &GradeReport) -> &'static str {
+    match (report.advice, report.corrector) {
+        (Some(GradeAdvice::MoreLight), _) => "Tvár je tmavá: pridaj clonu alebo ISO, to nemením.",
+        (Some(GradeAdvice::LessLight), _) => "Tvár je svetlá: uber clonu alebo ISO, to nemením.",
+        (Some(GradeAdvice::Clipped), _) => "Časť obrazu je prepálená: uber clonu alebo ISO.",
+        (_, Some(false)) => {
+            "Kamera nenahráva Blackmagic RAW: ladím len Kelvin a tint, zvyšok vzhľadu nie."
+        }
+        _ => "",
+    }
+}
+
+fn number(v: f64) -> String {
+    let text = format!("{v:.3}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    // A value that rounds to nothing keeps no minus.
+    if text == "-0" { "0" } else { text }.replace('.', ",")
+}
+
+/// The thing a change belongs to, and its own words; `None` = part of the look's tinting, which is
+/// named as a whole.
+fn change_text(c: &GradeChange) -> (&'static str, Option<String>) {
+    let plain = |name: &str| Some(format!("{name} {} → {}", number(c.from), number(c.to)));
+    match c.key.as_str() {
+        "kelvin" => ("Farba pleti", plain("Kelvin")),
+        "tint" => {
+            let (from, to) = (tint_text(c.from as i64), tint_text(c.to as i64));
+            ("Farba pleti", Some(format!("tint {from} → {to}")))
+        }
+        "gamma.luma" => ("Jas tváre", plain("stredné tóny")),
+        "lift.luma" => ("Čierna", plain("tiene")),
+        "saturation" => ("Vzhľad", plain("sýtosť")),
+        "contrast.adjust" => ("Vzhľad", plain("kontrast")),
+        _ => ("Vzhľad", None),
+    }
+}
+
+/// The changes as lines, each with what it is for: `Farba pleti: Kelvin 4500 → 4800, tint 0 → +2`.
+pub fn change_lines(changes: &[GradeChange]) -> Vec<String> {
+    let mut lines: Vec<(&str, Vec<String>)> = Vec::new();
+    for c in changes {
+        let (what, text) = change_text(c);
+        let text = text.unwrap_or_else(|| "jemné zafarbenie tieňov a svetiel".into());
+        match lines.iter_mut().find(|l| l.0 == what) {
+            Some(l) if l.1.contains(&text) => {}
+            Some(l) => l.1.push(text),
+            None => lines.push((what, vec![text])),
+        }
+    }
+    lines
+        .into_iter()
+        .map(|(what, parts)| format!("{what}: {}", parts.join(", ")))
+        .collect()
+}
+
+/// What a hand changed.
+fn paused_text(keys: &[String]) -> String {
+    let mut names: Vec<&str> = Vec::new();
+    for key in keys {
+        let name = match key.as_str() {
+            "kelvin" => "Kelvin",
+            "tint" => "tint",
+            "aperture" => "clona",
+            "iso" => "ISO",
+            "shutter" => "uzávierka",
+            "codec" => "formát záznamu",
+            _ => "farby",
+        };
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names.join(", ")
+}
+
+/// A line of the log after its time.
+pub fn log_text(line: &GradeLogLine) -> String {
+    let changes = change_lines(&line.changes).join("; ");
+    let what = match line.event {
+        GradeEvent::Step => changes,
+        GradeEvent::Applied => format!("Použitý návrh. {changes}"),
+        GradeEvent::Undone => format!("Vrátené späť. {changes}"),
+        GradeEvent::Restored => format!("Vrátený vzhľad. {changes}"),
+        GradeEvent::Paused => "Zastavený: niekto zmenil kameru ručne.".into(),
+        GradeEvent::Resumed => "Pokračuje.".into(),
+        GradeEvent::Set => "Zmenené nastavenie automatiky.".into(),
+        GradeEvent::Failed => format!("Kamera neprijala: {changes}"),
+        GradeEvent::Unknown => "Neznáma udalosť, obnov stránku.".into(),
+    };
+    // A write in program is worth seeing at a glance.
+    if line.on_air && !line.changes.is_empty() {
+        format!("{what} (v programe)")
+    } else {
+        what
+    }
+}
+
+/// The question before a write to a camera that is, or may be, in program; `None` = no such
+/// refusal.
+pub fn question(why: GradeRefusal) -> Option<&'static str> {
+    match why {
+        GradeRefusal::OnAir => Some("Kamera je v programe, zmenu uvidia všetci. Zapísať?"),
+        GradeRefusal::MaybeOnAir => Some("Neviem, či je kamera v programe. Zapísať?"),
+        _ => None,
+    }
+}
+
+/// Why a press did nothing.
+pub fn refusal_text(why: GradeRefusal) -> &'static str {
+    use GradeRefusal as R;
+    match why {
+        R::UnknownCamera => "Túto kameru služba nepozná.",
+        R::UnknownLook => "Tento vzhľad už neexistuje.",
+        R::NoPreview => "Kamera nemá náhľad, nedá sa merať.",
+        R::OnAir => "Kamera je v programe.",
+        R::MaybeOnAir => "Neviem, či je kamera v programe.",
+        R::NothingToDo => "Už nie je čo zapísať, kamera sa medzitým zmenila.",
+        R::NotWritten => "Kamera zmenu neprijala.",
+        R::NoReading => "Vzhľad sa ukladá podľa pleti: zaber tvár a počkaj pár sekúnd.",
+        R::ColouredLight => "Na tvár svieti farebné svetlo, taký vzhľad neuložím.",
+        R::NoValues => "Kamera nehlási Kelvin a tint.",
+        R::InvalidName => "Tento názov nejde použiť, zvoľ iný.",
+        R::Full => "Vzhľadov je priveľa, najprv niektorý zmaž.",
+        R::InUse => "Vzhľad používa niektorá kamera.",
+        R::Write => "Služba nevie zapísať na disk. Daj vedieť technikovi.",
+        R::Malformed | R::Unknown => "Panel a služba si nerozumejú, obnov stránku.",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn change(key: &str, from: f64, to: f64) -> GradeChange {
+        GradeChange {
+            key: key.into(),
+            from,
+            to,
+        }
+    }
+
+    fn report(mode: GradeMode, status: GradeStatus) -> GradeReport {
+        serde_json::from_value(serde_json::json!({
+            "mode": mode, "look": FILM_WARM, "strength": 100, "status": status, "onAir": false,
+            "log": []
+        }))
+        .unwrap()
+    }
+
+    const ALL: [GradeStatus; 21] = {
+        use GradeStatus as S;
+        [
+            S::InLook,
+            S::Correcting,
+            S::Proposal,
+            S::AtLimit,
+            S::NotHelping,
+            S::Paused,
+            S::Measuring,
+            S::Changing,
+            S::NoPicture,
+            S::NoFace,
+            S::FaceTooSmall,
+            S::TooDark,
+            S::Overexposed,
+            S::ColouredLight,
+            S::CameraOffline,
+            S::NoWhiteBalance,
+            S::WriteFailed,
+            S::ServiceOff,
+            S::NoLook,
+            S::Failed,
+            S::Unknown,
+        ]
+    };
+
+    #[test]
+    fn every_state_says_what_it_does_and_why() {
+        for (i, s) in ALL.iter().enumerate() {
+            let line = headline(GradeMode::Auto, *s);
+            assert!(!line.is_empty() && !explanation(&report(GradeMode::Auto, *s)).is_empty());
+            let same = |o: &&GradeStatus| headline(GradeMode::Auto, **o) == line;
+            assert_eq!(ALL.iter().filter(same).count(), 1, "{i}: {line}");
+        }
+    }
+
+    #[test]
+    fn a_pause_names_what_a_hand_changed() {
+        let mut r = report(GradeMode::Auto, GradeStatus::Paused);
+        r.paused_by = ["kelvin", "gamma.red", "gain.blue", "aperture"]
+            .map(String::from)
+            .to_vec();
+        assert_eq!(
+            explanation(&r),
+            "Zmenené: Kelvin, farby, clona. Nechávam to tak. „Pokračovať“ ma znova zapne."
+        );
+    }
+
+    #[test]
+    fn the_changes_are_grouped_by_what_they_are_for() {
+        let lines = change_lines(&[
+            change("kelvin", 4500.0, 4800.0),
+            change("tint", 0.0, 2.0),
+            change("gamma.luma", -0.0001, 0.035),
+            change("saturation", 1.0, 1.1),
+            change("gamma.red", 0.0, 0.008),
+            change("gain.blue", 1.0, 0.996),
+        ]);
+        assert_eq!(
+            lines,
+            [
+                "Farba pleti: Kelvin 4500 → 4800, tint 0 → +2",
+                "Jas tváre: stredné tóny 0 → 0,035",
+                "Vzhľad: sýtosť 1 → 1,1, jemné zafarbenie tieňov a svetiel",
+            ]
+        );
+        assert!(change_lines(&[]).is_empty());
+    }
+
+    #[test]
+    fn the_log_says_which_steps_went_out_in_program() {
+        let line = |event, on_air, changes| GradeLogLine {
+            at_ms: 0,
+            event,
+            on_air,
+            changes,
+        };
+        let step = vec![change("kelvin", 4500.0, 4550.0)];
+        assert_eq!(
+            log_text(&line(GradeEvent::Step, true, step.clone())),
+            "Farba pleti: Kelvin 4500 → 4550 (v programe)"
+        );
+        assert_eq!(
+            log_text(&line(GradeEvent::Failed, false, step)),
+            "Kamera neprijala: Farba pleti: Kelvin 4500 → 4550"
+        );
+        assert_eq!(
+            log_text(&line(GradeEvent::Resumed, true, vec![])),
+            "Pokračuje."
+        );
+    }
+
+    #[test]
+    fn the_card_shows_the_mode_and_a_stop() {
+        let badge = |mode, status| badge_text(Some(&GradeBadge { mode, status })).0;
+        assert_eq!(badge_text(None).0, "Pleť");
+        assert_eq!(badge(GradeMode::Off, GradeStatus::Off), "Pleť");
+        assert_eq!(badge(GradeMode::Propose, GradeStatus::Proposal), "Návrh");
+        assert_eq!(badge(GradeMode::Auto, GradeStatus::NoFace), "Auto");
+        assert_eq!(badge(GradeMode::Auto, GradeStatus::Paused), "Stojí");
+    }
+
+    #[test]
+    fn the_exposure_comes_before_the_codec_note() {
+        let mut r = report(GradeMode::Auto, GradeStatus::InLook);
+        assert_eq!(note(&r), "");
+        r.corrector = Some(false);
+        assert!(note(&r).contains("Blackmagic RAW"));
+        r.advice = Some(GradeAdvice::MoreLight);
+        assert!(note(&r).contains("pridaj clonu"));
+    }
+
+    #[test]
+    fn only_a_camera_in_program_is_asked_about() {
+        assert!(question(GradeRefusal::OnAir).is_some());
+        assert!(question(GradeRefusal::MaybeOnAir).is_some());
+        assert_eq!(question(GradeRefusal::NothingToDo), None);
+        assert_eq!(look_text("Večer"), "Večer");
+    }
+}
