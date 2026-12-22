@@ -217,8 +217,8 @@ fn nothing_is_found_where_there_is_no_chart() {
     };
     none("mirror", &mirror.draw());
     let mut colourless = Picture::of(usual()).draw();
-    for p in colourless.rgb.chunks_exact_mut(3) {
-        p.fill(p[1]);
+    for p in colourless.rgb.as_chunks_mut::<3>().0 {
+        *p = [p[1]; 3];
     }
     none("without colours", &colourless);
 }

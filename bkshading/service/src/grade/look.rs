@@ -65,7 +65,13 @@ impl Offset {
         let kelvin = |v: &Values| v.get(KELVIN).filter(|k| *k > 0.0);
         let mut wheels = Values::default();
         let mut saturation = 1.0;
-        for (key, rest) in neutral().iter() {
+        // Wheels that do not act on this camera say nothing about what it needs.
+        let rests = if corrector_acts(camera) == Some(true) {
+            neutral()
+        } else {
+            Values::default()
+        };
+        for (key, rest) in rests.iter() {
             // A corrector that does not act is one at rest.
             let of = |v: &Values| {
                 let acts = corrector_acts(v) == Some(true);

@@ -172,6 +172,16 @@ impl Picture {
     }
 
     pub fn draw(&self) -> RawFrame {
+        self.draw_with(|rgb| self.camera.shows(rgb))
+    }
+
+    /// The same picture through another camera.
+    pub fn draw_with(&self, shows: impl Fn(Rgb) -> Rgb) -> RawFrame {
+        self.film(self.lit(), shows)
+    }
+
+    /// The light of every pixel; the slow half of a picture.
+    pub fn lit(&self) -> Vec<Rgb> {
         let (w, h) = (self.size.0 as usize, self.size.1 as usize);
         let charts: Vec<Plane> = [self.chart, self.screen]
             .into_iter()
@@ -191,10 +201,15 @@ impl Picture {
         for _ in 0..self.blur {
             px = blurred(&px, w);
         }
+        px
+    }
+
+    /// That light through a camera, with this picture's noise.
+    pub fn film(&self, px: Vec<Rgb>, shows: impl Fn(Rgb) -> Rgb) -> RawFrame {
         let mut seed = self.seed;
-        let mut rgb = Vec::with_capacity(w * h * 3);
+        let mut rgb = Vec::with_capacity(px.len() * 3);
         for p in px {
-            for v in self.camera.shows(p) {
+            for v in shows(p) {
                 let level = v * 255.0 + noise(&mut seed) * self.noise;
                 rgb.push(level.round().clamp(0.0, 255.0) as u8);
             }

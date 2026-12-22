@@ -35,11 +35,11 @@ type During = Box<dyn FnOnce() + Send>;
 
 /// The camera behind the relay, and every write that reached it.
 #[derive(Clone)]
-struct Relay {
-    state: Arc<Mutex<RelayState>>,
-    writes: Arc<Mutex<Vec<Value>>>,
+pub struct Relay {
+    pub state: Arc<Mutex<RelayState>>,
+    pub writes: Arc<Mutex<Vec<Value>>>,
     /// The next writes fail.
-    broken: Arc<Mutex<bool>>,
+    pub broken: Arc<Mutex<bool>>,
     /// So many of the next writes leave the kelvin as it is; the relay reads that back and names it.
     stuck: Arc<Mutex<u32>>,
     /// Somebody else's kelvin, written right behind the next write and in its answer already.
@@ -117,7 +117,7 @@ impl Relay {
         Some(json!({ "applied": 1, "state": *s }))
     }
 
-    async fn serve(kelvin: i64, raw: bool) -> (Self, String) {
+    pub async fn serve(kelvin: i64, raw: bool) -> (Self, String) {
         use axum::routing::{get, put};
         let relay = Relay {
             state: Arc::new(Mutex::new(camera(kelvin, raw))),
@@ -149,7 +149,7 @@ impl Relay {
     }
 
     /// Somebody turns the kelvin at the camera; the service hears of it with its next poll.
-    fn turn_kelvin(&self, kelvin: i64) {
+    pub fn turn_kelvin(&self, kelvin: i64) {
         self.state.lock().unwrap().params.kelvin = Some(kelvin);
     }
 
@@ -157,7 +157,7 @@ impl Relay {
         self.state.lock().unwrap().params.kelvin
     }
 
-    fn written(&self) -> usize {
+    pub fn written(&self) -> usize {
         self.writes.lock().unwrap().len()
     }
 }
@@ -207,6 +207,7 @@ impl Rig {
             presets: bkshading::presets::PresetStore::with_list(None, Default::default()),
             skin_reference: Default::default(),
             grade: grader,
+            chart: Default::default(),
             presence: bkshading::presence::PresenceTable::new(),
             obs: bkshading::obs::ObsWatch::default(),
         };

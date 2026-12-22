@@ -172,10 +172,14 @@ pub struct ChartReport {
     pub limited: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub advice: Option<ChartAdvice>,
+    /// There is nothing to write, and "apply" keeps the camera as it is as matched.
+    pub keeps: bool,
     #[serde(rename = "match", skip_serializing_if = "Option::is_none")]
     pub matched: Option<ChartMatch>,
     /// Whether "undo" has something to take back.
     pub undo: bool,
+    /// The grader's automatic mode runs on this camera, so its colours do not hold still.
+    pub automatic: bool,
     /// As in the grader's report: `None` = the tally cannot tell.
     pub on_air: Option<bool>,
     /// Whether the colour corrector acts (Blackmagic RAW).
