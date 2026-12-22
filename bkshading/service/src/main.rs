@@ -88,6 +88,12 @@ struct Args {
     #[arg(long, value_name = "FILE")]
     chart_file: Option<PathBuf>,
 
+    /// Which cameras were asked to record on their cards (shading#87, JSON). Default:
+    /// `bkshading-record.json` next to `--layout-file`, else next to `--config`; with none of the
+    /// three it lives in memory only.
+    #[arg(long, value_name = "FILE")]
+    record_file: Option<PathBuf>,
+
     /// mediabox's machine identity file (shading#54): when it is there it names the machine in
     /// `GET /api/status`; else the config's `[machine]` table.
     #[arg(long, value_name = "FILE", default_value = bkshading_proto::rig::MACHINE_FILE)]
@@ -96,7 +102,7 @@ struct Args {
     /// Load this config file, print `ok: <N> cameras` and exit 0, or exit non-zero naming the
     /// file and the reason. Starts nothing and binds no port: camera-box runs it from the pinned
     /// release on its generated strih seed (shading#1, docs/CONTRACT.md).
-    #[arg(long, value_name = "FILE", conflicts_with_all = ["config", "bind", "layout_file", "state_file", "usage_file", "presets_file", "skin_file", "grade_file", "chart_file"])]
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["config", "bind", "layout_file", "state_file", "usage_file", "presets_file", "skin_file", "grade_file", "chart_file", "record_file"])]
     check_config: Option<PathBuf>,
 }
 
@@ -145,8 +151,19 @@ async fn main() -> Result<()> {
             args.config.as_deref(),
         ),
     ));
-    let agg =
-        Arc::new(Aggregator::with_registry(VERSION, registry.clone())?.with_power(power.clone()));
+    // shading#87: before the first snapshot, so a camera that should record is judged from it on.
+    let record = Arc::new(bkshading::record::RecordBook::open(
+        bkshading::record::record_path(
+            args.record_file.as_deref(),
+            args.layout_file.as_deref(),
+            args.config.as_deref(),
+        ),
+    ));
+    let agg = Arc::new(
+        Aggregator::with_registry(VERSION, registry.clone())?
+            .with_power(power.clone())
+            .with_record(record),
+    );
     // shading#41: the HTTPS state exists before the first snapshot, so every push (the first
     // included) carries `tls`; its listener starts below, once the router exists.
     let tls_state = config.tls.as_ref().map(|tls| {
@@ -232,6 +249,7 @@ async fn main() -> Result<()> {
             let mut shutter_alerts: std::collections::HashSet<String> =
                 std::collections::HashSet::new();
             let mut lut_alerts = bkshading::monitor::LutAlerts::default();
+            let mut record_alarms = std::collections::HashMap::new();
             let mut cycle: u64 = 0;
             ticker.tick().await; // consume the immediate first tick (channel is already seeded)
             loop {
@@ -304,6 +322,18 @@ async fn main() -> Result<()> {
                 // the tally, all read under the channel's lock (`send_modify` also notifies with
                 // no receivers; the AppState keeps one alive anyway).
                 agg.publish_snapshot(&live_tx, (*snapshot).clone(), polled_from);
+                // shading#87: judged at the publish, so read from what was published.
+                let live = live_tx.borrow().clone();
+                for (alert, line) in
+                    bkshading::monitor::record_transitions(&mut record_alarms, &live.cameras)
+                {
+                    if alert {
+                        tracing::warn!("{line}");
+                    } else {
+                        tracing::info!("{line}");
+                    }
+                }
+                agg.record().save_soon().await;
             }
         });
     }
