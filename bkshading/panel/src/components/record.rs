@@ -20,18 +20,26 @@ fn page(store: Store) -> Page {
     }
 }
 
-/// A stop button: the first press asks, the second one stops.
+/// A stop button: the first press asks, the second one stops. Always in the page (a button that
+/// comes and goes with the camera's state would lose its signals under a running press).
 #[component]
 fn StopButton(
     role: &'static str,
-    text: &'static str,
+    #[prop(into)] text: Signal<&'static str>,
     sure: &'static str,
     /// The camera, or every one.
     camera: Signal<Option<String>>,
     #[prop(into)] working: Signal<bool>,
+    #[prop(into)] shown: Signal<bool>,
 ) -> impl IntoView {
     let store = expect_context::<Store>();
     let armed = RwSignal::new(None::<f64>);
+    // A press asked for before it was hidden does not count when it is back.
+    Effect::new(move |_| {
+        if !shown.get() {
+            armed.set(None);
+        }
+    });
     let on_click = move |_| {
         let now = net::perf_now();
         match stop_press(armed.get_untracked(), now) {
@@ -58,13 +66,14 @@ fn StopButton(
             class="rec-btn"
             class:armed=move || armed.get().is_some()
             data-role=role
+            hidden=move || !shown.get()
             disabled=working
             on:click=on_click
         >
             {move || match (working.get(), armed.get().is_some()) {
                 (true, _) => STOPPING,
                 (false, true) => sure,
-                (false, false) => text,
+                (false, false) => text.get(),
             }}
         </button>
     }
@@ -93,10 +102,11 @@ pub fn RecordStrip() -> impl IntoView {
             </button>
             <StopButton
                 role="record-stop-all"
-                text=STOP_ALL
+                text=Signal::derive(|| STOP_ALL)
                 sure=SURE_ALL
                 camera=Signal::derive(|| None)
                 working=Signal::derive(move || busy(RecordPress::Stop))
+                shown=Signal::derive(|| true)
             />
             <div class="say">
                 <div class="sum" data-role="record-summary" role="status" title=move || sum.with(|s| s.text.clone())>
@@ -126,35 +136,32 @@ pub fn RecordLine(cam: Memo<Option<CameraView>>) -> impl IntoView {
                 .is_some_and(|l| l.working == Some(RecordPress::Stop))
         })
     });
+    let retry = move || offers.get().is_some_and(|o| o.1);
     let id = move || cam.with(|c| c.as_ref().map(|c| c.id.clone()));
     let id_now = move || cam.with_untracked(|c| c.as_ref().map(|c| c.id.clone()));
     view! {
-        <div class="rec" class:two=move || offers.get().is_some_and(|o| o.1) data-role="record" data-tone=move || get(|l| l.tone.word().into())>
+        <div class="rec" class:two=retry data-role="record" data-tone=move || get(|l| l.tone.word().into())>
             <div class="say" title=move || format!("{}\n{}", what(), more())>
                 <span class="what" data-role="record-what">{what}</span>
                 <span class="more" data-role="record-more">{more}</span>
             </div>
-            {move || offers.get().map(|(press, retry)| view! {
-                <Show when=move || press == RecordPress::Start || retry>
-                    <button
-                        type="button"
-                        class="rec-btn"
-                        data-role="record-start"
-                        on:click=move |_| record_io::press(store, RecordPress::Start, id_now())
-                    >
-                        {if retry { AGAIN } else { START }}
-                    </button>
-                </Show>
-                <Show when=move || press == RecordPress::Stop>
-                    <StopButton
-                        role="record-stop"
-                        text=if retry { LET_BE } else { STOP }
-                        sure=SURE
-                        camera=Signal::derive(id)
-                        working=stopping
-                    />
-                </Show>
-            })}
+            <button
+                type="button"
+                class="rec-btn"
+                data-role="record-start"
+                hidden=move || !offers.get().is_some_and(|(press, retry)| retry || press == RecordPress::Start)
+                on:click=move |_| record_io::press(store, RecordPress::Start, id_now())
+            >
+                {move || if retry() { AGAIN } else { START }}
+            </button>
+            <StopButton
+                role="record-stop"
+                text=Signal::derive(move || if retry() { LET_BE } else { STOP })
+                sure=SURE
+                camera=Signal::derive(id)
+                working=stopping
+                shown=Signal::derive(move || offers.get().is_some_and(|o| o.0 == RecordPress::Stop))
+            />
         </div>
     }
 }

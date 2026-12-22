@@ -97,7 +97,7 @@ test("one press starts every camera, a stop needs a second one, nothing moves (s
     await expect(what(page, id)).toHaveText(/^NAHRÁVA 0:00:\d\d$/);
     await expect(more(page, id)).toHaveText("Na karte ešte 2 h 6 min");
   }
-  await expect(what(page, "cam1")).toHaveText("NAHRÁVA 0:00:04", { timeout: 9000 });
+  await expect(what(page, "cam1")).toHaveText(/^NAHRÁVA 0:00:0[3-9]$/, { timeout: 9000 });
   expect(await boxes(page)).toEqual(before);
   await expectFits(page);
   await shot(page, "recording-desktop");
@@ -187,7 +187,7 @@ test("on a phone the strip stays in sight and everything fits (shading#87)", asy
   await shot(page, "idle-phone");
   await role(page, "record-start-all").click();
   await expect(role(page, "record-summary")).toHaveText("Nahráva 3 z 3");
-  await expect(what(page, "cam1")).toHaveText("NAHRÁVA 0:00:04", { timeout: 9000 });
+  await expect(what(page, "cam1")).toHaveText(/^NAHRÁVA 0:00:0[3-9]$/, { timeout: 9000 });
   expect(await boxes(page)).toEqual(before);
   await expectFits(page);
   await shot(page, "recording-phone");

@@ -69,7 +69,7 @@ WITHOUT a camera or the real relay binary, so the E2E can drive the panel end-to
   * `recording` (shading#87) -> absent until a test puts it in with /__state (an older relay sends
                          none, and has no `/api/record/start` and `/stop`: 404). With it the two
                          routes start and stop it like the real relay; `POST /__record {"delayMs": N,
-                         "refuse": word}` makes them answer late or refuse; `GET /__record` = the
+                         "refuse": word}` makes them answer late or refuse and forgets the presses so far; `GET /__record` = the
                          presses that reached it.
 
 Stdlib only (http.server/json/argparse), threaded so the service's concurrent poll + the browser
@@ -520,6 +520,7 @@ class Handler(BaseHTTPRequestHandler):
             with _lock:
                 _record_delay_ms = int(body.get("delayMs", 0))
                 _record_refuse = body.get("refuse")
+                _record_presses.clear()
                 self._json(200, {"delayMs": _record_delay_ms, "refuse": _record_refuse})
         elif self.path == "/__codec":
             length = int(self.headers.get("Content-Length", "0"))

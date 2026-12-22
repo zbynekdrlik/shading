@@ -162,7 +162,7 @@ impl RecordLane {
         read
     }
 
-    /// Asks for the cards. `None` = the camera did not say.
+    /// Asks for the cards.
     fn read_cards(&self, client: &RestClient, generation: u64) -> Result<Cards, RestError> {
         if lock(&self.known).no_card_list {
             return Ok(Cards::Unknown);
