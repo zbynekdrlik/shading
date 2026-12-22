@@ -20,6 +20,7 @@ use crate::behave::block::{
     tally_badge,
 };
 use crate::behave::bluetooth::{link_line, Link, LINK_TITLE};
+use crate::behave::chart;
 use crate::behave::color::{OPEN_TEXT, OPEN_TITLE};
 use crate::behave::grade::badge_text;
 use crate::behave::holds::WriteAnswer;
@@ -187,6 +188,11 @@ pub fn CameraBlock(id: String) -> impl IntoView {
     let skin_open = Memo::new(move |_| {
         store
             .skin_for
+            .with(|c| c.as_deref() == Some(&*id.get_value()))
+    });
+    let chart_open = Memo::new(move |_| {
+        store
+            .chart_for
             .with(|c| c.as_deref() == Some(&*id.get_value()))
     });
     let online = move || cam.with(|c| c.as_ref().is_some_and(is_online));
@@ -433,14 +439,30 @@ pub fn CameraBlock(id: String) -> impl IntoView {
                     <div class="pane" data-pane="exp" role="tabpanel">{pane_rows(Pane::Exp)}</div>
                     <div class="pane" data-pane="sys" role="tabpanel">
                         {pane_rows(Pane::Sys)}
-                        <button
-                            type="button"
-                            class="wb"
-                            data-role="auto-wb"
-                            on:click=move |_| send(store, steppers, rows, id.get_value(), "autoWb", serde_json::json!(true), 0)
-                        >
-                            "Auto WB"
-                        </button>
+                        <div class="wbrow">
+                            <button
+                                type="button"
+                                class="wb"
+                                data-role="auto-wb"
+                                on:click=move |_| send(store, steppers, rows, id.get_value(), "autoWb", serde_json::json!(true), 0)
+                            >
+                                "Auto WB"
+                            </button>
+                            // shading#86: only for a camera with a picture to measure.
+                            <Show when=has_preview>
+                                <button
+                                    type="button"
+                                    class="wb"
+                                    data-role="chart-open"
+                                    aria-haspopup="dialog"
+                                    aria-expanded=move || chart_open.get().to_string()
+                                    title=chart::OPEN_TITLE
+                                    on:click=move |_| store.toggle_chart(id.get_value())
+                                >
+                                    {chart::OPEN_TEXT}
+                                </button>
+                            </Show>
+                        </div>
                         // shading#47: what the camera reads about its LUT; always there, one line.
                         <div class="lut-info" data-role="lut-info" title=lut_line>
                             {lut_line}

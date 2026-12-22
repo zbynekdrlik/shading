@@ -101,3 +101,12 @@ pub(super) fn snapshot_frame(
     }
     Ok(got)
 }
+
+/// Ends the live receiver, if there is one: the next capture creates another (shading#86, when the
+/// size of the picture changes).
+pub(super) fn end_receiver(recv: &mut dyn NdiRecv, st: &mut RecvState, gate: &mut SnapshotGate) {
+    recv.close();
+    if let Some(alive) = gate.closed((st.clock)()) {
+        st.minute.ended(alive);
+    }
+}

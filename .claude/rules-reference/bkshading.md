@@ -1056,6 +1056,28 @@ goes onto one camera, all, or the cameras selected on the cards, each camera get
 - E2E `grade.spec.js` shares the skin helper's instance and `skin-cameras.js`. On dev1 port 8780
   belongs to another project: run a copy of `service/tests` with the 87xx ports changed.
 
+## Colour chart (shading#86, v0.2.47)
+- `service/src/chart/`: `find` (where), `read` (the patches, or a plain reason), `fit` + `solve` (pure
+  numbers), `watch` (a reading's few seconds), `store`, `run` (the presses). A match reaches the grader
+  in ONE place: `Look::on_camera(strength, offset)`; `Look::without(offset)` is its reverse for a saved look.
+- **The published patch values only find the chart and notice wrong readings.** The goal is always the
+  reference camera's reading, so another edition of the chart or a film look does not matter.
+- **One press goes `solve::PART` (0.85) of the way** and a second reading finishes: the response of the
+  corrector and the HDMI LUT are not measured, only modelled (Film gen 5 for the greys, then the curve
+  read off the reference's own greys). Measured constants replace the model after the first real chart.
+- **Three wheels cannot undo a colour that leaks between channels** (another sensor's matrix). In the
+  simulation 2.0 to 2.7 mean Delta E stay for a strongly different sensor; the panel then says it gets no
+  nearer. That is the limit of the corrector, not a fault of the solver.
+- **What the full picture costs:** camera-box senders serve no proxy (see the preview section), so where a
+  preview runs the full stream runs already. A reading adds five searches on one core in the preview
+  worker's thread (1080p, busy stage: 0.6 to 1.7 s each in a DEBUG build on dev1, not measured in release),
+  about 85 MB while the finer second pass runs, and up to 31 MB for 2 minutes when nothing was found.
+  With a sender that has a proxy the receiver is reopened twice, at most 15 s.
+- `ChartWatch` is not the demand of the skin helper: only a press of "read" starts it, nothing polls it alive.
+- A camera on `auto` keeps moving its colours, so its reading goes `changed`; the panel says to stop it.
+- Tests draw their charts (`tests/it/chart_pictures/mod.rs`, `tests/e2e/chart.spec.js`). Never commit a photo
+  of a stage or with a person.
+
 ## Panel presence + the panel machine's OBS (shading#68, v0.2.38)
 dcontroller#294 readiness: "is the PP grading notebook's panel open and its OBS live?".
 - `?panel=<name>` -> `localStorage shading.panel` (`behave/presence.rs`, `store/presence_io.rs`,

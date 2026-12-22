@@ -31,6 +31,10 @@ pub trait PreviewSource: Send {
         timeout: Duration,
         keep: &mut dyn FnMut() -> bool,
     ) -> anyhow::Result<Option<RawFrame>>;
+
+    /// Whether the next frames should come in the source's full size instead of its preview one:
+    /// only during a chart reading (shading#86). A source with one size has nothing to do.
+    fn full(&mut self, _on: bool) {}
 }
 
 /// Default source: an animated test pattern at a fixed native rate. Gives the pipeline a

@@ -15,16 +15,16 @@ use crate::config::CameraConfig;
 use crate::grade::run;
 use crate::preview::store::wall_clock_ms;
 
-type Peer = ConnectInfo<std::net::SocketAddr>;
+pub(super) type Peer = ConnectInfo<std::net::SocketAddr>;
 
-fn camera(state: &AppState, id: &str) -> Result<CameraConfig, Box<Response>> {
+pub(super) fn camera(state: &AppState, id: &str) -> Result<CameraConfig, Box<Response>> {
     let found = state.config.cameras.iter().find(|c| c.id == id).cloned();
     found.ok_or_else(|| {
         Box::new((StatusCode::NOT_FOUND, format!("no camera '{id}'")).into_response())
     })
 }
 
-fn refused(why: GradeRefusal) -> Response {
+pub(super) fn refused(why: GradeRefusal) -> Response {
     let answer = Json(serde_json::json!({ "error": why }));
     if why == GradeRefusal::Write {
         (StatusCode::INTERNAL_SERVER_ERROR, answer).into_response()
@@ -34,7 +34,7 @@ fn refused(why: GradeRefusal) -> Response {
 }
 
 /// The body as `T`; an empty one is `{}`.
-async fn body_of<T: serde::de::DeserializeOwned>(
+pub(super) async fn body_of<T: serde::de::DeserializeOwned>(
     state: &AppState,
     body: axum::body::Body,
     client: &str,

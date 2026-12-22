@@ -3,6 +3,7 @@
 //! assembly are reachable from integration tests (`tests/it/service.rs`).
 
 pub mod aggregator;
+pub mod chart;
 pub mod client_budget;
 pub mod config;
 pub mod grade;

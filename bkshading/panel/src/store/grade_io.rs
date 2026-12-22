@@ -34,7 +34,7 @@ struct Looks {
 /// Why a call brought nothing: the service's own word, or no usable answer.
 pub type Failure = Option<GradeRefusal>;
 
-async fn call<T: DeserializeOwned>(
+pub(super) async fn call<T: DeserializeOwned>(
     method: &str,
     url: &str,
     body: Option<String>,
@@ -53,7 +53,7 @@ async fn call<T: DeserializeOwned>(
     serde_json::from_str(&text).map_err(|_| None)
 }
 
-fn body(v: &impl serde::Serialize) -> Option<String> {
+pub(super) fn body(v: &impl serde::Serialize) -> Option<String> {
     serde_json::to_string(v).ok()
 }
 
