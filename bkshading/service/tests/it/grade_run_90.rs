@@ -31,6 +31,8 @@ use bkshading_proto::skin::{SkinColor, SkinReading};
 use bkshading_proto::wire::{RelayState, SetRequest};
 use serde_json::{json, Value};
 
+type During = Box<dyn FnOnce() + Send>;
+
 /// The camera behind the relay, and every write that reached it.
 #[derive(Clone)]
 struct Relay {
@@ -38,6 +40,12 @@ struct Relay {
     writes: Arc<Mutex<Vec<Value>>>,
     /// The next writes fail.
     broken: Arc<Mutex<bool>>,
+    /// So many of the next writes leave the kelvin as it is; the relay reads that back and names it.
+    stuck: Arc<Mutex<u32>>,
+    /// Somebody else's kelvin, written right behind the next write and in its answer already.
+    newer: Arc<Mutex<Option<i64>>>,
+    /// Runs at the next write.
+    during: Arc<Mutex<Option<During>>>,
 }
 
 fn camera(kelvin: i64, raw: bool) -> RelayState {
@@ -68,12 +76,23 @@ fn camera(kelvin: i64, raw: bool) -> RelayState {
 impl Relay {
     fn take(&self, body: Value) -> Option<Value> {
         self.writes.lock().unwrap().push(body.clone());
+        if let Some(during) = self.during.lock().unwrap().take() {
+            during();
+        }
         if *self.broken.lock().unwrap() {
             return None;
         }
         let req: SetRequest = serde_json::from_value(body).unwrap();
         let mut s = self.state.lock().unwrap();
-        s.params.kelvin = req.kelvin.or(s.params.kelvin);
+        let mut stuck = self.stuck.lock().unwrap();
+        s.not_applied.clear();
+        if *stuck > 0 && req.kelvin.is_some() {
+            *stuck -= 1;
+            s.not_applied.push("kelvin".into());
+        } else {
+            s.params.kelvin = req.kelvin.or(s.params.kelvin);
+        }
+        s.params.kelvin = self.newer.lock().unwrap().take().or(s.params.kelvin);
         s.params.tint = req.tint.or(s.params.tint);
         s.params.iso = req.iso.or(s.params.iso);
         if let (Some(set), Some(c)) = (req.color, s.color.as_mut()) {
@@ -104,6 +123,9 @@ impl Relay {
             state: Arc::new(Mutex::new(camera(kelvin, raw))),
             writes: Arc::default(),
             broken: Arc::default(),
+            stuck: Arc::default(),
+            newer: Arc::default(),
+            during: Arc::default(),
         };
         let (read, write) = (relay.clone(), relay.clone());
         let app = axum::Router::new()
@@ -124,6 +146,15 @@ impl Relay {
         let addr = l.local_addr().unwrap().to_string();
         tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
         (relay, addr)
+    }
+
+    /// Somebody turns the kelvin at the camera; the service hears of it with its next poll.
+    fn turn_kelvin(&self, kelvin: i64) {
+        self.state.lock().unwrap().params.kelvin = Some(kelvin);
+    }
+
+    fn kelvin(&self) -> Option<i64> {
+        self.state.lock().unwrap().params.kelvin
     }
 
     fn written(&self) -> usize {
@@ -553,6 +584,127 @@ async fn stop_switches_it_off_at_once_and_writes_the_look_only_when_confirmed() 
     let color = state.color.unwrap();
     assert_eq!(color.saturation, Some(1.1));
     assert_eq!(color.gamma.unwrap().red, 0.008);
+}
+
+#[tokio::test]
+async fn stop_brings_the_whole_look_back_also_when_the_last_reading_is_old() {
+    let rig = Rig::new(4800, true, TALLY, Grader::default()).await;
+    rig.in_program(2);
+    rig.relay.turn_kelvin(6500);
+    let answer = rig.press("stop", false).await;
+    assert!(answer.get("error").is_none(), "{answer}");
+    assert_eq!(rig.relay.kelvin(), Some(4800));
+    // The log keeps to what is known to have changed.
+    let last = rig.report().await.log.pop().unwrap();
+    assert_eq!(last.event, GradeEvent::Restored);
+    assert!(last.changes.iter().any(|c| c.key == "saturation"));
+    assert!(last.changes.iter().all(|c| c.key != "kelvin"));
+
+    // Without Blackmagic RAW it is the white balance alone.
+    let rig = Rig::new(4800, false, TALLY, Grader::default()).await;
+    rig.in_program(2);
+    rig.relay.turn_kelvin(6500);
+    rig.press("stop", false).await;
+    assert_eq!(rig.relay.kelvin(), Some(4800));
+    assert!(rig.relay.writes.lock().unwrap()[0]["color"].is_null());
+}
+
+#[tokio::test]
+async fn a_look_the_camera_does_not_take_is_written_once_more_and_then_said() {
+    for (stuck, kelvin) in [(1, 4800), (2, 6500)] {
+        let rig = Rig::new(4800, true, TALLY, Grader::default()).await;
+        rig.in_program(2);
+        rig.relay.turn_kelvin(6500);
+        *rig.relay.stuck.lock().unwrap() = stuck;
+        let answer = rig.press("stop", false).await;
+        assert_eq!(rig.relay.written(), 2);
+        assert_eq!(rig.relay.kelvin(), Some(kelvin));
+        let last = rig.state.grade.store.camera("cam1").log.pop().unwrap();
+        if stuck == 1 {
+            assert!(answer.get("error").is_none(), "{answer}");
+            assert_eq!(last.event, GradeEvent::Restored);
+        } else {
+            assert_eq!(answer, error("not-written"));
+            assert_eq!(last.event, GradeEvent::Failed);
+            let what: Vec<_> = last.changes.iter().map(|c| c.key.as_str()).collect();
+            assert_eq!(what, ["kelvin"], "only what is missing");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_newer_press_in_the_answer_is_not_written_over() {
+    let rig = Rig::new(5000, true, TALLY, Grader::default()).await;
+    rig.in_program(2);
+    *rig.relay.newer.lock().unwrap() = Some(5600);
+    let answer = rig.press("stop", false).await;
+    assert!(answer.get("error").is_none(), "{answer}");
+    assert_eq!((rig.relay.written(), rig.relay.kelvin()), (1, Some(5600)));
+}
+
+#[tokio::test]
+async fn the_second_write_asks_about_the_program_again() {
+    for (confirm, writes, on_air) in [(false, 1, Some(false)), (true, 2, Some(true))] {
+        let rig = Rig::new(5000, true, TALLY, Grader::default()).await;
+        rig.in_program(2);
+        *rig.relay.stuck.lock().unwrap() = 1;
+        // The operator cuts to this camera while the first one is written.
+        let agg = rig.state.agg.clone();
+        let cut = move || {
+            agg.set_tally(Some(TallyState {
+                pgm: 1,
+                pvw: 0,
+                obs_connected: true,
+            }))
+        };
+        *rig.relay.during.lock().unwrap() = Some(Box::new(cut));
+        let answer = rig.press("stop", confirm).await;
+        assert_eq!(rig.relay.written(), writes);
+        let last = rig.state.grade.store.camera("cam1").log.pop().unwrap();
+        assert_eq!(last.on_air, on_air);
+        if confirm {
+            assert_eq!(last.event, GradeEvent::Restored, "{answer}");
+        } else {
+            assert_eq!(answer, error("not-written"));
+            assert_eq!(last.event, GradeEvent::Failed);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_stop_that_cannot_write_says_what_it_could_not() {
+    let rig = Rig::new(4800, false, TALLY, Grader::default()).await;
+    rig.in_program(2);
+    *rig.relay.broken.lock().unwrap() = true;
+    assert_eq!(rig.press("stop", false).await, error("not-written"));
+    let last = rig.state.grade.store.camera("cam1").log.pop().unwrap();
+    let what: Vec<_> = last.changes.iter().map(|c| c.key.as_str()).collect();
+    assert_eq!(what, ["kelvin", "tint"], "although both looked right");
+
+    // A camera that reports nothing to go back from gets nothing.
+    let count = rig.relay.written();
+    rig.relay.state.lock().unwrap().params = Default::default();
+    rig.poll().await;
+    assert_eq!(rig.press("stop", false).await, error("no-values"));
+    assert_eq!(rig.relay.written(), count);
+}
+
+#[tokio::test]
+async fn undo_gives_every_old_value_back_also_when_the_last_reading_is_old() {
+    let mut rig = Rig::new(4500, true, TALLY, Grader::default()).await;
+    rig.in_program(2);
+    rig.set(json!({ "mode": "propose" })).await;
+    rig.watched(12).await;
+    let answer = rig.press("apply", false).await;
+    assert!(answer.get("error").is_none(), "{answer}");
+    assert_ne!(rig.relay.kelvin(), Some(4500));
+    // Somebody turns it back by hand, the service sees that, and then turns it again.
+    rig.relay.turn_kelvin(4500);
+    rig.poll().await;
+    rig.relay.turn_kelvin(6500);
+    let answer = rig.press("undo", false).await;
+    assert!(answer.get("error").is_none(), "{answer}");
+    assert_eq!(rig.relay.kelvin(), Some(4500));
 }
 
 #[tokio::test]

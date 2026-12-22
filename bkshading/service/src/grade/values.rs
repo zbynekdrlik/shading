@@ -109,6 +109,22 @@ impl Values {
                 .all(|(k, v)| k == FOCAL || now.get(k).is_some_and(|n| same(k, v, n)))
     }
 
+    /// Every value of `to` that the camera has, changed or not.
+    pub fn whole_to(&self, to: &Values) -> Vec<GradeChange> {
+        to.iter()
+            .filter_map(|(key, to)| Some(change(key, self.get(key)?, to)))
+            .collect()
+    }
+
+    /// Those of the written `changes` that the camera shows otherwise, from what it shows.
+    pub fn missing(&self, changes: &[GradeChange]) -> Vec<GradeChange> {
+        let other = |c: &GradeChange| {
+            let now = self.get(&c.key)?;
+            (!landed(&c.key, c.to, now)).then(|| change(&c.key, now, c.to))
+        };
+        changes.iter().filter_map(other).collect()
+    }
+
     /// The changes from `self` to `to`, for the keys both have.
     pub fn changes_to(&self, to: &Values) -> Vec<GradeChange> {
         to.iter()

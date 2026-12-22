@@ -904,7 +904,7 @@ fn stopping_goes_back_to_the_looks_own_values() {
         .into_iter()
         .map(|c| c.key)
         .collect();
-    assert_eq!(keys, [KELVIN]);
+    assert_eq!(keys, [KELVIN, TINT], "the tint too, although it is right");
 }
 
 // --- looks ---
