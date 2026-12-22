@@ -145,8 +145,10 @@ test("a camera that does not record is an alarm in the strip and on its card (sh
   expect(await boxes(page)).toEqual(before);
   await expectFits(page);
   await shot(page, "alarm-desktop");
-  await page.setViewportSize({ width: 820, height: 1000 });
-  await expectFits(page);
+  for (const width of [1010, 820]) {
+    await page.setViewportSize({ width, height: 1000 });
+    await expectFits(page);
+  }
   await page.setViewportSize({ width: 1600, height: 1000 });
 
   // The card goes in: another try from the camera's own line.

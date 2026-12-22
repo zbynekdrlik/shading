@@ -127,12 +127,17 @@ button { font: inherit; color: inherit; }
 }
 .rec-btn:disabled { cursor: default; opacity: 0.6; }
 .rec-btn.armed { background: var(--warn-bg); color: var(--warn-text); border-color: var(--warn-text); opacity: 1; }
-@media (max-width: 1000px) { .rec-strip .sum { font-size: 15px; } }
 .rec-strip .rec-btn { width: 194px; min-height: 48px; padding: 0 6px; border-radius: 12px; font-size: 16px; }
-@media (max-width: 700px) {
-    .rec-strip { flex-wrap: wrap; align-content: center; gap: 6px 8px; height: 152px; padding: 0 10px; }
-    .rec-strip .rec-btn { flex: 1; width: 0; font-size: 15px; }
+/* The text above the buttons, where both do not fit next to each other. */
+@media (max-width: 1000px) {
+    .rec-strip { flex-wrap: wrap; align-content: center; gap: 6px 8px; height: 124px; }
+    .rec-strip .rec-btn { flex: 1; width: 0; }
     .rec-strip .say { flex: 1 0 100%; }
+    .rec-strip .sum { font-size: 16px; }
+}
+@media (max-width: 700px) {
+    .rec-strip { height: 152px; padding: 0 10px; }
+    .rec-strip .rec-btn { font-size: 15px; }
     .rec-strip .sum { font-size: 14px; -webkit-line-clamp: 4; }
     .rec-strip .res { font-size: 13px; }
 }
