@@ -4,7 +4,6 @@ Cargo finds a file directly under `tests/` by itself but builds a whole program 
 `tests/it/` is compiled only through its `mod` line in `tests/it/main.rs`. Without that line its
 tests silently stop running, and nothing else would notice.
 """
-import re
 from pathlib import Path
 
 import pytest
@@ -24,8 +23,10 @@ def test_every_file_in_it_has_its_mod_line(crate):
     it = BKSHADING / crate / "tests" / "it"
     present = {p.stem for p in it.glob("*.rs")} - {"main"}
     present |= {p.parent.name for p in it.glob("*/mod.rs")}
-    declared = re.findall(r"^mod (\w+);$", (it / "main.rs").read_text(encoding="utf-8"), re.MULTILINE)
-    assert sorted(declared) == sorted(present)
+    lines = (it / "main.rs").read_text(encoding="utf-8").splitlines()
+    # Nothing but comments and plain `mod` lines: an attribute could switch a file off again.
+    declared = [line for line in lines if line and not line.startswith("//")]
+    assert sorted(declared) == sorted(f"mod {name};" for name in present)
 
 
 @pytest.mark.parametrize("crate", sorted(OWN_PROCESS))

@@ -1,6 +1,6 @@
 //! The integration tests of the relay, one program (shading#88): cargo links every file directly
-//! under `tests/` into its own program of up to 230 MB. A new test file goes here, next to this
-//! one, with its `mod` line below (without it the file is not compiled and its tests do not run;
+//! under `tests/` into its own program with the whole crate in it. A new test file goes here, next
+//! to this one, with its `mod` line below (without it the file is not compiled and its tests do not run;
 //! `tests/python/test_rust_test_layout.py` checks). Run one file: `cargo test --test it <file>::`.
 //!
 //! `cargo test` runs all of them as threads of ONE process. A test that changes what the process
