@@ -603,8 +603,8 @@ def test_provision_sources_the_shared_ro_root_lib():
 # issue 1487: the arm64 relay is the pinned release's asset
 # ---------------------------------------------------------------------------------------------
 def test_no_doc_or_usage_line_still_passes_the_removed_flag():
-    for f in (SCRIPT, README, os.path.join(REPO, ".claude", "rules", "bkshading.md"),
-              os.path.join(REPO, ".claude", "rules", "bkshading-sbc.md")):
+    for f in (SCRIPT, README, os.path.join(REPO, ".claude", "rules-reference", "bkshading.md"),
+              os.path.join(REPO, ".claude", "rules-reference", "bkshading-sbc.md")):
         assert "--no-remount" not in _read(f), f"{f} still mentions the removed flag"
 
 
