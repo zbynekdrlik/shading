@@ -22,6 +22,7 @@ mod lut_47;
 mod not_applied_reason_17;
 mod offline_reason_14;
 mod outside_change_46;
+mod record_87;
 mod register_808;
 mod rest_camera_6;
 mod rig_status_54;

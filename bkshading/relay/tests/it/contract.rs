@@ -194,3 +194,39 @@ fn the_colour_corrector_is_additive_83() {
     );
     assert_eq!(rest::RECORD, "/transports/0/record");
 }
+
+#[test]
+fn recording_on_the_card_is_additive_87() {
+    // shading#87 (v0.2.48): `GET /api/state` carries `recording` (null = the camera does not say),
+    // and there are two new routes; nothing else changed.
+    use bkshading_proto::record::*;
+    let mut st = bkshading_proto::wire::RelayState::offline("0.2.48");
+    let wire = |st: &_| serde_json::to_value::<&bkshading_proto::wire::RelayState>(st).unwrap();
+    assert_eq!(wire(&st)["recording"], serde_json::Value::Null);
+    st.recording = Some(RecordingState {
+        state: RecordWord::Recording,
+        card: Some(Card {
+            name: Some("CAM5".into()),
+            remaining_seconds: Some(7560),
+            remaining_bytes: Some(500),
+            total_bytes: Some(512),
+        }),
+        no_card: false,
+    });
+    assert_eq!(
+        wire(&st)["recording"],
+        serde_json::json!({
+            "state": "recording",
+            "card": { "name": "CAM5", "remainingSeconds": 7560, "remainingBytes": 500, "totalBytes": 512 },
+            "noCard": false
+        })
+    );
+    assert_eq!(
+        (START_URL, STOP_URL),
+        ("/api/record/start", "/api/record/stop")
+    );
+    assert_eq!(
+        (rest::RECORD_STOP, rest::WORKING_SET),
+        ("/transports/0/stop", "/media/workingset")
+    );
+}

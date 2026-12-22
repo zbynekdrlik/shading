@@ -258,7 +258,7 @@ impl CameraSession {
         Ok(match outcome {
             ApplyOutcome::Applied { count, state } => ApplyOutcome::Applied {
                 count: count + colored,
-                state: Box::new(self.overlay_color(*state)),
+                state: Box::new(self.overlay(*state)),
             },
             ApplyOutcome::Queued => ApplyOutcome::Queued,
         })
@@ -266,13 +266,13 @@ impl CameraSession {
 
     /// The last read state with the lane's values, without a camera read when there is an online
     /// one (a drag answers ten times a second).
-    fn latest_state(&self) -> RelayState {
+    pub(super) fn latest_state(&self) -> RelayState {
         let cached = lock(&self.read_cache)
             .as_ref()
             .filter(|c| c.state.online)
             .map(|c| c.state.clone());
         match cached {
-            Some(state) => self.overlay_color(state),
+            Some(state) => self.overlay(state),
             None => {
                 *lock(&self.read_cache) = None;
                 self.read_state()
@@ -377,7 +377,7 @@ impl CameraSession {
 
     /// Forgets the link after a request without an answer, and the read cache with it: the next
     /// state is a real read, not the last one without its colours.
-    fn drop_link(&self, why: &str) {
+    pub(super) fn drop_link(&self, why: &str) {
         self.forget_link(why);
         *lock(&self.read_cache) = None;
     }

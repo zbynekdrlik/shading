@@ -17,6 +17,7 @@ use axum::{
 use bkshading_proto::bluetooth::{BleNameRequest, BlePairRequest, BlePinRequest, TransportRequest};
 use bkshading_proto::color::ColorRefused;
 use bkshading_proto::read::FpsNotSettable;
+use bkshading_proto::record::{START_URL, STOP_URL};
 use bkshading_proto::rig::{parse_state, ChangeError};
 use bkshading_proto::wire::{
     NotAppliedReason, OfflineReason, RelayState, SetRequest, CAMERA_STATUS_HEADER,
@@ -32,6 +33,7 @@ use crate::transport::{ApplyOutcome, CameraSession};
 
 pub mod color;
 pub mod focus;
+pub mod record;
 
 /// The camera session behind the API: REST over the camera's USB-C (the default) or Bluetooth LE
 /// (shading#45). Both answer the same routes with the same `RelayState`.
@@ -121,7 +123,7 @@ impl Shared {
 /// `GET /api/state` live shading state, `PUT /api/params` write, and the rig-service contract's
 /// `GET /api/status` + `PUT /api/state` (shading#54; this router is never switchable), and the
 /// loopback-only `PUT` / `GET /api/focus` and `GET /api/focus-assist` (shading#74), and
-/// `POST /api/color/raw-codec` (shading#83).
+/// `POST /api/color/raw-codec` (shading#83), `POST /api/record/start` and `/stop` (shading#87).
 pub fn router(session: impl Into<Backend>) -> Router {
     RelayApi::new(session).router()
 }
@@ -193,6 +195,8 @@ fn build(shared: Shared) -> Router {
         .route("/api/status", get(status))
         .route("/api/params", put(set_params))
         .route("/api/color/raw-codec", post(color::raw_codec))
+        .route(START_URL, post(record::start))
+        .route(STOP_URL, post(record::stop))
         .route("/api/focus", get(focus::get_focus).put(focus::put_focus))
         .route("/api/focus-assist", get(focus::get_focus_assist))
         .route("/api/ble/pair", post(ble_pair))

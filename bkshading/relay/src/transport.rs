@@ -45,6 +45,7 @@ mod lens_memory;
 pub mod lut;
 pub mod offline;
 mod reads;
+pub mod record;
 pub mod rest;
 
 pub use discover::{
@@ -287,8 +288,11 @@ pub struct CameraSession {
     lut: lut::LutReader,
     /// The colour corrector's own lane (shading#83).
     color: color::ColorLane,
+    /// Recording on the camera's card, its own lane as well (shading#87).
+    record: record::RecordLane,
     /// Held over a write of `system/format`: a frame rate and a codec switch each send the whole
-    /// format, so one must not write back what the other just changed (shading#83).
+    /// format, so one must not write back what the other just changed (shading#83). A recording is
+    /// not started meanwhile (shading#87).
     format_io: Mutex<()>,
     /// Focus commands and reads past every lock above (shading#74).
     focus: Arc<focus::FocusLane>,
@@ -318,6 +322,7 @@ impl CameraSession {
             drift: Mutex::new(DriftTracker::default()),
             lut: lut::LutReader::default(),
             color: color::ColorLane::default(),
+            record: record::RecordLane::default(),
             format_io: Mutex::new(()),
             focus: Arc::new(focus::FocusLane::new(
                 focus::FOCUS_TIMEOUT,
@@ -527,6 +532,7 @@ impl CameraSession {
         lock(&self.reported_missing).clear();
         self.lut.forget();
         self.color.forget();
+        self.record.forget();
         let mut link = lock(&self.link);
         // Under the link lock, as in `link()`, so the two copies change in the same order.
         self.focus.set_camera(None);
@@ -715,10 +721,18 @@ impl CameraSession {
         if state.online && (real || self.color.stale()) {
             self.read_color();
         }
-        self.overlay_color(state)
+        if state.online {
+            self.read_record();
+        }
+        self.overlay(state)
     }
 
-    /// The state without the colour, and whether it was a real read.
+    /// Puts what the colour and the record lane know into a state about to be handed out.
+    fn overlay(&self, state: RelayState) -> RelayState {
+        self.overlay_record(self.overlay_color(state))
+    }
+
+    /// The state without the lanes' values, and whether it was a real read.
     fn read_params_state(&self) -> (RelayState, bool) {
         let mut cache = lock(&self.read_cache);
         let now_ms = self.clock.now_ms();
@@ -947,7 +961,7 @@ impl CameraSession {
         }
         Ok(ApplyOutcome::Applied {
             count,
-            state: Box::new(self.overlay_color(state)),
+            state: Box::new(self.overlay(state)),
         })
     }
 
