@@ -45,6 +45,9 @@ const CODEC_POLL: Duration = Duration::from_millis(100);
 #[derive(Default)]
 struct Known {
     parts: ColorState,
+    /// The link was lost, or a written value could not be read back: the next state reads the
+    /// corrector even inside the read floor.
+    unread: bool,
     /// The codec of the last format read.
     codec: Option<String>,
     not_served: BTreeSet<ColorResource>,
@@ -69,11 +72,19 @@ impl ColorLane {
     pub fn forget(&self) {
         let mut known = lock(&self.known);
         self.generation.fetch_add(1, Ordering::SeqCst);
-        *known = Known::default();
+        *known = Known {
+            unread: true,
+            ..Known::default()
+        };
     }
 
     pub fn set_codec(&self, codec: Option<String>) {
         lock(&self.known).codec = codec;
+    }
+
+    /// Whether the next state must read the corrector even inside the read floor.
+    pub fn stale(&self) -> bool {
+        lock(&self.known).unread
     }
 
     fn generation(&self) -> u64 {
@@ -173,7 +184,7 @@ impl CameraSession {
         )
     }
 
-    /// The corrector's read at the read floor. Skipped while a colour write holds the lane: the
+    /// The corrector's read, at the read floor or when it is [`ColorLane::stale`]. Skipped while a colour write holds the lane: the
     /// write reads its own values back.
     pub(super) fn read_color(&self) {
         let _io = match self.color.io.try_lock() {
@@ -185,7 +196,11 @@ impl CameraSession {
         let Some(link) = lock(&self.link).clone() else {
             return;
         };
-        self.color.note(generation, |k| k.refused = None);
+        self.color.note(generation, |k| {
+            k.refused = None;
+            // Also when a part then fails: it is asked again at the floor, not at every state.
+            k.unread = false;
+        });
         self.color
             .read(&self.color_reader(&link), generation, &ColorResource::ALL);
     }
@@ -303,8 +318,15 @@ impl CameraSession {
         }
         // Also after a refusal: what was written before it is on the camera. A lane that knows
         // nothing yet (the link was just found) reads all of it, so no state shows half a corrector.
-        let empty = self.color.note(generation, |k| k.parts.is_empty()) == Some(true);
-        let back: &[ColorResource] = if empty { &ColorResource::ALL } else { &written };
+        let unread = self
+            .color
+            .note(generation, |k| k.unread || k.parts.is_empty())
+            == Some(true);
+        let back: &[ColorResource] = if unread {
+            &ColorResource::ALL
+        } else {
+            &written
+        };
         let fresh = self.color.read(&self.color_reader(&link), generation, back);
         let kept = self.color.note(generation, |k| {
             // Only what was read back can say the camera kept another value.
@@ -314,6 +336,8 @@ impl CameraSession {
                 .filter(|r| !set.taken(**r, &k.parts))
                 .map(|r| r.path())
                 .collect();
+            // A value that could not be read back is read again with the next state.
+            k.unread = !written.iter().all(|r| fresh.contains(r));
             k.refused = (!kept.is_empty()).then_some(NotAppliedReason::CameraKeptValue);
             kept
         });

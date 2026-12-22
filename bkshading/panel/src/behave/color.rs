@@ -26,6 +26,9 @@ pub const SEND_MS: f64 = 100.0;
 /// How long the written values stay shown at most while the camera has not reported them.
 pub const HOLD_MS: f64 = 4_000.0;
 
+/// How long a failed write stays named.
+pub const FAILURE_MS: f64 = 8_000.0;
+
 /// A colour write without an answer after this long counts as failed (the service gives a relay
 /// 10 s).
 pub const SEND_TIMEOUT_MS: u64 = 12_000;
@@ -352,7 +355,15 @@ pub struct Sender {
     /// What was written and the camera has not reported yet: shown instead of its values.
     held: Option<ColorSet>,
     hold_until: f64,
-    failed: Option<Option<NotAppliedReason>>,
+    failed: Option<Failure>,
+}
+
+/// A colour write that did not get through.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Failure {
+    set: ColorSet,
+    reason: Option<NotAppliedReason>,
+    until: f64,
 }
 
 fn over(earlier: Option<ColorSet>, later: &ColorSet) -> ColorSet {
@@ -366,7 +377,12 @@ impl Sender {
         self.held = Some(over(held, set));
         self.waiting = Some(over(self.waiting, set));
         self.hold_until = now + HOLD_MS;
-        self.failed = None;
+        // Another control's drag must not wipe the message.
+        self.failed = self.failed.filter(|f| {
+            !ColorResource::ALL
+                .iter()
+                .any(|r| f.set.touches(*r) && set.touches(*r))
+        });
     }
 
     fn busy(&self) -> bool {
@@ -406,7 +422,11 @@ impl Sender {
                 if self.waiting.is_some_and(|w| set.then(&w) == w) {
                     return;
                 }
-                self.failed = Some(reason);
+                self.failed = Some(Failure {
+                    set,
+                    reason,
+                    until: now + FAILURE_MS,
+                });
                 let mut held = self.held.unwrap_or_default();
                 for r in ColorResource::ALL {
                     if set.touches(r) {
@@ -451,9 +471,11 @@ impl Sender {
         }
     }
 
-    /// Why the last write failed, until the next one.
-    pub fn failure(&self) -> Option<&'static str> {
-        self.failed.map(reason_text)
+    /// Why a write failed, for [`FAILURE_MS`] or until the same control is written again.
+    pub fn failure(&self, now: f64) -> Option<&'static str> {
+        self.failed
+            .filter(|f| now < f.until)
+            .map(|f| reason_text(f.reason))
     }
 }
 

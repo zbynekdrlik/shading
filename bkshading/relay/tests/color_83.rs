@@ -307,6 +307,43 @@ fn a_failed_read_back_is_not_a_value_the_camera_kept() {
     assert_eq!(read(&s).color.unwrap().hue, Some(0.5));
 }
 
+/// Inside the read floor: a write that finds the camera again caches a state without a corrector
+/// read, and a value that could not be read back is not the old one until the floor.
+#[test]
+fn an_unread_corrector_does_not_wait_for_the_read_floor() {
+    let lose_and_find = || {
+        let cam = FakeCamera::start(pocket_4k_color());
+        let s = session_with_floor(&cam, 60_000);
+        s.read_state();
+        cam.cam()
+            .put_delay
+            .insert("/video/iso".into(), Duration::from_secs(3));
+        assert!(s.submit(&req(json!({"iso": 800}))).is_err());
+        cam.cam().put_delay.clear();
+        applied(s.submit(&req(json!({"iso": 800}))).unwrap());
+        (cam, s)
+    };
+    let (_cam, s) = lose_and_find();
+    assert!(s.read_state().color.is_some_and(|c| c.lift.is_some()));
+
+    // A wheel write as the first exchange of the lane: the whole corrector, not one part of it.
+    let (cam, s) = lose_and_find();
+    let (_, st) = applied(s.submit(&req(json!({"color": {"hue": 0.2}}))).unwrap());
+    let color = st.color.unwrap();
+    assert!(color.lift.is_some() && color.hue == Some(0.2));
+
+    cam.cam()
+        .get_override
+        .insert("/colorCorrection/color".into(), (500, "busy".into()));
+    applied(s.submit(&req(json!({"color": {"hue": 0.5}}))).unwrap());
+    cam.cam().get_override.clear();
+    assert_eq!(s.read_state().color.unwrap().hue, Some(0.5));
+    // Read once, then the floor again.
+    let gets = color_gets(&cam);
+    s.read_state();
+    assert_eq!(color_gets(&cam), gets);
+}
+
 #[test]
 fn a_colour_write_does_not_wait_for_an_exposure_write_in_progress() {
     let cam = FakeCamera::start(pocket_4k_color());

@@ -10,7 +10,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 
 use super::{net, Store};
-use crate::behave::color::{not_taken, Sender, Sent, SEND_TIMEOUT_MS};
+use crate::behave::color::{not_taken, Sent, SEND_TIMEOUT_MS};
 use crate::behave::refusal::header_reason;
 
 impl Store {
@@ -53,7 +53,8 @@ impl Store {
 
     /// Why the last colour write of camera `id` failed (tracked).
     pub fn color_failure(&self, id: &str) -> Option<&'static str> {
-        self.colors.with(|c| c.get(id).and_then(Sender::failure))
+        let now = self.now.get().max(net::now_ms());
+        self.colors.with(|c| c.get(id).and_then(|s| s.failure(now)))
     }
 }
 

@@ -163,13 +163,16 @@ fn a_failed_write_still_lets_the_last_value_go() {
     s.next(0.0);
     s.push(&lift(0.2), 10.0);
     s.answered(Sent::Failed(None), 50.0);
-    assert_eq!(s.failure(), None, "a newer value is on its way");
+    assert_eq!(s.failure(60.0), None, "a newer value is on its way");
     assert_eq!(s.next(100.0), Some(lift(0.2)));
     s.answered(Sent::Failed(Some(NotAppliedReason::CameraOffline)), 150.0);
-    assert_eq!(s.failure(), Some("Kamera je offline, nič sa nezapísalo"));
+    assert_eq!(
+        s.failure(160.0),
+        Some("Kamera je offline, nič sa nezapísalo")
+    );
     assert_eq!(s.shown(&state(), 160.0), state(), "back to the camera's");
     s.push(&lift(0.3), 200.0);
-    assert_eq!(s.failure(), None);
+    assert_eq!(s.failure(200.0), None);
 }
 
 #[test]
@@ -179,12 +182,17 @@ fn a_failed_part_that_nothing_replaces_is_named_and_shown_as_the_cameras() {
     s.next(0.0);
     s.push(&Knob::Hue.set(0.5), 10.0);
     s.answered(Sent::Failed(None), 50.0);
-    assert!(s.failure().is_some(), "the lift was never written");
+    assert!(s.failure(60.0).is_some(), "the lift was never written");
     let shown = s.shown(&state(), 60.0);
     assert_eq!((red(shown), shown.hue), (0.0, Some(0.5)));
     assert_eq!(s.next(100.0), Some(Knob::Hue.set(0.5)));
     s.answered(Sent::Ok, 120.0);
-    assert!(s.failure().is_some(), "still true after the next write");
+    s.push(&Knob::Hue.set(0.6), 130.0);
+    assert!(s.failure(130.0).is_some(), "the hue drag goes on");
+    let mut again = s.clone();
+    again.push(&lift(0.3), 140.0);
+    assert_eq!(again.failure(140.0), None);
+    assert_eq!(s.failure(50.0 + FAILURE_MS), None);
 }
 
 fn red(c: ColorState) -> f64 {

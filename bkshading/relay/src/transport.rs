@@ -708,8 +708,9 @@ impl CameraSession {
     pub fn read_state(&self) -> RelayState {
         let (state, real) = self.read_params_state();
         // shading#83: after the exposure read is stored and its lock released, so a write never
-        // waits for the corrector's reads.
-        if real && state.online {
+        // waits for the corrector's reads. A write that found the link again caches a state without
+        // them, so an unread corrector does not wait for the floor.
+        if state.online && (real || self.color.stale()) {
             self.read_color();
         }
         self.overlay_color(state)

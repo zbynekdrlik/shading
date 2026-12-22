@@ -160,6 +160,46 @@ test("the last value of a drag is written even when the wheels are closed at onc
   gate.assertClean();
 });
 
+test("a value set elsewhere shows while another control is in use, and a touch alone leaves a value beyond the rim, console clean (shading#83)", async ({ page, request }) => {
+  const gate = consoleGate(page);
+  await open(page, "cam4");
+  await role(page, "color-gain-luma").fill("2.5");
+  await expect(role(page, "color-gain-luma-val")).toHaveText("2,50");
+  await expect.poll(async () => (await colorWrites(request, "cam4")).at(-1)).toEqual({ gain: { luma: 2.5 } });
+  await page.waitForTimeout(500);
+  // Another device sets the gain and the lift (beyond the wheel's rim) while this one drags the
+  // hue, whose writes keep the shown values held.
+  const far = { red: 1.8, green: -0.9, blue: -0.9, luma: 0 };
+  await setState(request, "cam4", { color: { ...neutral(true), gain: { ...wheel(1), luma: 0.5 }, lift: far } });
+  await expect(async () => {
+    const hue = await role(page, "color-hue").inputValue();
+    await role(page, "color-hue").fill(hue === "0.3" ? "0.2" : "0.3");
+    await expect(role(page, "color-gain-luma-val")).toHaveText("0,50", { timeout: 300 });
+  }).toPass({ timeout: 10000, intervals: [100] });
+
+  await expect(role(page, "color-lift-rgb")).toHaveText("R 1,80 · G -0,90 · B -0,90");
+  await page.waitForTimeout(500);
+  const from = await count(request, "cam4");
+  const g = await geometry(page, "lift");
+  await role(page, "color-lift-wheel").evaluate((el) =>
+    el.addEventListener("pointerdown", (e) => (window.__press = { id: e.pointerId, x: e.clientX, y: e.clientY })),
+  );
+  await page.mouse.move(g.x, g.y);
+  await page.mouse.down();
+  // A finger's touch may send a move of nothing.
+  await role(page, "color-lift-wheel").evaluate((el) => {
+    const at = window.__press;
+    el.dispatchEvent(
+      new PointerEvent("pointermove", { pointerId: at.id, isPrimary: true, bubbles: true, clientX: at.x, clientY: at.y }),
+    );
+  });
+  await page.waitForTimeout(400);
+  await page.mouse.up();
+  expect(await count(request, "cam4")).toBe(from);
+  await expect(role(page, "color-lift-rgb")).toHaveText("R 1,80 · G -0,90 · B -0,90");
+  gate.assertClean();
+});
+
 test("with ProRes a notice offers Blackmagic RAW; it asks first, names a refusal, and is off in program, console clean (shading#83)", async ({ page, request }) => {
   const gate = consoleGate(page);
   await open(page, "cam1");
@@ -186,6 +226,12 @@ test("with ProRes a notice offers Blackmagic RAW; it asks first, names a refusal
   await role(page, "codec-switch-yes").click();
   await expect(notice).toHaveText("Kamera nahráva: kodek sa počas nahrávania neprepína.");
   expect(await calls()).toBe(1);
+
+  // The refusal belongs to that moment: once the camera is offline, the line says that.
+  await setState(request, "cam1", { online: false, color: null });
+  await expect(notice).toHaveText("Kamera teraz farby nehlási.", { timeout: 10000 });
+  await setState(request, "cam1", { online: true, color: neutral(false) });
+  await expect(notice).toHaveText("Farby sa v obraze prejavia iba s kodekom Blackmagic RAW.", { timeout: 10000 });
 
   // In program the switch is off (and the service refuses it on its own).
   await request.post(`${STUBS.cam1}/__tally`, { data: { pgm: 1 } });
