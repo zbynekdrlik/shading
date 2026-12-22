@@ -194,6 +194,7 @@ mod tests {
             shutter_mismatch: mismatch,
             expected_display_lut: Default::default(),
             lut_mismatch: false,
+            record: None,
         }
     }
 

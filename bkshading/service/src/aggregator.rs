@@ -102,6 +102,7 @@ pub fn camera_view(
         shutter_mismatch,
         expected_display_lut,
         lut_mismatch,
+        record: None,
     }
 }
 

@@ -189,6 +189,11 @@ pub struct RelayState {
     /// Bluetooth, offline, and from an older relay. `#[serde(default)]`.
     #[serde(default)]
     pub color: Option<crate::color::ColorState>,
+    /// Whether the camera records on its card, and the card (shading#87, 0.2.48, additive): REST
+    /// `transports/0/record` + `media/workingset`, at most one read floor old. `None` = the camera
+    /// does not say: not served, not answering, offline, Bluetooth, an older relay.
+    #[serde(default)]
+    pub recording: Option<crate::record::RecordingState>,
 }
 
 /// The most [`RelayState::outside_changes`] a relay keeps (shading#46); older ones drop first.
@@ -349,6 +354,7 @@ impl RelayState {
             bluetooth: None,
             lut: None,
             color: None,
+            recording: None,
         }
     }
 }
@@ -524,6 +530,10 @@ pub struct CameraView {
     /// unknown. `#[serde(default)]`: an older service's view reads as `false`.
     #[serde(default)]
     pub lut_mismatch: bool,
+    /// What the service knows about this camera's recording (shading#87, additive): asked for or
+    /// not, the running time, the alarm. `None` from an older service.
+    #[serde(default)]
+    pub record: Option<crate::record::RecordView>,
 }
 
 /// Whether a camera's read shutter differs from the expected one (shading#47). Only when BOTH are

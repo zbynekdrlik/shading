@@ -594,6 +594,7 @@ impl CameraSession {
                         bluetooth: None,
                         lut: None,
                         color: None,
+                        recording: None,
                     },
                     basis: Some(basis),
                 }

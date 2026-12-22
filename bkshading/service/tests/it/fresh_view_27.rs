@@ -42,6 +42,7 @@ fn state(iso: i64) -> RelayState {
         bluetooth: None,
         lut: None,
         color: None,
+        recording: None,
     }
 }
 
