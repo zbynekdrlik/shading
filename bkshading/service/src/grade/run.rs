@@ -394,21 +394,17 @@ async fn write(
         std::mem::replace(&mut c.known.sent, sent)
     });
     grader.save().await;
-    let on_air = match go() {
+    let mut on_air = match go() {
         Ok(air) => air.word(),
         Err(why) => {
             grader.store.update(id, |c| c.known.sent = before);
             return Err(why);
         }
     };
-    // The log keeps to what is known to have changed; a whole set of values goes out all the same.
-    let mut logged: Vec<GradeChange> = changes
-        .iter()
-        .filter(|c| !values::same(&c.key, c.from, c.to))
-        .cloned()
-        .collect();
-    let whole = matches!(event, GradeEvent::Restored | GradeEvent::Undone);
-    let mut again = whole;
+    // Stop and undo, which must leave the camera as they say, try once more.
+    let mut again = matches!(event, GradeEvent::Restored | GradeEvent::Undone);
+    // What a failure names: the values the camera did not take, else everything that was sent.
+    let mut missing = Vec::new();
     let taken = loop {
         let result = state.agg.forward_set(cam, &request).await;
         // Also after a failure: the write may have reached the camera.
@@ -417,30 +413,38 @@ async fn write(
         // Queued: the next readings tell.
         let Some(rs) = answer else { break true };
         let has = Values::of(&rs);
+        // The relay names what its reading after the write shows otherwise. The values alone do not
+        // tell: a newer press of somebody else can be in them already.
         let kept = !not_applied_of(&request, &rs.not_applied).is_empty();
-        let missing = if whole {
-            has.missing(&changes)
-        } else {
-            Vec::new()
-        };
         grader.store.update(id, |c| c.known.foreign(&has));
         state.agg.publish_update(&state.live_tx, cam, rs);
-        if !kept && missing.is_empty() {
+        if !kept {
             break true;
         }
-        // Once more; the camera may have come on air meanwhile.
-        if !again || go().is_err() {
-            if !missing.is_empty() {
-                logged = missing;
-            }
+        missing = has.missing(&changes);
+        if !again {
             break false;
         }
         again = false;
+        // The camera may have come on air meanwhile.
+        match go() {
+            Ok(air) => on_air = air.word(),
+            Err(_) => break false,
+        }
         tracing::warn!(
             camera = id,
             ?missing,
-            "grader: the camera shows other values, written once more"
+            "grader: the camera kept other values, written once more"
         );
+    };
+    let logged: Vec<GradeChange> = if taken {
+        // What is known to have changed; a whole set of values went out all the same.
+        let changed = |c: &GradeChange| !values::same(&c.key, c.from, c.to);
+        changes.into_iter().filter(changed).collect()
+    } else if missing.is_empty() {
+        changes
+    } else {
+        missing
     };
     let step = event == GradeEvent::Step;
     let done = if taken { event } else { GradeEvent::Failed };
@@ -690,6 +694,9 @@ pub async fn stop(
         settings.strength,
         &values,
     );
+    if changes.is_empty() {
+        return Err(GradeRefusal::NoValues);
+    }
     let go = || allowed(state, &cam.id, confirm);
     write(state, cam, changes, GradeEvent::Restored, now, go).await?;
     // Off in memory only: a restart would bring the automatic mode back.

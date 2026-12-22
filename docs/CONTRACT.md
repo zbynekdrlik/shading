@@ -886,7 +886,7 @@ UseDomains=no
     in program, or when the tally cannot tell that ANOTHER camera is, they need `confirm: true`. `stop`
     switches the grader off before anything else, also when the write of the look is then refused. `stop`
     and `undo` send every value of the look / from before, also those the last reading shows as right; when
-    the answer shows another value they send it once more, then `not-written`.
+    the relay answers `notApplied` they send it once more, then `not-written`.
   - `GET /api/grade` -> `{cameras: {<id>: {mode, status}}}`, only those not `off`.
   - `GET /api/looks`, `PUT /api/looks/<name> {"camera": <id>}`, `DELETE /api/looks/<name>` ->
     `{looks: [{name, builtin, camera?, savedAtMs?}]}`. `DELETE` with `{"camera": <id>}` moves that camera
