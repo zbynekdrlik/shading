@@ -512,7 +512,7 @@ pub async fn set(
             if resumed || c.mode != was.mode {
                 // It goes on from whatever the camera has now.
                 c.paused_by = None;
-                c.known = Known::default();
+                c.known = Known::start();
             }
             if resumed {
                 c.note(now, GradeEvent::Resumed, None, Vec::new());

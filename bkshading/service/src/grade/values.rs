@@ -213,7 +213,12 @@ pub struct Known {
     pub sent: Values,
     /// So many more looks may find an f-number that a zoom has moved.
     pub zoom: u8,
+    /// So many more looks take everything over, see [`Known::start`].
+    pub learn: u8,
 }
+
+/// The service's view of a camera may be this many looks old.
+const LEARN_LOOKS: u8 = 10;
 
 /// The relay reads the f-number before the focal length, so the one of the old zoom can come with
 /// the new focal length. The relay may read again only 10 s later, and a
@@ -221,6 +226,15 @@ pub struct Known {
 const ZOOM_LOOKS: u8 = 30;
 
 impl Known {
+    /// For a grader that somebody has just switched on: whatever the camera has is the beginning.
+    /// The first readings may still show the values from before a change made right before that.
+    pub fn start() -> Self {
+        Known {
+            learn: LEARN_LOOKS,
+            ..Known::default()
+        }
+    }
+
     /// Compares what the camera reports with what it should have. The keys somebody else changed;
     /// everything explained by the last write, by a zoom, or read for the first time, is taken over.
     pub fn foreign(&mut self, reported: &Values) -> Vec<String> {
@@ -231,6 +245,9 @@ impl Known {
         } else {
             self.zoom.saturating_sub(1)
         };
+        // Until the first own write, which waits for a calm time anyway.
+        let learning = self.learn > 0 && self.sent.iter().next().is_none();
+        self.learn = self.learn.saturating_sub(1);
         // The focal length was not read this time: the f-number is judged with the next one.
         let unsure = self.now.get(FOCAL).is_some() && reported.get(FOCAL).is_none();
         for (key, v) in reported.iter() {
@@ -244,7 +261,7 @@ impl Known {
             let ours = self.sent.get(key).is_some_and(|s| landed(key, s, v));
             // A lens's f-number may move with its zoom.
             let zoomed = key == FOCAL || (key == APERTURE && self.zoom > 0);
-            if known.is_none() || ours || zoomed {
+            if known.is_none() || learning || ours || zoomed {
                 self.now.set(key, v);
             } else {
                 foreign.push(key.to_string());

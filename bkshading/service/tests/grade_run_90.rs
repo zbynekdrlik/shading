@@ -423,6 +423,25 @@ async fn a_hand_change_from_anywhere_pauses_it_until_somebody_resumes() {
 }
 
 #[tokio::test]
+async fn a_change_made_right_before_it_was_switched_on_is_no_hand() {
+    let mut rig = Rig::new(4500, true, TALLY, Grader::default()).await;
+    // At the camera's body; the service's view still shows the old value.
+    rig.relay.state.lock().unwrap().params.kelvin = Some(5000);
+    rig.set(json!({ "mode": "auto" })).await;
+    rig.run(3).await;
+    rig.poll().await;
+    rig.run(3).await;
+    assert_ne!(rig.report().await.status, GradeStatus::Paused);
+    // Later it is one, also before the first own step.
+    rig.run(8).await;
+    assert_eq!(rig.relay.written(), 0);
+    rig.relay.state.lock().unwrap().params.kelvin = Some(5600);
+    rig.poll().await;
+    rig.run(2).await;
+    assert_eq!(rig.report().await.paused_by, ["kelvin"]);
+}
+
+#[tokio::test]
 async fn a_recalled_preset_pauses_it() {
     let mut rig = Rig::new(4500, true, "", Grader::default()).await;
     let saved = rig.call("PUT", "/api/presets/A", Value::Null).await;
