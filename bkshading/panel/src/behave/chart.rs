@@ -50,11 +50,14 @@ fn is_stored(r: &ChartReport) -> bool {
         && r.reference.as_ref().map(|x| x.taken_ms) == r.taken_ms
 }
 
+/// Up to here two pictures are called alike.
+const ALIKE: f64 = 3.0;
+
 /// How alike the picture is to the reference's.
 pub fn likeness(e: &ChartError) -> &'static str {
     match e.mean {
         m if m <= 1.5 => "takmer rovnaké",
-        m if m <= 3.0 => "veľmi podobné",
+        m if m <= ALIKE => "veľmi podobné",
         m if m <= 6.0 => "trochu iné",
         _ => "zreteľne iné",
     }
@@ -71,7 +74,8 @@ pub fn headline(r: &ChartReport, reference: &str) -> String {
         S::Reading => format!("Meriam… {} z {}", r.taken, r.needed),
         S::Read if r.role == ChartRole::Other => match &r.error {
             _ if r.reference_moved => format!("{reference} má teraz iné nastavenie."),
-            Some(e) => format!("Farby sú oproti {reference} {}.", likeness(e)),
+            Some(e) if e.mean <= ALIKE => format!("Farby sú {} ako na {reference}.", likeness(e)),
+            Some(e) => format!("Farby sú {} než na {reference}.", likeness(e)),
             None => "Tabuľku som odmeral.".into(),
         },
         S::Read if is_stored(r) => "Hotovo, táto kamera je vzor.".into(),
@@ -134,7 +138,7 @@ pub fn next_step(r: &ChartReport, reference: &str) -> String {
             "{POINT_TEXT} Alebo podrž tabuľku bližšie, čelom ku kamere, a stlač „{READ_TEXT}“."
         ),
         S::Several => format!(
-            "{POINT_TEXT} Alebo vypni obrazovku, na ktorej je tabuľka vidno, a stlač „{READ_TEXT}“."
+            "{POINT_TEXT} Alebo vypni obrazovku, ktorá tabuľku ukazuje, a stlač „{READ_TEXT}“."
         ),
         S::TooSmall => format!("Priblíž zoom alebo podrž tabuľku bližšie a stlač „{READ_TEXT}“."),
         S::Tilted => format!("Natoč ju čelom ku kamere a stlač „{READ_TEXT}“."),
@@ -160,12 +164,12 @@ pub fn next_step(r: &ChartReport, reference: &str) -> String {
 
 fn other_step(r: &ChartReport, reference: &str) -> String {
     let after = r.expected.as_ref().map(likeness).unwrap_or_default();
-    match (r.proposal.is_empty(), r.keeps, r.matched.is_some()) {
+    match (r.proposal.is_empty(), r.fits, r.keeps) {
         (false, ..) => {
             format!("„{APPLY_TEXT}“ upraví túto kameru, farby potom majú byť {after}. Zapíše:")
         }
-        (true, true, true) => "Hotovo, netreba nič meniť. Pokračuj ďalšou kamerou.".into(),
-        (true, true, false) => {
+        (true, true, false) => "Hotovo, netreba nič meniť. Pokračuj ďalšou kamerou.".into(),
+        (true, true, true) => {
             format!("Netreba nič meniť. „{APPLY_TEXT}“ si zapamätá, že kamera sedí s {reference}.")
         }
         _ => {
@@ -239,11 +243,26 @@ pub fn reference_question(r: &ChartReport, reference: &str) -> Option<String> {
     })
 }
 
+/// The question before the match is forgotten; `None` = only this camera's own.
+pub fn forget_question(r: &ChartReport) -> Option<String> {
+    (r.role == ChartRole::Reference)
+        .then(|| "Zrušiť vzor? Všetky kamery potom treba zladiť znova.".into())
+}
+
+/// What confirms the question about `press`.
+pub fn yes_text(press: &str) -> &'static str {
+    match press {
+        "reference" => "Áno, zmeniť",
+        "forget" => "Áno, zrušiť",
+        _ => super::grade::CONFIRM_TEXT,
+    }
+}
+
 /// Why a press did nothing.
 pub fn refusal_text(why: GradeRefusal) -> &'static str {
     match why {
         GradeRefusal::NothingToDo => "Kamera sa medzitým zmenila, odmeraj znova.",
-        GradeRefusal::NotWritten => "Kamera neodpovedá.",
+        GradeRefusal::NotWritten => "Kamera neodpovedá alebo zmenu neprijala.",
         why => super::grade::refusal_text(why),
     }
 }
@@ -365,7 +384,7 @@ mod tests {
         r.error = Some(error(7.0));
         r.expected = Some(error(1.2));
         r.proposal = vec![change("kelvin"), change("gamma.luma"), change("gain.red")];
-        assert_eq!(headline(&r, "Cam 1"), "Farby sú oproti Cam 1 zreteľne iné.");
+        assert_eq!(headline(&r, "Cam 1"), "Farby sú zreteľne iné než na Cam 1.");
         assert!(next_step(&r, "Cam 1").contains("takmer rovnaké"));
         let lines = proposal_lines(&r).join("\n");
         assert!(lines.contains("Biela: Kelvin 4500 → 4800"), "{lines}");
@@ -385,11 +404,17 @@ mod tests {
         // Read again.
         r.status = ChartStatus::Read;
         r.proposal.clear();
-        r.keeps = true;
+        r.fits = true;
+        r.error = Some(error(1.0));
+        assert_eq!(
+            headline(&r, "Cam 1"),
+            "Farby sú takmer rovnaké ako na Cam 1."
+        );
         assert!(next_step(&r, "Cam 1").starts_with("Hotovo"));
-        r.matched = None;
+        // The stored match says something else, or there is none: it can be renewed.
+        r.keeps = true;
         assert!(next_step(&r, "Cam 1").contains("zapamätá"));
-        r.keeps = false;
+        (r.fits, r.keeps) = (false, false);
         assert!(next_step(&r, "Cam 1").contains("LUT"));
         r.reference_moved = true;
         assert!(next_step(&r, "Cam 1").contains("odmeraj Cam 1 znova"));
@@ -415,12 +440,15 @@ mod tests {
         });
         assert!(next_step(&r, "Cam 1").contains("na ďalšej kamere"));
         assert_eq!(reference_question(&r, "Cam 1"), None);
+        assert!(forget_question(&r).unwrap().contains("Všetky kamery"));
+        assert_eq!(yes_text("forget"), "Áno, zrušiť");
         assert_eq!(
             state_text(&r, "Cam 1", "29.12. 18:30", None),
             "Vzor: Cam 1, 29.12. 18:30."
         );
         let r = other(ChartStatus::Read);
         assert!(reference_question(&r, "Cam 1").unwrap().contains("znova"));
+        assert_eq!(forget_question(&r), None);
         assert!(state_text(&r, "Cam 1", "x", None).contains("zladená nie je"));
         assert!(state_text(&r, "Cam 1", "x", Some("y")).ends_with("je zladená y."));
     }

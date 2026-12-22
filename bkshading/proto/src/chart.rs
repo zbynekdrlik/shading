@@ -172,7 +172,10 @@ pub struct ChartReport {
     pub limited: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub advice: Option<ChartAdvice>,
-    /// There is nothing to write, and "apply" keeps the camera as it is as matched.
+    /// The camera is near enough to the reference and there is nothing to write.
+    pub fits: bool,
+    /// `fits`, and the stored match says something else or is missing: "apply" stores it, without
+    /// a write.
     pub keeps: bool,
     #[serde(rename = "match", skip_serializing_if = "Option::is_none")]
     pub matched: Option<ChartMatch>,

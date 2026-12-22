@@ -20,7 +20,7 @@ fn a_report_has_camel_case_keys_and_leaves_out_what_there_is_not() {
     let wire = json!({
         "status": "changed", "role": "other", "taken": 0, "needed": 5, "takenMs": 7,
         "reference": { "camera": "cam1", "takenMs": 3 }, "referenceMoved": false,
-        "limited": false, "keeps": false,
+        "limited": false, "fits": false, "keeps": false,
         "match": { "reference": "cam1", "savedMs": 9, "expected": { "mean": 1.0, "worst": 2.0 } },
         "undo": true, "automatic": false, "onAir": null, "corrector": true
     });

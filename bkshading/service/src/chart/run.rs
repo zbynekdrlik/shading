@@ -137,11 +137,20 @@ impl Look {
         self.solution.as_ref().map_or(&self.neutral, |s| &s.changes)
     }
 
-    /// Whether a press of "apply" with nothing to write keeps the camera as it is as matched.
-    fn keeps(&self) -> bool {
+    /// Whether the camera is near enough with nothing to write: "apply" keeps it as matched.
+    fn fits(&self) -> bool {
         self.solution
             .as_ref()
             .is_some_and(|s| s.changes.is_empty() && s.error.mean <= KEEPS)
+    }
+
+    /// Whether `kept` says what the camera has beside the reference now.
+    fn is_kept(&self, kept: Option<&Match>) -> bool {
+        let (Some(r), Some(v)) = (&self.reference, &self.values) else {
+            return false;
+        };
+        let now = Offset::between(&r.values, v);
+        kept.zip(now).is_some_and(|(m, now)| m.offset.same(&now))
     }
 }
 
@@ -152,6 +161,7 @@ pub fn report(state: &AppState, id: &str, now: u64) -> ChartReport {
         matched: kept,
         before,
     } = state.chart.camera(id);
+    let automatic = state.grade.store.camera(id).runs();
     let reading = l.taken.as_ref().and_then(|t| t.result.as_ref().ok());
     let goal = l
         .reference
@@ -181,14 +191,15 @@ pub fn report(state: &AppState, id: &str, now: u64) -> ChartReport {
         proposal: l.changes().to_vec(),
         limited: l.solution.as_ref().is_some_and(|s| s.limited),
         advice: l.solution.as_ref().and_then(|s| s.advice),
-        keeps: l.keeps(),
+        fits: l.fits(),
+        keeps: l.fits() && !l.is_kept(kept.as_ref()),
         matched: kept.map(|m| ChartMatch {
             reference: m.reference,
             saved_ms: m.saved_ms,
             expected: m.expected,
         }),
-        undo: before.is_some(),
-        automatic: state.grade.store.camera(id).runs(),
+        undo: before.is_some() && !automatic,
+        automatic,
         on_air: air_now(state, id).word(),
         corrector: l.values.as_ref().and_then(corrector_acts),
     }
@@ -239,7 +250,7 @@ pub async fn apply(
     let changes = l.changes().to_vec();
     if l.status != ChartStatus::Read
         || !same_changes(&press.proposal, &changes)
-        || (changes.is_empty() && !l.keeps())
+        || (changes.is_empty() && !l.fits())
     {
         return Err(GradeRefusal::NothingToDo);
     }
@@ -281,7 +292,8 @@ pub async fn apply(
             if why != GradeRefusal::NotWritten {
                 let key = id.to_string();
                 let _ = change_store(state, move |doc| {
-                    doc.cameras.insert(key, old);
+                    doc.cameras.entry(key).or_default().before = old.before;
+                    doc.drop_void();
                 })
                 .await;
             }
@@ -292,6 +304,8 @@ pub async fn apply(
     let key = id.to_string();
     let done = change_store(state, move |doc| {
         doc.cameras.entry(key).or_default().matched = new;
+        // Somebody may have chosen another reference during the write.
+        doc.drop_void();
     })
     .await;
     state.grade.retarget(id);
@@ -310,6 +324,10 @@ pub async fn undo(
     let _turn = turn.lock().await;
     let before = state.chart.camera(id).before;
     let before = before.ok_or(GradeRefusal::NothingToDo)?;
+    // Under a running automatic mode the two would work against each other.
+    if state.grade.store.camera(id).runs() {
+        return Err(GradeRefusal::NothingToDo);
+    }
     let values = present(state, id)?;
     if !way_back(&before.changes, &values).is_empty() {
         allowed(state, id, confirm)?;
@@ -323,6 +341,7 @@ pub async fn undo(
         let c = doc.cameras.entry(key).or_default();
         c.matched = before.matched;
         c.before = None;
+        doc.drop_void();
     })
     .await;
     state.grade.retarget(id);

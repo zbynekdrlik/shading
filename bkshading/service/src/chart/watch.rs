@@ -35,10 +35,20 @@ pub type Corners = [[f64; 2]; 4];
 struct Shot {
     frame: Arc<RawFrame>,
     found: Result<FrameRead, ChartStatus>,
+    /// The same picture for the panel.
+    jpeg: Option<Arc<Vec<u8>>>,
 }
 
 impl Shot {
-    fn of(frame: Arc<RawFrame>, corners: Option<Corners>) -> Self {
+    /// Takes a while: never under the lock.
+    fn new(frame: &RawFrame, corners: Option<Corners>) -> Self {
+        let jpeg = encode_jpeg(frame, JPEG_QUALITY)
+            .inspect_err(|e| tracing::warn!(error = %e, "chart: no picture for the panel"));
+        let frame = Arc::new(frame.clone());
+        Shot::of(frame, corners, jpeg.ok().map(Arc::new))
+    }
+
+    fn of(frame: Arc<RawFrame>, corners: Option<Corners>, jpeg: Option<Arc<Vec<u8>>>) -> Self {
         let plane = match corners {
             Some(c) => {
                 let (w, h) = (f64::from(frame.width), f64::from(frame.height));
@@ -53,7 +63,7 @@ impl Shot {
             },
         };
         let found = plane.and_then(|p| read(&frame, &p).ok_or(ChartStatus::NotFound));
-        Shot { frame, found }
+        Shot { frame, found, jpeg }
     }
 }
 
@@ -67,6 +77,11 @@ pub struct Taken {
     pub values: Values,
     /// The picture it was read in; `None` when there was none.
     pub jpeg: Option<Arc<Vec<u8>>>,
+}
+
+/// Whether a reading that began at `at` still runs. A clock that stepped back ends it as well.
+fn runs(at: u64, now_ms: u64) -> bool {
+    now_ms.checked_sub(at).is_some_and(|ms| ms < TIMEOUT_MS)
 }
 
 #[derive(Default)]
@@ -135,7 +150,7 @@ impl ChartWatch {
         };
         let shots = shots
             .into_iter()
-            .map(|s| Shot::of(s.frame, Some(corners)))
+            .map(|s| Shot::of(s.frame, Some(corners), s.jpeg))
             .collect();
         if let Some(s) = self.lock().get_mut(cam).filter(|s| s.round == round) {
             s.shots = shots;
@@ -148,21 +163,25 @@ impl ChartWatch {
         self.lock()
             .get(cam)
             .and_then(|s| s.since_ms)
-            .is_some_and(|at| at <= now_ms && now_ms - at < TIMEOUT_MS)
+            .is_some_and(|at| runs(at, now_ms))
     }
 
     /// The preview worker offers a frame of `cam`.
     pub fn look(&self, cam: &str, frame: &RawFrame, now_ms: u64) {
-        if !self.reading(cam, now_ms) || !frame.is_valid() {
+        if !frame.is_valid() {
             return;
         }
-        let (round, corners) = match self.lock().get(cam) {
-            Some(s) if s.since_ms.is_some_and(|at| now_ms - at >= SETTLE_MS) => {
-                (s.round, s.corners)
-            }
-            _ => return,
+        let settled = |s: &&Session| {
+            let since = s.since_ms.and_then(|at| now_ms.checked_sub(at));
+            since.is_some_and(|ms| (SETTLE_MS..TIMEOUT_MS).contains(&ms))
         };
-        let shot = Shot::of(Arc::new(frame.clone()), corners);
+        let due = self
+            .lock()
+            .get(cam)
+            .filter(settled)
+            .map(|s| (s.round, s.corners));
+        let Some((round, corners)) = due else { return };
+        let shot = Shot::new(frame, corners);
         let mut all = self.lock();
         let Some(s) = all
             .get_mut(cam)
@@ -186,8 +205,7 @@ impl ChartWatch {
             return Now::Idle;
         };
         if let Some(at) = s.since_ms {
-            // A clock that stepped back ends the reading as well.
-            if at <= now_ms && now_ms - at < TIMEOUT_MS {
+            if runs(at, now_ms) {
                 return Now::Running(s.shots.len());
             }
             s.finish(now_ms);
@@ -196,9 +214,12 @@ impl ChartWatch {
         taken.map_or(Now::Idle, Now::Done)
     }
 
-    /// Drops the pictures nobody pointed at.
+    /// Ends the readings whose time is over and drops the pictures nobody pointed at.
     pub fn expire(&self, now_ms: u64) {
         for s in self.lock().values_mut() {
+            if s.since_ms.is_some_and(|at| !runs(at, now_ms)) {
+                s.finish(now_ms);
+            }
             let old = |t: &Taken| now_ms.saturating_sub(t.at_ms) >= KEEP_MS;
             if s.since_ms.is_none() && s.taken.as_ref().is_none_or(old) {
                 s.shots.clear();
@@ -243,7 +264,7 @@ impl Session {
         self.taken = Some(Taken {
             at_ms: now_ms,
             corners: shown.and_then(|s| Some(s.found.as_ref().ok()?.corners())),
-            jpeg: shown.and_then(|s| encode_jpeg(&s.frame, JPEG_QUALITY).ok().map(Arc::new)),
+            jpeg: shown.and_then(|s| s.jpeg.clone()),
             values: self.values.clone(),
             result,
         });

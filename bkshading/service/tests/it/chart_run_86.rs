@@ -25,7 +25,7 @@ use bkshading::preview::PreviewConfig;
 use bkshading::registry::RelayRegistry;
 use bkshading::tally::TallyState;
 use bkshading_proto::chart::{ChartRead, ChartReport, ChartRole, ChartStatus};
-use bkshading_proto::grade::{GradeEvent, GradePress, GradePut, GradeRefusal};
+use bkshading_proto::grade::{GradeEvent, GradeMode, GradePress, GradePut, GradeRefusal};
 use serde_json::{json, Value};
 
 use crate::chart_pictures::{Behind, Body, Picture, Pose};
@@ -331,6 +331,22 @@ async fn a_reference_that_changed_has_to_be_read_again() {
     assert_eq!(rig.report(1).role, ChartRole::First);
 }
 
+/// Somebody else chooses another reference while the write is under way.
+#[tokio::test]
+async fn a_match_to_a_reference_that_is_gone_is_not_stored() {
+    let mut rig = Rig::new().await;
+    rig.with_reference().await;
+    rig.read(2).await;
+    let store = rig.state.chart.clone();
+    *rig.relays[1].during.lock().unwrap() = Some(Box::new(move || {
+        store.change(|doc| doc.forget("cam1")).unwrap();
+    }));
+    rig.apply(2, false).await.unwrap();
+    assert_eq!(rig.relays[1].written(), 1);
+    let r = rig.report(2);
+    assert!(r.matched.is_none() && r.undo && r.role == ChartRole::First);
+}
+
 #[tokio::test]
 async fn a_camera_the_relay_does_not_reach_is_not_matched() {
     let mut rig = Rig::new().await;
@@ -354,7 +370,24 @@ async fn a_camera_that_is_right_already_is_kept_as_matched_without_a_write() {
     rig.program(2);
     rig.apply(2, false).await.unwrap();
     assert_eq!(rig.relays[1].written(), 0);
-    assert!(rig.report(2).matched.is_some());
+    let r = rig.report(2);
+    assert!(r.matched.is_some() && r.fits && !r.keeps, "it is stored");
+    // Somebody finds a better setting by hand: the match can be renewed.
+    rig.program(7);
+    rig.relays[1].turn_kelvin(4400);
+    rig.poll().await;
+    let r = rig.read(2).await;
+    assert!(r.proposal.is_empty() && r.fits && r.keeps, "{r:?}");
+    let old = rig.state.chart.offset("cam2").unwrap().mired;
+    rig.apply(2, false).await.unwrap();
+    assert!((rig.state.chart.offset("cam2").unwrap().mired - old).abs() > 3.0);
+    // The way back leads one press back.
+    run::undo(&rig.state, &rig.cam(2), false, rig.now)
+        .await
+        .unwrap();
+    assert_eq!(rig.state.chart.offset("cam2").unwrap().mired, old);
+    run::forget(&rig.state, "cam2", "test").await.unwrap();
+    rig.apply(2, false).await.unwrap();
     run::undo(&rig.state, &rig.cam(2), false, rig.now)
         .await
         .unwrap();
@@ -375,6 +408,26 @@ async fn the_first_camera_gets_neutral_greys_only() {
     rig.apply(1, false).await.unwrap();
     let r = rig.report(1);
     assert!(r.matched.is_none() && r.undo && r.role == ChartRole::First);
+    // It becomes the reference, and what it had before can still be taken back, also after that is
+    // cancelled.
+    rig.read(1).await;
+    run::reference(&rig.state, "cam1", "test", rig.now)
+        .await
+        .unwrap();
+    assert!(rig.report(1).undo);
+    run::forget(&rig.state, "cam1", "test").await.unwrap();
+    assert_eq!(rig.report(1).role, ChartRole::First);
+    // Not while the automatic mode writes there.
+    let mode = |mode| rig.state.grade.store.update("cam1", |c| c.mode = mode);
+    mode(GradeMode::Auto);
+    assert!(!rig.report(1).undo);
+    let done = run::undo(&rig.state, &rig.cam(1), false, rig.now).await;
+    assert_eq!(done, Err(GradeRefusal::NothingToDo));
+    mode(GradeMode::Off);
+    run::undo(&rig.state, &rig.cam(1), false, rig.now)
+        .await
+        .unwrap();
+    assert_eq!(rig.values(1).get(KELVIN), Some(4500.0));
 }
 
 #[tokio::test]
@@ -559,10 +612,19 @@ fn a_reading_takes_a_few_pictures_and_ends() {
     assert_eq!(taken.result, Err(ChartStatus::NotFound));
     assert!(watch.has_shots("cam1", end + 4_000));
     assert!(!watch.has_shots("cam1", end + 5_000 + KEEP_MS));
+
+    // The pictures stop and nobody asks any more: the clean-up ends the reading as well.
+    let last = end + 10_000 + KEEP_MS;
+    watch.start("cam1", Values::default(), None, last);
+    watch.look("cam1", &empty, last + SETTLE_MS);
+    watch.expire(last + TIMEOUT_MS + KEEP_MS);
+    watch.expire(last + TIMEOUT_MS + 2 * KEEP_MS);
+    assert!(!watch.has_shots("cam1", last + TIMEOUT_MS + KEEP_MS));
 }
 
-/// A source that says which size it was asked for.
+/// A source that says which size it was asked for. Once the full one is given back nobody watches.
 struct Sized {
+    store: PreviewStore,
     full: bool,
     asked: Vec<bool>,
     frames: [RawFrame; 2],
@@ -582,6 +644,9 @@ impl PreviewSource for Sized {
         std::thread::sleep(Duration::from_millis(20));
         anyhow::ensure!(self.left > 0, "over");
         self.left -= 1;
+        if self.asked == [true, false] {
+            self.store.set_suspended(true);
+        }
         Ok(keep().then(|| self.frames[usize::from(self.full)].clone()))
     }
 
@@ -601,7 +666,7 @@ fn the_full_picture_is_asked_for_only_while_a_chart_is_read() {
         ..on_stage()
     };
     let frames = [on_stage().draw(), large.draw()];
-    let store = PreviewStore::on_demand(10_000);
+    let store = PreviewStore::on_demand(600_000);
     let now = wall_clock_ms();
     assert_eq!(store.demand("cam1", now), Demand::Nobody);
     store.chart().start("cam1", Values::default(), None, now);
@@ -612,6 +677,7 @@ fn the_full_picture_is_asked_for_only_while_a_chart_is_read() {
     store.set_suspended(false);
     store.viewer_seen(now);
     let mut source = Sized {
+        store: store.clone(),
         full: false,
         asked: Vec::new(),
         frames,
@@ -621,20 +687,8 @@ fn the_full_picture_is_asked_for_only_while_a_chart_is_read() {
         fps: 5.0,
         ..PreviewConfig::default()
     };
-    let end = std::thread::spawn({
-        let store = store.clone();
-        move || {
-            // Until the reading is over and a while longer, then nobody watches.
-            while store.chart().reading("cam1", wall_clock_ms()) {
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            std::thread::sleep(Duration::from_millis(300));
-            store.set_suspended(true);
-        }
-    });
     let (mut decim, mut trouble) = (Decimator::new(cfg.fps), RepeatGate::default());
     let session = run_source("cam1", &mut source, &cfg, &store, &mut decim, &mut trouble);
-    end.join().unwrap();
     assert!(session.parked, "{}", session.error);
     assert_eq!(
         source.asked,

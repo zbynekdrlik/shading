@@ -124,7 +124,7 @@ test("one camera becomes the reference, the other is matched to it, checked and 
   await expect(role(page, "chart")).toHaveCount(1);
   await measure(page);
   await status(page, "read");
-  await expect(role(page, "chart-headline")).toHaveText("Farby sú oproti Cam 1 zreteľne iné.");
+  await expect(role(page, "chart-headline")).toHaveText("Farby sú zreteľne iné než na Cam 1.");
   await expect(role(page, "chart-proposal")).toContainText("Biela: Kelvin 5600 →");
   expect((await role(page, "chart").boundingBox()).height).toBe(height);
   await page.screenshot({ path: process.env.CHART_SHOT || info.outputPath("chart.png") });
@@ -149,7 +149,7 @@ test("one camera becomes the reference, the other is matched to it, checked and 
     await status(page, "changed");
   }
   await expect(role(page, "chart-next")).toHaveText("Hotovo, netreba nič meniť. Pokračuj ďalšou kamerou.");
-  await expect(role(page, "chart-headline")).toHaveText(/ (takmer rovnaké|veľmi podobné)\.$/);
+  await expect(role(page, "chart-headline")).toHaveText(/^Farby sú (takmer rovnaké|veľmi podobné) ako na Cam 1\.$/);
   const now = await relay(request, "cam2");
   // Four steps of 50 K: less than an eye tells side by side.
   expect(Math.abs(1e6 / now.kelvin - 1e6 / 4500)).toBeLessThan(10);
@@ -247,6 +247,8 @@ test("on air and before another reference it asks first, the sheets replace each
   await opener(page, "cam2").click();
   await expect(role(page, "skin")).toHaveCount(0);
   await role(page, "chart-forget").click();
+  await expect(role(page, "chart-question")).toContainText("Všetky kamery");
+  await role(page, "chart-confirm").click();
   await expect(role(page, "chart-state")).toHaveText("Vzor zatiaľ nie je.");
   await page.keyboard.press("Escape");
   await expect(role(page, "chart")).toHaveCount(0);
@@ -258,7 +260,8 @@ test("on a phone it fits without sideways scrolling and no text moves the button
   const gate = consoleGate(page);
   await page.setViewportSize({ width: 390, height: 844 });
   await setBalance(request, "cam1", 5600, 10);
-  play(request, {}, { cam1: ONE });
+  const pictures = { cam1: ONE };
+  play(request, {}, pictures);
   await page.goto(`${SVC}/`);
   await waitForApp(page);
   await seen(page, "cam1", 5600, 10);
@@ -275,9 +278,13 @@ test("on a phone it fits without sideways scrolling and no text moves the button
     expect(box.x >= 0 && box.x + box.width <= 390, r).toBe(true);
     expect(box.height, r).toBeGreaterThanOrEqual(40);
   }
-  // The longest texts fit into their place.
-  for (const word of ["reading", "read"]) {
-    if (word === "reading") await measure(page);
+  // No status moves the buttons, and these texts need no scrolling, not-found the longest of them.
+  for (const word of ["reading", "read", "not-found"]) {
+    if (word === "not-found") {
+      delete pictures.cam1;
+      await page.waitForTimeout(1500);
+    }
+    if (word !== "read") await role(page, "chart-read").click();
     await status(page, word);
     expect(await at("chart-read")).toBe(buttons);
     const over = await role(page, "chart-next").evaluate((el) => {

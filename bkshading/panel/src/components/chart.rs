@@ -13,12 +13,13 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 
 use crate::behave::chart::{
-    css, headline, next_step, note, outline as outline_of, pointing, proposal_lines,
-    reference_question, refusal_text, state_text, APPLY_TEXT, ASK_MS, CLEAR_TEXT,
-    FORGET_REFERENCE_TEXT, FORGET_REFERENCE_TITLE, FORGET_TEXT, FORGET_TITLE, PATCHES_NOTE,
-    PATCHES_OWN, PATCHES_SAMPLE, PICTURE_ALT, READ_TEXT, REFERENCE_TEXT, TITLE, UNDO_TEXT,
+    css, forget_question, headline, next_step, note, outline as outline_of, pointing,
+    proposal_lines, reference_question, refusal_text, state_text, yes_text, APPLY_TEXT, ASK_MS,
+    CLEAR_TEXT, FORGET_REFERENCE_TEXT, FORGET_REFERENCE_TITLE, FORGET_TEXT, FORGET_TITLE,
+    PATCHES_NOTE, PATCHES_OWN, PATCHES_SAMPLE, PICTURE_ALT, READ_TEXT, REFERENCE_TEXT, TITLE,
+    UNDO_TEXT,
 };
-use crate::behave::grade::{question, CANCEL_TEXT, CONFIRM_TEXT};
+use crate::behave::grade::{question, CANCEL_TEXT};
 use crate::behave::skin::{day_text, NO_ANSWER};
 use crate::components::color::focus;
 use crate::store::grade_io::Failure;
@@ -207,6 +208,10 @@ fn Sheet(id: String) -> impl IntoView {
             None => press("reference", GradePress::default()),
         }
     };
+    let forget = move |_| match report.with_untracked(|r| forget_question(r.as_ref()?)) {
+        Some(q) => pending.set(Some(("forget", GradePress::default(), q))),
+        None => press("forget", GradePress::default()),
+    };
     // What is on the screen now, whatever happens while it asks.
     let apply = move |_| {
         let proposal = report.with_untracked(|r| r.as_ref().map(|r| r.proposal.clone()));
@@ -271,7 +276,7 @@ fn Sheet(id: String) -> impl IntoView {
                         class="sapply"
                         data-role="chart-apply"
                         disabled=move || busy.get() || !has(|r| {
-                            !r.proposal.is_empty() || (r.keeps && r.matched.is_none())
+                            !r.proposal.is_empty() || r.keeps
                         })
                         on:click=apply
                     >
@@ -306,11 +311,7 @@ fn Sheet(id: String) -> impl IntoView {
                             press(what, GradePress { confirm: true, ..p })
                         }
                     >
-                        {move || if pending.with(|p| p.as_ref().is_some_and(|p| p.0 == "reference")) {
-                            "Áno, zmeniť"
-                        } else {
-                            CONFIRM_TEXT
-                        }}
+                        {move || yes_text(pending.with(|p| p.as_ref().map_or("", |p| p.0)))}
                     </button>
                     <button type="button" data-role="chart-cancel" on:click=move |_| pending.set(None)>
                         {CANCEL_TEXT}
@@ -323,7 +324,7 @@ fn Sheet(id: String) -> impl IntoView {
                         data-role="chart-forget"
                         title=move || if is_reference() { FORGET_REFERENCE_TITLE } else { FORGET_TITLE }
                         disabled=move || busy.get() || !(is_reference() || has(|r| r.matched.is_some()))
-                        on:click=move |_| press("forget", GradePress::default())
+                        on:click=forget
                     >
                         {move || if is_reference() { FORGET_REFERENCE_TEXT } else { FORGET_TEXT }}
                     </button>

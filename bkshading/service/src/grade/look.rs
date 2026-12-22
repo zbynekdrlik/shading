@@ -7,7 +7,7 @@
 //! A camera matched with the colour chart (shading#86) has an [`Offset`]: what it needs beside the
 //! look to show the same as the reference camera. The look itself stays one for all cameras.
 
-use bkshading_proto::color::SATURATION_RANGE;
+use bkshading_proto::color::{READ_BACK_EPS, SATURATION_RANGE};
 use bkshading_proto::grade::{LookView, FILM_WARM, MAX_LOOK_NAME, NATURAL};
 use bkshading_proto::mapping::{KELVIN_MAX_FALLBACK, KELVIN_MIN_FALLBACK, TINT_RANGE};
 use bkshading_proto::skin::{SkinColor, SkinReading, WhiteBalance};
@@ -90,6 +90,27 @@ impl Offset {
             wheels,
             saturation,
         })
+    }
+
+    /// The part that acts on a camera whose corrector does not.
+    pub fn balance_only(self) -> Offset {
+        Offset {
+            wheels: Values::default(),
+            saturation: 1.0,
+            ..self
+        }
+    }
+
+    /// Whether both say the same, apart from what a camera rounds.
+    pub fn same(&self, other: &Offset) -> bool {
+        let keys = self.wheels.iter().chain(other.wheels.iter());
+        let wheel = |o: &Offset, key: &str| o.wheels.get(key).unwrap_or(0.0);
+        (self.mired - other.mired).abs() < 1.5
+            && (self.tint - other.tint).abs() < 0.75
+            && (self.saturation - other.saturation).abs() < 2.0 * READ_BACK_EPS
+            && keys
+                .map(|(key, _)| key)
+                .all(|key| (wheel(self, key) - wheel(other, key)).abs() < 2.0 * READ_BACK_EPS)
     }
 
     /// `balance` and `corrector` with this offset on (`way` 1) or taken off again (-1).

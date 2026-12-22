@@ -6,9 +6,12 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
 use bkshading::aggregator::Aggregator;
+use bkshading::chart::store::{CameraChart, Match};
 use bkshading::config::{CameraConfig, ServiceConfig};
+use bkshading::grade::look::Offset;
 use bkshading::grade::run::{apply, tick, Grader, RETRY_MS};
 use bkshading::grade::store::GradeStore;
+use bkshading::grade::values::{Values, KELVIN, TINT};
 use bkshading::http::{router, AppState};
 use bkshading::layout::LayoutStore;
 use bkshading::power::ServicePower;
@@ -22,6 +25,7 @@ use bkshading::registry::RelayRegistry;
 use bkshading::skin::detector::Face;
 use bkshading::skin::watch::Seen;
 use bkshading::tally::TallyState;
+use bkshading_proto::chart::ChartError;
 use bkshading_proto::color::{ColorState, Contrast, Wheel};
 use bkshading_proto::grade::{
     GradeEvent, GradeMode, GradeRefusal, GradeReport, GradeStatus, Picture,
@@ -45,7 +49,7 @@ pub struct Relay {
     /// Somebody else's kelvin, written right behind the next write and in its answer already.
     newer: Arc<Mutex<Option<i64>>>,
     /// Runs at the next write.
-    during: Arc<Mutex<Option<During>>>,
+    pub during: Arc<Mutex<Option<During>>>,
 }
 
 fn camera(kelvin: i64, raw: bool) -> RelayState {
@@ -346,6 +350,13 @@ impl Rig {
             obs_connected: true,
         }));
     }
+}
+
+fn camera_values(kelvin: i64) -> Values {
+    let mut v = Values::default();
+    v.set(KELVIN, kelvin as f64);
+    v.set(TINT, 0.0);
+    v
 }
 
 fn error(word: &str) -> Value {
@@ -885,6 +896,54 @@ async fn the_routes_refuse_with_a_word() {
         (report.mode, report.look.as_str()),
         (GradeMode::Propose, "film-warm")
     );
+}
+
+/// shading#86: every camera gets a saved look, so what only the matched camera needs is taken off;
+/// its wheels only while they act.
+#[tokio::test]
+async fn a_look_saved_on_a_matched_camera_is_without_its_own_part() {
+    for raw in [true, false] {
+        let mut rig = Rig::new(4500, raw, "", Grader::default()).await;
+        let mut offset = Offset::between(&camera_values(4500), &camera_values(4000)).unwrap();
+        offset.wheels.set("gain.red", 0.05);
+        offset.saturation = 1.2;
+        let expected = 1e6 / (1e6 / 4500.0 - offset.mired);
+        let matched = Match {
+            reference: "cam2".into(),
+            saved_ms: 1,
+            expected: ChartError {
+                mean: 1.0,
+                worst: 2.0,
+            },
+            offset,
+        };
+        let one = CameraChart {
+            matched: Some(matched),
+            before: None,
+        };
+        rig.state
+            .chart
+            .change(|doc| drop(doc.cameras.insert("cam1".into(), one)))
+            .unwrap();
+        rig.set(json!({ "mode": "propose" })).await;
+        rig.now = wall_clock_ms() - 8_000;
+        rig.watched(7).await;
+        let body = json!({ "camera": "cam1" });
+        rig.call("PUT", "/api/looks/A", body).await;
+        let look = rig.state.grade.store.doc().look("A").unwrap();
+        assert!((look.balance.kelvin as f64 - expected).abs() <= 50.0);
+        let has = rig.relay.state.lock().unwrap().color;
+        let red = has.unwrap().gain.unwrap().red;
+        let (gain, saturation) = (
+            look.corrector.get("gain.red").unwrap(),
+            look.corrector.get("saturation").unwrap(),
+        );
+        if raw {
+            assert!((gain - (red - 0.05)).abs() < 1e-6 && saturation < 0.95);
+        } else {
+            assert_eq!((gain, saturation), (1.0, 1.0));
+        }
+    }
 }
 
 #[tokio::test]

@@ -1069,9 +1069,10 @@ goes onto one camera, all, or the cameras selected on the cards, each camera get
   simulation 2.0 to 2.7 mean Delta E stay for a strongly different sensor; the panel then says it gets no
   nearer. That is the limit of the corrector, not a fault of the solver.
 - **What the full picture costs:** camera-box senders serve no proxy (see the preview section), so where a
-  preview runs the full stream runs already; a reading then costs five searches of one core (1080p,
-  busy stage: 0.6 to 1.7 s each in a DEBUG build on dev1; not measured in release) in the preview worker's thread and up to 31 MB for 2 minutes when
-  nothing was found. With a sender that has a proxy the receiver is reopened twice, at most 15 s.
+  preview runs the full stream runs already. A reading adds five searches on one core in the preview
+  worker's thread (1080p, busy stage: 0.6 to 1.7 s each in a DEBUG build on dev1, not measured in release),
+  about 85 MB while the finer second pass runs, and up to 31 MB for 2 minutes when nothing was found.
+  With a sender that has a proxy the receiver is reopened twice, at most 15 s.
 - `ChartWatch` is not the demand of the skin helper: only a press of "read" starts it, nothing polls it alive.
 - A camera on `auto` keeps moving its colours, so its reading goes `changed`; the panel says to stop it.
 - Tests draw their charts (`tests/it/chart_pictures/mod.rs`, `tests/e2e/chart.spec.js`). Never commit a photo

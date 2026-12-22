@@ -909,7 +909,7 @@ UseDomains=no
   - `GET /api/cameras/<id>/chart` -> `{status, role: "first"|"reference"|"other", taken, needed, takenMs?,
     corners?: [[x, y] x 4], patches?: [[r, g, b] x 24], goal?: [...], ignored?: [patch], reference?:
     {camera, takenMs}, referenceMoved, error?: {mean, worst}, expected?: {mean, worst}, proposal?: [{key,
-    from, to}], limited, advice?: "more-light"|"less-light", keeps, match?: {reference, savedMs,
+    from, to}], limited, advice?: "more-light"|"less-light", fits, keeps, match?: {reference, savedMs,
     expected}, undo, automatic, onAir, corrector}`. `status`: `idle`, `reading`, `read`, `changed` (the
     camera's values are others now), `no-picture`, `not-found`, `not-a-chart`, `several`, `too-small`,
     `tilted`, `overexposed`, `too-dark`, `uneven-light`, `covered`, `moving`. Errors are CIE 1976 Delta E;
@@ -919,7 +919,9 @@ UseDomains=no
     middles of the four corner patches, any order) the pictures of the last reading are read there.
   - `POST /api/cameras/<id>/chart/reference|apply|undo|forget {"confirm"?, "proposal"?}` -> the same report.
     `apply` and `undo` need `confirm: true` on air, as with the grader; `apply` carries the proposal that
-    was on the screen. `forget` on the reference camera forgets every match.
+    was on the screen. `forget` on the reference camera forgets every match; the way back stays. `fits` = near enough
+    with nothing to write; `keeps` = and `apply` would store that as the match. `undo` is refused while the
+    grader is on `auto`.
   - A refusal is 200 `{"error": <word>}` with the grader's words. A write appears in the grader's log as
     `event: "matched"` (new) or `undone`.
   - A match is an offset the grader puts under every look of that camera.

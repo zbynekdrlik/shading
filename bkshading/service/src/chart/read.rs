@@ -177,10 +177,14 @@ pub fn judge(frames: &[FrameRead]) -> Result<Reading, ChartStatus> {
     let like = likeness(&patches).ok_or(ChartStatus::NotFound)?;
     // A finger is about as bright as a grey patch, but the greys keep one colour.
     let coloured = |i: &usize| {
+        // A white one at its end has lost that colour.
+        let near = [i.wrapping_sub(1), i + 1];
+        let near: Vec<usize> = near.into_iter().filter(|n| !clipped.contains(n)).collect();
         (WHITE + 1..BLACK).contains(i)
             && [0, 2].iter().any(|c| {
                 let own = |i: usize| patches[i][*c] - patches[i][1];
-                (own(*i) - (own(i - 1) + own(i + 1)) / 2.0).abs() > GREY
+                let theirs: f64 = near.iter().map(|n| own(*n)).sum();
+                (own(*i) - theirs / near.len().max(1) as f64).abs() > GREY
             })
     };
     let odd = |i: &usize| like.wrong.contains(i) || coloured(i) || most(|p| !p.even, *i);

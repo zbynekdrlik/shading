@@ -163,4 +163,14 @@ fn what_does_not_spoil_it_is_left_out() {
         ..usual()
     };
     assert_eq!(reading(&white).unwrap().ignored, [18]);
+    // Also with a much too cold balance: the white one has lost that colour, the grey beside it not.
+    let cold = Picture {
+        camera: Camera {
+            balance: [0.8, 1.0, 1.4],
+            exposure: 1.05,
+            ..Camera::plain()
+        },
+        ..usual()
+    };
+    assert_eq!(reading(&cold).map(|r| r.ignored), Ok(vec![18]));
 }

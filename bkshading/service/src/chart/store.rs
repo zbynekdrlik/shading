@@ -77,18 +77,39 @@ impl ChartDoc {
     /// `reference` replaces the old one. Another camera makes the other matches void: they say how
     /// far each camera is from the old one.
     pub fn set_reference(&mut self, reference: Reference) {
-        if self.reference.as_ref().map(|r| &r.camera) != Some(&reference.camera) {
-            self.cameras.clear();
-        }
         self.reference = Some(reference);
+        self.drop_void();
     }
 
-    /// Forgets camera `id`'s match, or everything when it is the reference.
+    /// Forgets camera `id`'s match, or every one when it is the reference. The way back stays: it
+    /// is about the camera's values.
     pub fn forget(&mut self, id: &str) {
         if self.reference.as_ref().is_some_and(|r| r.camera == id) {
-            *self = ChartDoc::default();
+            self.reference = None;
         }
-        self.cameras.remove(id);
+        if let Some(c) = self.cameras.get_mut(id) {
+            c.matched = None;
+            if let Some(b) = &mut c.before {
+                b.matched = None;
+            }
+        }
+        self.drop_void();
+    }
+
+    /// Drops the matches to a reference that is none any more.
+    pub fn drop_void(&mut self) {
+        let of = self.reference.as_ref().map(|r| r.camera.clone());
+        let void = |m: &Option<Match>| m.as_ref().map(|m| &m.reference) != of.as_ref();
+        for (id, c) in &mut self.cameras {
+            if void(&c.matched) || Some(id) == of.as_ref() {
+                c.matched = None;
+            }
+            if let Some(b) = c.before.as_mut().filter(|b| void(&b.matched)) {
+                b.matched = None;
+            }
+        }
+        self.cameras
+            .retain(|_, c| c.matched.is_some() || c.before.is_some());
     }
 }
 

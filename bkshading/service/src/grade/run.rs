@@ -720,8 +720,8 @@ pub async fn stop(
     saved.then_some(()).ok_or(GradeRefusal::Write)
 }
 
-/// From the camera's values to the look's own (with the camera's `offset`), also those that `now` shows as right already: it may
-/// be an old reading. The corrector only where it acts.
+/// From the camera's values to the look's own (with the camera's `offset`), also those that `now`
+/// shows as right already: it may be an old reading. The corrector only where it acts.
 pub fn restore(
     look: &Look,
     strength: u8,
@@ -763,7 +763,8 @@ pub async fn save_look(
     let values = Values::of(&relay);
     // Wheels that do not act are no part of the picture somebody liked.
     let mut corrector = neutral();
-    if corrector_acts(&values) == Some(true) {
+    let acts = corrector_acts(&values) == Some(true);
+    if acts {
         for (key, _) in neutral().iter() {
             if let Some(v) = values.get(key) {
                 corrector.set(key, v);
@@ -780,7 +781,9 @@ pub async fn save_look(
         black: picture.black,
     };
     // Every camera gets this look, so what only this one needs is no part of it.
-    let look = look.without(state.chart.offset(&cam.id).as_ref());
+    let offset = state.chart.offset(&cam.id);
+    let offset = offset.map(|o| if acts { o } else { o.balance_only() });
+    let look = look.without(offset.as_ref());
     tracing::info!(by, ?look, "grader: look saved");
     let store = state.grade.store.clone();
     blocking(move || store.change(|doc| doc.save_look(look))).await?;
