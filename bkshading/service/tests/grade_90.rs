@@ -670,18 +670,24 @@ fn what_everybody_needs_is_corrected_also_while_it_changes() {
 
 #[test]
 fn a_light_that_fades_for_a_minute_is_followed_in_the_end() {
-    for (mireds, seconds) in [(30.0, 60), (30.0, 75), (30.0, 90), (20.0, 60), (30.0, 180)] {
+    let fades = [(30.0, 60), (30.0, 75), (30.0, 90), (20.0, 60), (30.0, 180)];
+    for ((mireds, seconds), on_air) in fades.into_iter().flat_map(|f| [(f, true), (f, false)]) {
         let mut sim = Sim::new(&film_warm(), 4500.0);
-        sim.run(&Scene::usual(), true, 900);
+        sim.run(&Scene::usual(), on_air, 900);
         let light = |part: f64| Scene {
             light_mired: mireds * part,
             ..Scene::usual()
         };
         for s in 0..seconds {
-            sim.second(&light(s as f64 / seconds as f64), true);
+            sim.second(&light(s as f64 / seconds as f64), on_air);
         }
-        sim.run(&light(1.0), true, 1200);
+        sim.run(&light(1.0), on_air, 1200);
         sim.assert_in_look(&light(1.0), "after the fade");
+        assert_ne!(
+            sim.last.status,
+            GradeStatus::NotHelping,
+            "it says what it is"
+        );
     }
 }
 

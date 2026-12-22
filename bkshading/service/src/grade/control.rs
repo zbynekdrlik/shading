@@ -209,6 +209,11 @@ impl Stage {
             self.frozen = None;
             self.thawed = true;
         }
+        // Near enough: that it stopped is no news any more.
+        if self.frozen.is_some() && error <= band.start {
+            *self = Stage::default();
+            return false;
+        }
         self.frozen.is_none()
     }
 

@@ -719,20 +719,31 @@ async fn the_routes_refuse_with_a_word() {
 #[tokio::test]
 async fn a_zoom_that_moves_the_f_number_is_no_hand() {
     let mut rig = Rig::new(4500, true, TALLY, Grader::default()).await;
-    let lens = |rig: &Rig, av: f64, mm: i64| {
+    let lens = |rig: &Rig, av: f64, mm: Option<i64>| {
         let mut s = rig.relay.state.lock().unwrap();
         s.params.aperture_av = Some(av);
-        s.params.focal_mm = Some(mm);
+        s.params.focal_mm = mm;
     };
-    lens(&rig, 4.1, 24);
+    lens(&rig, 4.1, Some(24));
     rig.poll().await;
     rig.set(json!({ "mode": "auto" })).await;
     rig.run(30).await;
-    lens(&rig, 4.4, 108);
-    rig.poll().await;
-    rig.run(3).await;
-    assert_ne!(rig.report().await.status, GradeStatus::Paused);
-    lens(&rig, 5.2, 108);
+    for (av, mm, looks) in [
+        (4.4, Some(108), 20),
+        // The f-number was read before the zoom moved it.
+        (4.4, Some(24), 3),
+        (4.1, Some(24), 20),
+        // The focal length was not read once.
+        (4.4, None, 3),
+        (4.4, Some(108), 20),
+    ] {
+        lens(&rig, av, mm);
+        rig.poll().await;
+        rig.run(looks).await;
+        let paused = rig.report().await.paused_by;
+        assert!(paused.is_empty(), "f {av} at {mm:?}: {paused:?}");
+    }
+    lens(&rig, 5.2, Some(108));
     rig.poll().await;
     rig.run(3).await;
     assert_eq!(rig.report().await.paused_by, ["aperture"]);

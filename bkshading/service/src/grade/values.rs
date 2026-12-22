@@ -211,7 +211,13 @@ pub fn request(changes: &[GradeChange]) -> SetRequest {
 pub struct Known {
     pub now: Values,
     pub sent: Values,
+    /// So many more looks may find an f-number that a zoom has moved.
+    pub zoom: u8,
 }
+
+/// The relay reads the f-number before the focal length, so the one of the old zoom can come with
+/// the new focal length. The next reading of the camera is well within these looks (one a second).
+const ZOOM_LOOKS: u8 = 15;
 
 impl Known {
     /// Compares what the camera reports with what it should have. The keys somebody else changed;
@@ -219,15 +225,24 @@ impl Known {
     pub fn foreign(&mut self, reported: &Values) -> Vec<String> {
         let mut foreign = Vec::new();
         let focal = self.now.get(FOCAL).zip(reported.get(FOCAL));
-        let zooming = focal.is_some_and(|(a, b)| !same(FOCAL, a, b));
+        self.zoom = if focal.is_some_and(|(a, b)| !same(FOCAL, a, b)) {
+            ZOOM_LOOKS
+        } else {
+            self.zoom.saturating_sub(1)
+        };
+        // The focal length was not read this time: the f-number is judged with the next one.
+        let unsure = self.now.get(FOCAL).is_some() && reported.get(FOCAL).is_none();
         for (key, v) in reported.iter() {
             let known = self.now.get(key);
             if known.is_some_and(|k| same(key, k, v)) {
                 continue;
             }
+            if key == APERTURE && unsure {
+                continue;
+            }
             let ours = self.sent.get(key).is_some_and(|s| landed(key, s, v));
             // A lens's f-number may move with its zoom.
-            let zoomed = key == FOCAL || (key == APERTURE && zooming);
+            let zoomed = key == FOCAL || (key == APERTURE && self.zoom > 0);
             if known.is_none() || ours || zoomed {
                 self.now.set(key, v);
             } else {
