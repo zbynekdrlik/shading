@@ -866,7 +866,7 @@ UseDomains=no
   program and with no panel open. It never writes `apertureNorm`, `apertureStep`, `iso`, `shutter`,
   `fps`, `autoWb` or the codec. Every camera is `off` until somebody switches it on.
   - `GET /api/cameras/<id>/grade` -> `{mode: "off"|"propose"|"auto", look, strength: 0..100, status,
-    onAir, corrector: true|false|null, advice?: "more-light"|"less-light"|"clipped", reading?,
+    onAir: true|false|null, corrector: true|false|null, advice?: "more-light"|"less-light"|"clipped", reading?,
     target?: {hue, saturation, brightness}, picture?, proposal?: [{key, from, to}], undo?: [...],
     pausedBy?: [key], log: [{atMs, event, onAir, changes?}]}`. `status`: `off`, `in-look`,
     `correcting`, `proposal`, `at-limit`, `not-helping`, `paused`, `measuring`, `changing`,
@@ -875,21 +875,24 @@ UseDomains=no
     `kelvin`, `tint`, `contrast.adjust`, `contrast.pivot`, `hue`, `saturation`, `lumaMix`,
     `<wheel>.<red|green|blue|luma>`; in `pausedBy` also `aperture`, `iso`, `shutter`, `codec`,
     `color`. `event`: `step`, `applied`, `undone`, `restored`, `paused`, `resumed`, `set`, `failed`.
+    `onAir: null` = the tally cannot tell, and it is treated as on air.
     `picture` = `{black, middle, white, clippedBlack, clippedWhite, saturation, shadows, midtones,
     highlights}`. In `propose` the question is the demand, as with the skin helper.
   - `PUT /api/cameras/<id>/grade {mode?, look?, strength?, resume?}` -> the same report.
-  - `POST /api/cameras/<id>/grade/apply|undo|stop {"confirm": bool}` -> the same report. For a camera
+  - `POST /api/cameras/<id>/grade/apply|undo|stop {"confirm": bool}` -> the same report. `apply` may
+    carry `proposal` (the list that was on the screen); with another one now it is `nothing-to-do`. For a camera
     in program, or when the tally cannot tell that ANOTHER camera is, they need `confirm: true`. `stop`
     switches the grader off before anything else, also when the write of the look is then refused.
   - `GET /api/grade` -> `{cameras: {<id>: {mode, status}}}`, only those not `off`.
   - `GET /api/looks`, `PUT /api/looks/<name> {"camera": <id>}`, `DELETE /api/looks/<name>` ->
-    `{looks: [{name, builtin, camera?, savedAtMs?}]}`. `film-warm` and `natural` are built in.
+    `{looks: [{name, builtin, camera?, savedAtMs?}]}`. `DELETE` with `{"camera": <id>}` moves that camera
+    to `film-warm` first; a look another graded camera uses is `in-use`. `film-warm` and `natural` are built in.
   - A refusal is 200 `{"error": <word>}`: `malformed`, `unknown-look`, `no-preview`, `on-air`,
     `maybe-on-air`, `nothing-to-do`, `not-written`, `no-reading`, `coloured-light`, `no-values`,
     `invalid-name`, `full`, `in-use`, `unknown-camera` (in a body), `too-large`; an unknown camera in
     the address is 404, a failed file write 500 `{"error": "write"}`.
   - Every other write pauses `auto` on that camera: `PUT .../params`, a preset recall, the codec switch,
-    and any change of a value the service reads that is not its own.
+    and any change of a value the service reads that is not its own (an f-number a zoom moved is no hand).
   - A camera on `auto` keeps its preview receiver running with no viewer, one picture per 900 ms.
   - The NEW file `bkshading-grade.json` lives beside `bkshading-presets.json` by the same rule
     (`--grade-file` moves it). For camera-box: one more file in the strih unit's state directory,

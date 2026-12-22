@@ -2,15 +2,17 @@
 //! it is on, what it does and why it waits, the look, its changes and the buttons in place of the
 //! skin helper's. The rules are `behave::grade`, the IO `store::grade_io`.
 
-use bkshading_proto::grade::{GradeMode, GradePut, GradeReport, LookView, MAX_LOOK_NAME};
+use bkshading_proto::grade::{
+    GradeMode, GradePress, GradePut, GradeReport, LookView, MAX_LOOK_NAME,
+};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
 use crate::behave::alerts::clock_text;
 use crate::behave::grade::{
     change_lines, explanation, headline, log_text, look_text, note, question, refusal_text,
-    APPLY_TEXT, CANCEL_TEXT, CONFIRM_TEXT, DELETE_TEXT, EMPTY_LOG, MODES, MODE_LABEL, NAME_HINT,
-    RESUME_TEXT, SAVE_TEXT, SAVE_TITLE, STOP_TEXT, UNDO_TEXT,
+    APPLY_TEXT, CANCEL_TEXT, CONFIRM_TEXT, DELETE_TEXT, DELETE_TITLE, EMPTY_LOG, MODES, MODE_LABEL,
+    NAME_HINT, RESUME_TEXT, SAVE_TEXT, SAVE_TITLE, STOP_TEXT, UNDO_TEXT,
 };
 use crate::behave::skin::NO_ANSWER;
 use crate::components::color::focus;
@@ -27,7 +29,7 @@ pub struct Grading {
     failure: RwSignal<Option<&'static str>>,
     busy: RwSignal<bool>,
     /// A press that waits for "yes, although it is in program", and the question.
-    pending: RwSignal<Option<(&'static str, &'static str)>>,
+    pending: RwSignal<Option<(&'static str, GradePress, &'static str)>>,
     asking: StoredValue<bool>,
 }
 
@@ -121,14 +123,28 @@ impl Grading {
         });
     }
 
-    fn press(self, what: &'static str, confirm: bool) {
+    /// Applies the proposal that is on the screen now, whatever is measured while it asks.
+    fn apply(self) {
+        let shown = self
+            .report
+            .with_untracked(|r| r.as_ref().map(|r| r.proposal.clone()));
+        self.press(
+            "apply",
+            GradePress {
+                proposal: shown.unwrap_or_default(),
+                confirm: false,
+            },
+        );
+    }
+
+    fn press(self, what: &'static str, press: GradePress) {
         self.start();
         spawn_local(async move {
-            let got = grade_io::press(&self.id.get_value(), what, confirm).await;
+            let got = grade_io::press(&self.id.get_value(), what, press.clone()).await;
             if let Err(Some(why)) = &got {
                 if let Some(q) = question(*why) {
                     self.busy.try_set(false);
-                    self.pending.try_set(Some((what, q)));
+                    self.pending.try_set(Some((what, press, q)));
                     // A stop has switched it off already.
                     self.ask();
                     return;
@@ -169,12 +185,14 @@ pub fn GradeModes(g: Grading) -> impl IntoView {
             <div class="seg" role="group" aria-labelledby="grade-mode-label">{modes}</div>
         </div>
         <div class="gask" class:gone=move || g.pending.with(Option::is_none) role="alert">
-            <span data-role="grade-question">{move || g.pending.get().map(|p| p.1).unwrap_or_default()}</span>
+            <span data-role="grade-question">{move || g.pending.get().map(|p| p.2).unwrap_or_default()}</span>
             <button
                 type="button"
                 class="yes"
                 data-role="grade-confirm"
-                on:click=move |_| if let Some((what, _)) = g.pending.get_untracked() { g.press(what, true) }
+                on:click=move |_| if let Some((what, press, _)) = g.pending.get_untracked() {
+                    g.press(what, GradePress { confirm: true, ..press })
+                }
             >
                 {CONFIRM_TEXT}
             </button>
@@ -220,7 +238,7 @@ pub fn GradeDo(g: Grading) -> impl IntoView {
             data-role="grade-apply"
             hidden=auto
             disabled=move || g.busy.get() || !has(|r| !r.proposal.is_empty())
-            on:click=move |_| g.press("apply", false)
+            on:click=move |_| g.apply()
         >
             {APPLY_TEXT}
         </button>
@@ -229,7 +247,7 @@ pub fn GradeDo(g: Grading) -> impl IntoView {
             data-role="grade-undo"
             hidden=auto
             disabled=move || g.busy.get() || !has(|r| !r.undo.is_empty())
-            on:click=move |_| g.press("undo", false)
+            on:click=move |_| g.press("undo", GradePress::default())
         >
             {UNDO_TEXT}
         </button>
@@ -248,7 +266,7 @@ pub fn GradeDo(g: Grading) -> impl IntoView {
             data-role="grade-stop"
             hidden=move || !auto()
             disabled=move || g.busy.get()
-            on:click=move |_| g.press("stop", false)
+            on:click=move |_| g.press("stop", GradePress::default())
         >
             {STOP_TEXT}
         </button>
@@ -291,9 +309,10 @@ pub fn GradeLook(g: Grading) -> impl IntoView {
         let wanted = look();
         g.start();
         spawn_local(async move {
-            let got = grade_io::delete_look(&wanted).await;
+            let got = grade_io::delete_look(&wanted, &g.id.get_value()).await;
             if let Some(looks) = g.done(got) {
                 g.looks.try_set(looks);
+                g.ask();
             }
         });
     };
@@ -372,7 +391,13 @@ pub fn GradeLook(g: Grading) -> impl IntoView {
             >
                 {SAVE_TEXT}
             </button>
-            <button type="button" data-role="grade-look-delete" disabled=move || g.busy.get() || !own() on:click=delete>
+            <button
+                type="button"
+                data-role="grade-look-delete"
+                title=DELETE_TITLE
+                disabled=move || g.busy.get() || !own()
+                on:click=delete
+            >
                 {DELETE_TEXT}
             </button>
         </div>

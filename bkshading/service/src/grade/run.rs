@@ -15,8 +15,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use bkshading_proto::grade::{
-    GradeAdvice, GradeBadge, GradeChange, GradeEvent, GradeMode, GradePut, GradeRefusal,
-    GradeReport, GradeStatus, Picture,
+    GradeAdvice, GradeBadge, GradeChange, GradeEvent, GradeMode, GradePress, GradePut,
+    GradeRefusal, GradeReport, GradeStatus, Picture,
 };
 use bkshading_proto::preset::{has_tally_number, not_applied_of, TallyKnowledge};
 use bkshading_proto::skin::SkinReading;
@@ -61,17 +61,27 @@ pub fn air(id: &str, knowledge: TallyKnowledge, tally: Option<&TallyState>) -> A
     }
 }
 
+impl Air {
+    /// As the wire says it.
+    fn word(self) -> Option<bool> {
+        match self {
+            Air::On => Some(true),
+            Air::Off => Some(false),
+            Air::Unknown => None,
+        }
+    }
+}
+
 fn air_now(state: &AppState, id: &str) -> Air {
     air(id, tally_knowledge(state), state.agg.tally().as_ref())
 }
 
 /// A person's press on a camera: on air only when they said that they know it.
-fn allowed(state: &AppState, id: &str, confirm: bool) -> Result<bool, GradeRefusal> {
+fn allowed(state: &AppState, id: &str, confirm: bool) -> Result<Air, GradeRefusal> {
     match air_now(state, id) {
-        Air::Off => Ok(false),
-        _ if confirm => Ok(true),
-        Air::On => Err(GradeRefusal::OnAir),
-        Air::Unknown => Err(GradeRefusal::MaybeOnAir),
+        Air::On if !confirm => Err(GradeRefusal::OnAir),
+        Air::Unknown if !confirm => Err(GradeRefusal::MaybeOnAir),
+        air => Ok(air),
     }
 }
 
@@ -142,7 +152,7 @@ impl Grader {
             if !c.runs() {
                 return false;
             }
-            c.note(now, GradeEvent::Paused, false, Vec::new());
+            c.note(now, GradeEvent::Paused, None, Vec::new());
             c.paused_by = Some(keys.clone());
             true
         });
@@ -321,7 +331,7 @@ pub async fn tick(state: &AppState, cam: &CameraConfig, now: u64) {
             } else {
                 d.status = GradeStatus::Proposal;
                 let fresh = l.proposal.as_ref().is_some_and(|(from, _, at)| {
-                    *from == values && *at <= now && now - at < PROPOSAL_MS
+                    from.stands(&values) && *at <= now && now - at < PROPOSAL_MS
                 });
                 if !fresh {
                     l.proposal = Some((values.clone(), d.changes.clone(), now));
@@ -356,23 +366,25 @@ async fn automatic_step(
     let _turn = turn.lock().await;
     let go = || {
         // The operator may have cut to this camera, or taken it over, since the decision.
-        (bounded || air_now(state, &cam.id) == Air::Off) && state.grade.store.camera(&cam.id).runs()
+        let air = air_now(state, &cam.id);
+        let may = (bounded || air == Air::Off) && state.grade.store.camera(&cam.id).runs();
+        may.then_some(air).ok_or(GradeRefusal::NothingToDo)
     };
-    write(state, cam, changes, GradeEvent::Step, bounded, now, go).await;
+    // The next look at the camera shows what came of it.
+    let _ = write(state, cam, changes, GradeEvent::Step, now, go).await;
 }
 
 /// Writes `changes` through the relay path every press takes. What is sent is stored first, so a
-/// service that dies in between knows its own write at the next start. `go` is asked last. Whether
-/// the camera took it.
+/// service that dies in between knows its own write at the next start. `go` is asked last, after every
+/// wait: whether it may still go out, and whether the camera is on air.
 async fn write(
     state: &AppState,
     cam: &CameraConfig,
     changes: Vec<GradeChange>,
     event: GradeEvent,
-    on_air: bool,
     now: u64,
-    go: impl Fn() -> bool,
-) -> bool {
+    go: impl Fn() -> Result<Air, GradeRefusal>,
+) -> Result<(), GradeRefusal> {
     let grader = &state.grade;
     let id = cam.id.as_str();
     let request = values::request(&changes);
@@ -382,10 +394,13 @@ async fn write(
         std::mem::replace(&mut c.known.sent, sent)
     });
     grader.save().await;
-    if !go() {
-        grader.store.update(id, |c| c.known.sent = before);
-        return false;
-    }
+    let on_air = match go() {
+        Ok(air) => air.word(),
+        Err(why) => {
+            grader.store.update(id, |c| c.known.sent = before);
+            return Err(why);
+        }
+    };
     let result = state.agg.forward_set(cam, &request).await;
     // Also after a failure: the write may have reached the camera.
     state.previews.skin().restart(id, wall_clock_ms().max(now));
@@ -404,31 +419,38 @@ async fn write(
         }
         Err(_) => false,
     };
+    let step = event == GradeEvent::Step;
     let done = if taken { event } else { GradeEvent::Failed };
-    tracing::info!(camera = id, event = ?done, on_air,
+    tracing::info!(camera = id, event = ?done, ?on_air,
         changes = %serde_json::to_string(&changes).unwrap_or_default(), "grader: wrote");
     grader.live(id, |l| {
         l.proposal = None;
         l.retry_ms = (!taken).then_some(now + RETRY_MS);
-        if taken {
-            l.memory.wrote(now, on_air);
-        } else {
-            l.memory.unsettle();
-            l.status = Some(GradeStatus::WriteFailed);
+        match (taken, step) {
+            (true, true) => l.memory.wrote(now),
+            // A person's press may lead anywhere: it is measured afresh.
+            (true, false) => {
+                l.memory = Memory::default();
+                l.status = Some(GradeStatus::Measuring);
+            }
+            (false, _) => {
+                l.memory.unsettle();
+                l.status = Some(GradeStatus::WriteFailed);
+            }
         }
     });
     grader
         .store
         .update(id, |c| c.note(now, done, on_air, changes));
     grader.save().await;
-    taken
+    taken.then_some(()).ok_or(GradeRefusal::NotWritten)
 }
 
 /// The state of camera `id` for a panel; asking keeps a proposing camera measured.
 pub fn report(state: &AppState, id: &str, now: u64) -> GradeReport {
     let c = state.grade.store.camera(id);
     let values = relay_state(state, id).map(|s| Values::of(&s));
-    let on_air = air_now(state, id) != Air::Off;
+    let on_air = air_now(state, id).word();
     state.grade.live(id, |l| {
         l.asked_ms = Some(now);
         let status = shown(&c, l.status);
@@ -493,22 +515,31 @@ pub async fn set(
                 c.known = Known::default();
             }
             if resumed {
-                c.note(now, GradeEvent::Resumed, false, Vec::new());
+                c.note(now, GradeEvent::Resumed, None, Vec::new());
             }
             if (c.mode, &c.look, c.strength) != (was.mode, &was.look, was.strength) {
-                c.note(now, GradeEvent::Set, false, Vec::new());
+                c.note(now, GradeEvent::Set, None, Vec::new());
             }
             Ok(resumed || c.mode != was.mode)
         })
     })
-    .await?;
+    .await;
+    if put.mode == Some(GradeMode::Off) && changed == Err(GradeRefusal::Write) {
+        // Off counts at once, whatever the disk says; the answer still tells of the failure.
+        grader.store.update(&cam.id, |c| {
+            c.mode = GradeMode::Off;
+            c.paused_by = None;
+            c.note(now, GradeEvent::Set, None, Vec::new());
+        });
+        grader.live(&cam.id, |l| *l = Live::default());
+    }
+    let changed = changed?;
     tracing::info!(camera = %cam.id, by, ?put, "grader: set");
     grader.live(&cam.id, |l| {
         l.proposal = None;
         l.retry_ms = None;
         if changed {
-            l.memory = Memory::default();
-            l.status = None;
+            *l = Live::default();
         } else {
             l.memory.retarget();
         }
@@ -525,10 +556,6 @@ async fn blocking<T: Send + 'static>(
     })
 }
 
-fn written(ok: bool) -> Result<(), GradeRefusal> {
-    ok.then_some(()).ok_or(GradeRefusal::NotWritten)
-}
-
 /// The camera's present values, for a press.
 fn present(state: &AppState, id: &str) -> Result<Values, GradeRefusal> {
     let relay = relay_state(state, id).ok_or(GradeRefusal::NotWritten)?;
@@ -539,18 +566,20 @@ fn present(state: &AppState, id: &str) -> Result<Values, GradeRefusal> {
 pub async fn apply(
     state: &AppState,
     cam: &CameraConfig,
-    confirm: bool,
+    press: &GradePress,
     now: u64,
 ) -> Result<(), GradeRefusal> {
-    let on_air = allowed(state, &cam.id, confirm)?;
     let grader = &state.grade;
     let turn = grader.write_turn(&cam.id);
     let _turn = turn.lock().await;
+    allowed(state, &cam.id, press.confirm)?;
     let values = present(state, &cam.id)?;
     let proposal = grader.live(&cam.id, |l| l.proposal.clone());
     let changes = match proposal {
         Some((from, changes, _))
-            if from == values && grader.store.camera(&cam.id).mode == GradeMode::Propose =>
+            if from.stands(&values)
+                && (press.proposal.is_empty() || press.proposal == changes)
+                && grader.store.camera(&cam.id).mode == GradeMode::Propose =>
         {
             changes
         }
@@ -561,19 +590,15 @@ pub async fn apply(
         .map(|c| values::change(&c.key, c.to, c.from))
         .collect();
     // Remembered first: a write whose answer got lost may still have reached the camera.
-    grader.store.update(&cam.id, |c| c.undo = back);
-    written(
-        write(
-            state,
-            cam,
-            changes,
-            GradeEvent::Applied,
-            on_air,
-            now,
-            || true,
-        )
-        .await,
-    )
+    let before = grader
+        .store
+        .update(&cam.id, |c| std::mem::replace(&mut c.undo, back));
+    let go = || allowed(state, &cam.id, press.confirm);
+    let done = write(state, cam, changes, GradeEvent::Applied, now, go).await;
+    if done.is_err_and(|why| why != GradeRefusal::NotWritten) {
+        grader.store.update(&cam.id, |c| c.undo = before);
+    }
+    done
 }
 
 /// `POST …/grade/undo`: the values from before the last applied proposal.
@@ -583,10 +608,10 @@ pub async fn undo(
     confirm: bool,
     now: u64,
 ) -> Result<(), GradeRefusal> {
-    let on_air = allowed(state, &cam.id, confirm)?;
     let grader = &state.grade;
     let turn = grader.write_turn(&cam.id);
     let _turn = turn.lock().await;
+    allowed(state, &cam.id, confirm)?;
     let values = present(state, &cam.id)?;
     let settings = grader.store.camera(&cam.id);
     let changes = way_back(&settings.undo, &values);
@@ -594,12 +619,8 @@ pub async fn undo(
     if changes.is_empty() || settings.runs() {
         return Err(GradeRefusal::NothingToDo);
     }
-    written(
-        write(state, cam, changes, GradeEvent::Undone, on_air, now, || {
-            true
-        })
-        .await,
-    )
+    let go = || allowed(state, &cam.id, confirm);
+    write(state, cam, changes, GradeEvent::Undone, now, go).await
 }
 
 /// `POST …/grade/stop`: switches the grader off at once, then writes the look's own values. On air
@@ -622,7 +643,7 @@ pub async fn stop(
         tracing::info!(camera = %cam.id, by, "grader: stopped");
         state.grade.store.update(&cam.id, |c| {
             c.paused_by = None;
-            c.note(now, GradeEvent::Set, false, Vec::new());
+            c.note(now, GradeEvent::Set, None, Vec::new());
         });
     }
     let saved = state.grade.save().await;
@@ -637,19 +658,8 @@ pub async fn stop(
         &values,
     );
     if !changes.is_empty() {
-        let on_air = allowed(state, &cam.id, confirm)?;
-        written(
-            write(
-                state,
-                cam,
-                changes,
-                GradeEvent::Restored,
-                on_air,
-                now,
-                || true,
-            )
-            .await,
-        )?;
+        let go = || allowed(state, &cam.id, confirm);
+        write(state, cam, changes, GradeEvent::Restored, now, go).await?;
     }
     // Off in memory only: a restart would bring the automatic mode back.
     saved.then_some(()).ok_or(GradeRefusal::Write)
@@ -719,8 +729,20 @@ pub async fn save_look(
 }
 
 /// `DELETE /api/looks/<name>`.
-pub async fn delete_look(state: &AppState, name: String, by: &str) -> Result<(), GradeRefusal> {
+pub async fn delete_look(
+    state: &AppState,
+    name: String,
+    from: String,
+    by: &str,
+) -> Result<(), GradeRefusal> {
     tracing::info!(by, name, "grader: look removal asked for");
     let store = state.grade.store.clone();
-    blocking(move || store.change(|doc| doc.delete_look(&name))).await
+    let camera = from.clone();
+    blocking(move || store.change(|doc| doc.delete_look(&name, &from))).await?;
+    // It may have gone over to the default look: a proposal for the old one is void.
+    state.grade.live(&camera, |l| {
+        l.proposal = None;
+        l.memory.retarget();
+    });
+    Ok(())
 }

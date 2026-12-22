@@ -95,13 +95,13 @@ pub(super) async fn press(
         Ok(cam) => cam,
         Err(answer) => return *answer,
     };
-    let GradePress { confirm } = match body_of(&state, body, &client).await {
+    let press: GradePress = match body_of(&state, body, &client).await {
         Ok(press) => press,
         Err(answer) => return *answer,
     };
-    let now = wall_clock_ms();
+    let (confirm, now) = (press.confirm, wall_clock_ms());
     let done = match what.as_str() {
-        "apply" => run::apply(&state, &cam, confirm, now).await,
+        "apply" => run::apply(&state, &cam, &press, now).await,
         "undo" => run::undo(&state, &cam, confirm, now).await,
         "stop" => run::stop(&state, &cam, confirm, &client, now).await,
         _ => return (StatusCode::NOT_FOUND, "not found").into_response(),
@@ -142,13 +142,19 @@ pub(super) async fn put_look(
     looks_after(state, done).await
 }
 
+/// `DELETE /api/looks/<name> {"camera"?}`: that camera goes over to the default look.
 pub(super) async fn delete_look(
     State(state): State<AppState>,
     ConnectInfo(peer): Peer,
     headers: axum::http::HeaderMap,
     Path(name): Path<String>,
+    body: axum::body::Body,
 ) -> Response {
     let client = post_client(peer, &headers);
-    let done = run::delete_look(&state, name, &client).await;
+    let LookPut { camera } = match body_of(&state, body, &client).await {
+        Ok(put) => put,
+        Err(answer) => return *answer,
+    };
+    let done = run::delete_look(&state, name, camera, &client).await;
     looks_after(state, done).await
 }

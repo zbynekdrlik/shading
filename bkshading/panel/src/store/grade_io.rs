@@ -77,9 +77,9 @@ pub async fn set(id: &str, put: GradePut) -> Result<GradeReport, Failure> {
 }
 
 /// A press of `apply`, `undo` or `stop`.
-pub async fn press(id: &str, what: &str, confirm: bool) -> Result<GradeReport, Failure> {
+pub async fn press(id: &str, what: &str, press: GradePress) -> Result<GradeReport, Failure> {
     let url = camera_url(id, &format!("/{what}"));
-    call("POST", &url, body(&GradePress { confirm })).await
+    call("POST", &url, body(&press)).await
 }
 
 pub async fn looks() -> Result<Vec<LookView>, Failure> {
@@ -95,8 +95,9 @@ pub async fn save_look(name: &str, camera: &str) -> Result<Vec<LookView>, Failur
         .map(|l| l.looks)
 }
 
-pub async fn delete_look(name: &str) -> Result<Vec<LookView>, Failure> {
-    call::<Looks>("DELETE", &look_url(name), None)
+pub async fn delete_look(name: &str, camera: &str) -> Result<Vec<LookView>, Failure> {
+    let camera = camera.to_string();
+    call::<Looks>("DELETE", &look_url(name), body(&LookPut { camera }))
         .await
         .map(|l| l.looks)
 }

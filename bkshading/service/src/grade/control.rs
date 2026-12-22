@@ -8,6 +8,8 @@
 //! part of the way, is small, and is followed by a new measurement. A loop that goes half of the
 //! way stays without overshoot up to twice the assumed answer.
 
+use std::collections::VecDeque;
+
 use bkshading_proto::grade::{GradeAdvice, GradeChange, GradeStatus, Picture};
 use bkshading_proto::mapping::TINT_RANGE;
 use bkshading_proto::skin::{SkinColor, SkinReading, SkinStatus};
@@ -17,7 +19,7 @@ use super::values::{
     change, same, Values, CONTRAST, GAMMA_LUMA, HUE, KELVIN, LIFT_LUMA, LUMA_MIX, PIVOT,
     SATURATION, TINT,
 };
-use crate::skin::propose::{coloured_light, whole_way, KELVIN_STEP};
+use crate::skin::propose::{coloured_light, whole_way, KELVIN_STEP, PER_MIRED, PER_TINT};
 use crate::skin::watch::View;
 
 /// How the picture answers the corrector. ASSUMED, not measured on a camera: the usual formulas
@@ -92,7 +94,7 @@ pub const OFF_AIR: Reach = Reach {
 /// On air every step stays below what an eye notices: a change of colour temperature is seen from
 /// about 5.5 mireds, a change of colour from about 2.3 units of CIE Lab, both side by side; one
 /// after another more is needed. A test holds every step below 2 on skin, white, black and strong
-/// colours. 3.4 mireds are one of the camera's 50 K steps from 3900 K up; below that even one
+/// colours. 3.4 mireds are one of the camera's 50 K steps from 3850 K up; below that even one
 /// would show, so there it holds.
 pub const ON_AIR: Reach = Reach {
     mired: 3.4,
@@ -110,9 +112,17 @@ pub const PACE_MS: u64 = 8_000;
 /// How long the light and the person must have stayed the same before a step.
 pub const CALM_MS: u64 = 6_000;
 pub const CALM_ON_AIR_MS: u64 = 20_000;
-/// A change within this time asks for the long calm off air as well: people taking turns must not
-/// be graded one after the other.
-const RESTLESS_MS: u64 = 60_000;
+/// People taking turns must not be graded one after the other: after two changes the calm must
+/// last this many times the longest time between the changes remembered, so whoever comes back at
+/// about the same pace is never graded.
+const TURNS: u64 = 3;
+/// At most so long: a light that stays changed is followed in the end.
+pub const CALM_MOST_MS: u64 = 300_000;
+/// How long a change is remembered.
+const JUMPS_MS: u64 = 3 * CALM_MOST_MS;
+/// The part of the way the compared reading follows the present one each second: a light that
+/// changes over minutes is no jump.
+const FOLLOW: f64 = 0.03;
 /// A reading this far from the earlier ones is another light or another person.
 const JUMP_COLOR: f64 = 0.03;
 const JUMP_BRIGHTNESS: f64 = 0.10;
@@ -219,20 +229,70 @@ pub struct Memory {
     anchor: Option<SkinReading>,
     /// The anchor before the last unsettling, to know a change that came with a moment of no
     /// reading.
-    before: Option<SkinReading>,
+    before: Option<Expected>,
     calm_since: Option<u64>,
-    last_jump: Option<u64>,
+    jumps: VecDeque<u64>,
     last_step: Option<u64>,
     stages: [Stage; 3],
-    /// The credits of the last decision's step, taken once it is written.
+    /// The credits of the last decision's step and the reading it should lead to, taken once it is
+    /// written.
     credits: Vec<(usize, f64)>,
-    last: Option<SkinReading>,
+    leads_to: Option<Expected>,
+}
+
+/// What the next reading should be when nothing but the grader changed anything.
+#[derive(Debug, Clone, Copy)]
+struct Expected {
+    reading: SkinReading,
+    /// How far off it may be besides, in colour and brightness: the camera's answer to a large
+    /// step is only roughly known.
+    slack: (f64, f64),
+}
+
+impl Expected {
+    /// `reading` again.
+    fn same(reading: SkinReading) -> Self {
+        Expected {
+            reading,
+            slack: (0.0, 0.0),
+        }
+    }
+
+    /// After `changes`, of which the colour stage makes `part` of the way to `aim`.
+    fn after(reading: &SkinReading, changes: &[GradeChange], aim: &SkinColor, part: f64) -> Self {
+        let grown = |key: &str| {
+            let c = changes.iter().find(|c| c.key == key);
+            c.map_or(1.0, |c| c.to / c.from.max(0.1))
+        };
+        let ((cb, cr), (ab, ar)) = (reading.color.cb_cr(), aim.cb_cr());
+        let more = grown(SATURATION) * grown(CONTRAST);
+        let color = SkinColor::from_cb_cr(
+            (cb + (ab - cb) * part) * more,
+            (cr + (ar - cr) * part) * more,
+        );
+        let gamma = changes.iter().find(|c| c.key == GAMMA_LUMA);
+        let lifted = gamma.map_or(0.0, |c| (c.to - c.from) * assumed::FACE_PER_GAMMA);
+        let brightness = (reading.brightness + lifted - 0.5) * grown(CONTRAST) + 0.5;
+        Expected {
+            slack: (
+                reading.color.distance(&color) / 2.0,
+                (brightness - reading.brightness).abs() / 2.0,
+            ),
+            reading: SkinReading { color, brightness },
+        }
+    }
+
+    /// Whether `now` is another light or another person.
+    fn jumped(&self, now: &SkinReading) -> bool {
+        self.reading.color.distance(&now.color) > JUMP_COLOR + self.slack.0
+            || (self.reading.brightness - now.brightness).abs() > JUMP_BRIGHTNESS + self.slack.1
+    }
 }
 
 impl Memory {
     /// The light or the person may be another one.
     pub fn unsettle(&mut self) {
-        self.before = self.anchor.take().or(self.before);
+        self.before = self.anchor.take().map(Expected::same).or(self.before);
         self.calm_since = None;
         self.stages = Default::default();
     }
@@ -243,11 +303,10 @@ impl Memory {
     }
 
     /// The step of the last decision went to the camera.
-    pub fn wrote(&mut self, now_ms: u64, on_air: bool) {
+    pub fn wrote(&mut self, now_ms: u64) {
         self.last_step = Some(now_ms);
-        // A step on air is too small to look like another person; one off air is not.
-        self.anchor = self.last.filter(|_| on_air);
-        self.before = None;
+        self.before = self.leads_to.take();
+        self.anchor = None;
         for (stage, expected) in std::mem::take(&mut self.credits) {
             self.stages[stage].stepped(expected);
         }
@@ -256,30 +315,35 @@ impl Memory {
     /// Whether the light and the person stayed the same for long enough; else why not.
     fn calm(&mut self, reading: &SkinReading, now: u64, on_air: bool) -> Result<(), GradeStatus> {
         // A clock that stepped back starts the times again.
-        self.last_jump = self
-            .last_jump
-            .map(|at| at.min(now))
-            .filter(|at| now - at < RESTLESS_MS);
+        self.jumps.retain(|at| *at <= now && now - at < JUMPS_MS);
         self.calm_since = self.calm_since.map(|at| at.min(now));
         self.last_step = self.last_step.map(|at| at.min(now));
-        if self.anchor.is_some_and(|a| jumped(&a, reading)) {
+        if self
+            .anchor
+            .is_some_and(|a| Expected::same(a).jumped(reading))
+        {
             self.unsettle();
         }
-        if self.anchor.is_none() {
-            if self.before.take().is_some_and(|b| jumped(&b, reading)) {
-                self.last_jump = Some(now);
-            }
-            self.anchor = Some(*reading);
+        let part = if self.anchor.is_some() { FOLLOW } else { 1.0 };
+        if self.anchor.is_none() && self.before.take().is_some_and(|b| b.jumped(reading)) {
+            self.calm_since = None;
+            self.jumps.push_back(now);
         }
+        self.anchor = Some(between(
+            self.anchor.as_ref().unwrap_or(reading),
+            reading,
+            part,
+        ));
         let since = *self.calm_since.get_or_insert(now);
-        let needed = if on_air || self.last_jump.is_some() {
-            CALM_ON_AIR_MS
-        } else {
-            CALM_MS
+        let gaps = self.jumps.iter().zip(self.jumps.iter().skip(1));
+        let turn = gaps.map(|(a, b)| b - a).max().unwrap_or(0);
+        let needed = match self.jumps.len() {
+            0 if !on_air => CALM_MS,
+            _ => (TURNS * turn).clamp(CALM_ON_AIR_MS, CALM_MOST_MS),
         };
         if now - since >= needed {
             Ok(())
-        } else if self.last_jump.is_none() {
+        } else if self.jumps.is_empty() {
             Err(GradeStatus::Measuring)
         } else {
             Err(GradeStatus::Changing)
@@ -289,6 +353,7 @@ impl Memory {
     /// The next step, or why there is none.
     pub fn decide(&mut self, i: &Input) -> Decision {
         self.credits.clear();
+        self.leads_to = None;
         let reading = match i.view {
             View::Steady(r) => r,
             View::Not(why) => {
@@ -307,7 +372,6 @@ impl Memory {
                 return hold(why.into(), advice);
             }
         };
-        self.last = Some(reading);
         if coloured_light(&reading.color) {
             self.unsettle();
             return hold(GradeStatus::ColouredLight, None);
@@ -355,6 +419,10 @@ impl Memory {
             self.credits.clear();
             return hold(GradeStatus::Correcting, advice);
         }
+        let error = self.stages[WB].error.max(1e-9);
+        let credit = self.credits.iter().find(|c| c.0 == WB);
+        let part = credit.map_or(0.0, |c| c.1 / error);
+        self.leads_to = Some(Expected::after(&reading, &changes, &aim(i), part));
         Decision {
             status: GradeStatus::Correcting,
             changes,
@@ -416,7 +484,8 @@ impl Memory {
         // Too warm for the smallest step that does not show.
         out.limited |= out.changes.is_empty() && error > COLOR_BAND.start;
         // The part of the whole way this step makes, both in the size of their effect.
-        let size = |m: f64, t: f64| (m * 0.00286).hypot(t * 0.0036);
+        let length = |per: (f64, f64)| per.0.hypot(per.1);
+        let size = |m: f64, t: f64| (m * length(PER_MIRED)).hypot(t * length(PER_TINT));
         let made = size(1e6 / to_kelvin - 1e6 / kelvin, to_tint.to - tint);
         out.credit = Some((
             WB,
@@ -470,9 +539,14 @@ impl Memory {
     }
 }
 
-/// Whether two readings are of another light or another person.
-fn jumped(a: &SkinReading, b: &SkinReading) -> bool {
-    a.color.distance(&b.color) > JUMP_COLOR || (a.brightness - b.brightness).abs() > JUMP_BRIGHTNESS
+/// `part` of the way from `a` to `b`.
+fn between(a: &SkinReading, b: &SkinReading, part: f64) -> SkinReading {
+    let mix = |a: f64, b: f64| a + (b - a) * part;
+    let ((acb, acr), (bcb, bcr)) = (a.color.cb_cr(), b.color.cb_cr());
+    SkinReading {
+        color: SkinColor::from_cb_cr(mix(acb, bcb), mix(acr, bcr)),
+        brightness: mix(a.brightness, b.brightness),
+    }
 }
 
 fn reach(on_air: bool) -> &'static Reach {

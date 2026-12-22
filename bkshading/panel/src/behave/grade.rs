@@ -23,6 +23,7 @@ pub const CANCEL_TEXT: &str = "Nie";
 pub const SAVE_TEXT: &str = "Uložiť vzhľad";
 pub const SAVE_TITLE: &str = "Uloží, ako teraz vyzerá obraz tejto kamery, pod zadaným názvom";
 pub const DELETE_TEXT: &str = "Zmazať vzhľad";
+pub const DELETE_TITLE: &str = "Zmaže vlastný vzhľad; táto kamera prejde na Filmový teplý";
 pub const NAME_HINT: &str = "Názov nového vzhľadu";
 pub const EMPTY_LOG: &str = "Zatiaľ nič nezmenil.";
 
@@ -93,8 +94,11 @@ pub fn explanation(report: &GradeReport) -> String {
         S::Off => String::new(),
         S::InLook if auto => "Strážim ho ďalej. Keď sa svetlo zmení, doladím ho.".into(),
         S::InLook => "Netreba nič meniť.".into(),
-        S::Correcting if report.on_air => {
+        S::Correcting if report.on_air == Some(true) => {
             "Kamera je v programe, preto idem po malých krokoch, ktoré nevidno.".into()
+        }
+        S::Correcting if report.on_air.is_none() => {
+            "Neviem, či je kamera v programe, preto idem po malých krokoch.".into()
         }
         S::Correcting => "Kamera nie je v programe, preto to spravím naraz.".into(),
         S::Proposal => format!("„{APPLY_TEXT}“ zapíše do kamery:"),
@@ -129,9 +133,15 @@ pub fn explanation(report: &GradeReport) -> String {
 /// What only a person at the camera can do; else, that the wheels do nothing with this codec.
 pub fn note(report: &GradeReport) -> &'static str {
     match (report.advice, report.corrector) {
-        (Some(GradeAdvice::MoreLight), _) => "Tvár je tmavá: pridaj clonu alebo ISO, to nemením.",
-        (Some(GradeAdvice::LessLight), _) => "Tvár je svetlá: uber clonu alebo ISO, to nemením.",
-        (Some(GradeAdvice::Clipped), _) => "Časť obrazu je prepálená: uber clonu alebo ISO.",
+        (Some(GradeAdvice::MoreLight), _) => {
+            "Tvár je tmavá: otvor clonu (menšie číslo f) alebo pridaj ISO, to nemením."
+        }
+        (Some(GradeAdvice::LessLight), _) => {
+            "Tvár je svetlá: privri clonu (väčšie číslo f) alebo uber ISO, to nemením."
+        }
+        (Some(GradeAdvice::Clipped), _) => {
+            "Časť obrazu je prepálená: privri clonu (väčšie číslo f) alebo uber ISO."
+        }
         (_, Some(false)) => {
             "Kamera nenahráva Blackmagic RAW: ladím len Kelvin a tint, zvyšok vzhľadu nie."
         }
@@ -217,10 +227,11 @@ pub fn log_text(line: &GradeLogLine) -> String {
         GradeEvent::Unknown => "Neznáma udalosť, obnov stránku.".into(),
     };
     // A write in program is worth seeing at a glance.
-    if line.on_air && !line.changes.is_empty() {
-        format!("{what} (v programe)")
-    } else {
-        what
+    match line.on_air {
+        _ if line.changes.is_empty() => what,
+        Some(false) => what,
+        Some(true) => format!("{what} (v programe)"),
+        None => format!("{what} (možno v programe)"),
     }
 }
 
@@ -250,7 +261,7 @@ pub fn refusal_text(why: GradeRefusal) -> &'static str {
         R::NoValues => "Kamera nehlási Kelvin a tint.",
         R::InvalidName => "Tento názov nejde použiť, zvoľ iný.",
         R::Full => "Vzhľadov je priveľa, najprv niektorý zmaž.",
-        R::InUse => "Vzhľad používa niektorá kamera.",
+        R::InUse => "Vzhľad používa iná kamera.",
         R::Write => "Služba nevie zapísať na disk. Daj vedieť technikovi.",
         R::Malformed | R::Unknown => "Panel a služba si nerozumejú, obnov stránku.",
     }
@@ -314,6 +325,16 @@ mod tests {
     }
 
     #[test]
+    fn it_says_in_program_only_when_the_tally_does() {
+        let mut r = report(GradeMode::Auto, GradeStatus::Correcting);
+        assert!(explanation(&r).contains("naraz"));
+        r.on_air = Some(true);
+        assert!(explanation(&r).starts_with("Kamera je v programe"));
+        r.on_air = None;
+        assert!(explanation(&r).starts_with("Neviem, či je kamera v programe"));
+    }
+
+    #[test]
     fn a_pause_names_what_a_hand_changed() {
         let mut r = report(GradeMode::Auto, GradeStatus::Paused);
         r.paused_by = ["kelvin", "gamma.red", "gain.blue", "aperture"]
@@ -356,15 +377,19 @@ mod tests {
         };
         let step = vec![change("kelvin", 4500.0, 4550.0)];
         assert_eq!(
-            log_text(&line(GradeEvent::Step, true, step.clone())),
+            log_text(&line(GradeEvent::Step, Some(true), step.clone())),
             "Farba pleti: Kelvin 4500 → 4550 (v programe)"
         );
         assert_eq!(
-            log_text(&line(GradeEvent::Failed, false, step)),
+            log_text(&line(GradeEvent::Failed, Some(false), step.clone())),
             "Kamera neprijala: Farba pleti: Kelvin 4500 → 4550"
         );
         assert_eq!(
-            log_text(&line(GradeEvent::Resumed, true, vec![])),
+            log_text(&line(GradeEvent::Step, None, step)),
+            "Farba pleti: Kelvin 4500 → 4550 (možno v programe)"
+        );
+        assert_eq!(
+            log_text(&line(GradeEvent::Resumed, None, vec![])),
             "Pokračuje."
         );
     }
@@ -386,7 +411,7 @@ mod tests {
         r.corrector = Some(false);
         assert!(note(&r).contains("Blackmagic RAW"));
         r.advice = Some(GradeAdvice::MoreLight);
-        assert!(note(&r).contains("pridaj clonu"));
+        assert!(note(&r).contains("otvor clonu (menšie číslo f)"));
     }
 
     #[test]

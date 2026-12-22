@@ -248,7 +248,7 @@ impl Sim {
         if !decision.changes.is_empty() {
             self.values.push((self.now, values.with(&decision.changes)));
             self.watch.restart("cam1", self.now);
-            self.memory.wrote(self.now, on_air);
+            self.memory.wrote(self.now);
             self.steps.push(Step {
                 at: self.now,
                 on_air,
@@ -611,12 +611,25 @@ fn two_people_taking_turns_do_not_make_it_go_to_and_fro() {
         off_air.run(&one, false, 12);
     }
     assert!(off_air.steps.len() == count);
-    // Longer turns may be corrected, in small steps inside the limits.
-    for _ in 0..30 {
-        sim.run(&other, true, 60);
-        sim.run(&one, true, 60);
+    // Longer turns: nobody is graded after the other, on air and off air.
+    for turn in [30, 45, 60, 90] {
+        for on_air in [true, false] {
+            let mut sim = Sim::new(&film_warm(), 4500.0);
+            sim.run(&one, on_air, 900);
+            // The first change of people cannot be told from a new light.
+            sim.run(&other, on_air, turn);
+            sim.run(&one, on_air, turn);
+            let count = sim.steps.len();
+            for _ in 0..30 {
+                sim.run(&other, on_air, turn);
+                sim.run(&one, on_air, turn);
+            }
+            assert_eq!(sim.steps.len(), count, "{turn} s, on air: {on_air}");
+        }
     }
-    sim.assert_limits("two people");
+    // Whoever stays is graded in the end.
+    sim.run(&other, true, 900);
+    assert!(sim.steps.len() > count);
 }
 
 #[test]
@@ -864,13 +877,16 @@ fn looks_are_kept_replaced_and_not_removed_while_a_camera_uses_them() {
     assert_eq!(doc.save_look(named("more")), Err(GradeRefusal::Full));
     doc.save_look(named(" look 3 ")).unwrap();
     assert_eq!(doc.looks().len(), MAX_LOOKS + 2);
-    assert_eq!(doc.delete_look(FILM_WARM), Err(GradeRefusal::UnknownLook));
+    assert_eq!(
+        doc.delete_look(FILM_WARM, ""),
+        Err(GradeRefusal::UnknownLook)
+    );
     let cam = doc.cameras.entry("cam1".into()).or_default();
     cam.look = "look 3".into();
     cam.mode = GradeMode::Auto;
-    assert_eq!(doc.delete_look("look 3"), Err(GradeRefusal::InUse));
+    assert_eq!(doc.delete_look("look 3", "other"), Err(GradeRefusal::InUse));
     doc.cameras.get_mut("cam1").unwrap().mode = GradeMode::Off;
-    doc.delete_look("look 3").unwrap();
+    doc.delete_look("look 3", "").unwrap();
     assert_eq!(doc.cameras["cam1"].look, FILM_WARM);
 }
 
@@ -884,7 +900,7 @@ fn the_settings_survive_a_restart_and_the_log_stays_short() {
         c.strength = 60;
         c.known.now = camera_values(4500.0, true);
         for i in 0..100 {
-            c.note(i, GradeEvent::Step, true, vec![change(TINT, 0.0, 1.0)]);
+            c.note(i, GradeEvent::Step, None, vec![change(TINT, 0.0, 1.0)]);
         }
     });
     store.save().unwrap();

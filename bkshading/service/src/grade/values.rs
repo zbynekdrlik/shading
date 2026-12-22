@@ -22,6 +22,8 @@ pub const GAMMA_LUMA: &str = "gamma.luma";
 pub const LIFT_LUMA: &str = "lift.luma";
 /// Watched, never written.
 pub const APERTURE: &str = "aperture";
+/// Where the iris stands in the lens's range: a zoom moves the f-number but not this.
+pub const IRIS: &str = "iris";
 pub const ISO: &str = "iso";
 pub const SHUTTER: &str = "shutter";
 pub const CODEC: &str = "codec";
@@ -47,6 +49,7 @@ impl Values {
         v.put(TINT, whole(p.tint));
         // As an f-number, the unit the relay compares it in.
         v.put(APERTURE, p.aperture_av.map(|av| 2f64.powf(av / 2.0)));
+        v.put(IRIS, p.iris_range_pos);
         v.put(ISO, whole(p.iso));
         v.put(SHUTTER, whole(p.shutter));
         v
@@ -97,6 +100,15 @@ impl Values {
         out
     }
 
+    /// Whether the camera still has these values; the iris alone moves with a zoom.
+    pub fn stands(&self, now: &Values) -> bool {
+        let all = |v: &Values| v.iter().filter(|(k, _)| *k != IRIS).count();
+        all(self) == all(now)
+            && self
+                .iter()
+                .all(|(k, v)| k == IRIS || now.get(k).is_some_and(|n| same(k, v, n)))
+    }
+
     /// The changes from `self` to `to`, for the keys both have.
     pub fn changes_to(&self, to: &Values) -> Vec<GradeChange> {
         to.iter()
@@ -123,6 +135,8 @@ pub fn same(key: &str, a: f64, b: f64) -> bool {
             KELVIN | TINT | ISO | SHUTTER | CODEC => 0.5,
             // The relay's own bound for a moved iris is 0.05.
             APERTURE => 0.06,
+            // A tenth of a stop on a lens of six stops is 0.016.
+            IRIS => 0.01,
             _ => SAME,
         }
 }
@@ -203,16 +217,21 @@ pub struct Known {
 
 impl Known {
     /// Compares what the camera reports with what it should have. The keys somebody else changed;
-    /// everything explained by the last write, or read for the first time, is taken over.
+    /// everything explained by the last write, by a zoom, or read for the first time, is taken over.
     pub fn foreign(&mut self, reported: &Values) -> Vec<String> {
         let mut foreign = Vec::new();
+        let iris = self.now.get(IRIS).zip(reported.get(IRIS));
+        let iris_stands = iris.is_some_and(|(a, b)| same(IRIS, a, b));
         for (key, v) in reported.iter() {
             let known = self.now.get(key);
             if known.is_some_and(|k| same(key, k, v)) {
                 continue;
             }
             let ours = self.sent.get(key).is_some_and(|s| landed(key, s, v));
-            if known.is_none() || ours {
+            // With the iris where it was in the lens's range, only a zoom changed the f-number; and
+            // the place alone moves with a zoom as well.
+            let zoomed = key == IRIS || (key == APERTURE && iris_stands);
+            if known.is_none() || ours || zoomed {
                 self.now.set(key, v);
             } else {
                 foreign.push(key.to_string());

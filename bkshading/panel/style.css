@@ -714,6 +714,8 @@ dialog.presets .presults li[data-outcome="failed"] { color: var(--bad-text); }
 /* shading#90: the automatic grader in the same sheet. */
 .farby[data-grade="runs"] { border-color: var(--ok); color: var(--ok); }
 .farby[data-grade="waits"] { border-color: var(--warn-text); color: var(--warn-text); }
+/* A graded camera that is offline can still be opened: the warning leaves its button free. */
+.rows:has(.farby[data-grade="runs"], .farby[data-grade="waits"]) > .warn { top: calc(var(--s) * 46); }
 .skin [hidden] { display: none; }
 .skin .gtop { position: relative; display: flex; align-items: center; gap: 14px; min-height: 52px; margin-top: 8px; }
 .skin .gmodes { display: flex; align-items: center; gap: 12px; }

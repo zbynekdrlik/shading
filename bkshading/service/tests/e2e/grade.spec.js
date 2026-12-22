@@ -39,6 +39,13 @@ async function ready(request, { raw = true, kelvin = 3800 } = {}) {
   await request.post(`${STUBS.cam1}/__state`, { data: { color: corrector(raw) } });
   await setBalance(request, "cam1", kelvin, 0);
   await program(request, 2);
+  // A value the service reads only after the mode was pressed would count as a hand's.
+  await expect
+    .poll(async () => {
+      const seen = (await (await request.get(`${SVC}/api/cameras`)).json()).cameras.find((c) => c.id === "cam1");
+      return seen.state.params.kelvin;
+    })
+    .toBe(kelvin);
   earlier = (await writes(request, "cam1")).length;
 }
 
@@ -199,10 +206,6 @@ test("without Blackmagic RAW it says so and changes only the white balance, a lo
   await role(page, "grade-look-save").click();
   await expect(role(page, "grade-look").locator("option")).toHaveText(["Filmový teplý", "Prirodzený", "Kázeň"]);
   await role(page, "grade-look").selectOption("Kázeň");
-  await expect(role(page, "grade-look-delete")).toBeEnabled();
-  await role(page, "grade-look-delete").click();
-  await expect(role(page, "skin-trouble")).toHaveText("Vzhľad používa niektorá kamera.");
-  // The picture is the look now.
   await role(page, "grade-strength").fill("100");
   await status(page, "in-look");
 
@@ -210,6 +213,22 @@ test("without Blackmagic RAW it says so and changes only the white balance, a lo
   await status(page, "coloured-light");
   await expect(role(page, "grade-headline")).toHaveText("Čakám: na tvár svieti farebné svetlo.");
   await expect(role(page, "grade-apply")).toBeDisabled();
+
+  await role(page, "grade-look-delete").click();
+  await expect(role(page, "grade-look").locator("option")).toHaveText(["Filmový teplý", "Prirodzený"]);
+  await expect(role(page, "grade-look")).toHaveValue("film-warm");
+
+  // A camera that went away can still be read about and switched off.
+  await request.post(`${STUBS.cam1}/__state`, { data: { online: false } });
+  await status(page, "camera-offline");
+  await role(page, "skin-close").click();
+  await expect(button(page, "cam1")).toBeEnabled();
+  await button(page, "cam1").click();
+  await role(page, "grade-mode-off").click();
+  await expect(button(page, "cam1")).toHaveText("Pleť");
+  await expect(button(page, "cam1")).toBeDisabled();
+  await request.post(`${STUBS.cam1}/__state`, { data: { online: true } });
+  await expect(button(page, "cam1")).toBeEnabled({ timeout: 10000 });
   gate.assertClean();
 });
 

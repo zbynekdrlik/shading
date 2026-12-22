@@ -66,7 +66,13 @@ impl CameraGrade {
         self.mode == GradeMode::Auto && self.paused_by.is_none()
     }
 
-    pub fn note(&mut self, at_ms: u64, event: GradeEvent, on_air: bool, changes: Vec<GradeChange>) {
+    pub fn note(
+        &mut self,
+        at_ms: u64,
+        event: GradeEvent,
+        on_air: Option<bool>,
+        changes: Vec<GradeChange>,
+    ) {
         self.log.push(GradeLogLine {
             at_ms,
             event,
@@ -110,15 +116,16 @@ impl GradeDoc {
         Ok(())
     }
 
-    pub fn delete_look(&mut self, name: &str) -> Result<(), GradeRefusal> {
+    /// Removes a look; camera `from`, where it was pressed, goes over to the default one. Another
+    /// graded camera must not change its picture for that, so the look stays while one uses it.
+    pub fn delete_look(&mut self, name: &str, from: &str) -> Result<(), GradeRefusal> {
         let at = self.looks.iter().position(|l| l.name == name);
         let at = at.ok_or(GradeRefusal::UnknownLook)?;
-        // A camera whose grader is off does not hold the look; it falls back to the default one.
         let uses = |c: &CameraGrade| c.look == name;
         if self
             .cameras
-            .values()
-            .any(|c| uses(c) && c.mode != GradeMode::Off)
+            .iter()
+            .any(|(id, c)| id != from && uses(c) && c.mode != GradeMode::Off)
         {
             return Err(GradeRefusal::InUse);
         }

@@ -420,7 +420,8 @@ pub fn CameraBlock(id: String) -> impl IntoView {
                             aria-haspopup="dialog"
                             aria-expanded=move || skin_open.get().to_string()
                             title=move || grade.with(|g| g.2.clone())
-                            disabled=move || !online()
+                            // A graded camera that is offline can still be read about and switched off.
+                            disabled=move || !online() && grade.with(|g| g.1.is_empty())
                             on:click=move |_| store.toggle_skin(id.get_value())
                         >
                             {move || grade.with(|g| g.0)}

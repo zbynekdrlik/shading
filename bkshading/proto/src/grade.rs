@@ -142,8 +142,9 @@ pub struct GradeLogLine {
     /// Service wall clock, ms since the epoch.
     pub at_ms: u64,
     pub event: GradeEvent,
+    /// As [`GradeReport::on_air`], at that moment.
     #[serde(default)]
-    pub on_air: bool,
+    pub on_air: Option<bool>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changes: Vec<GradeChange>,
 }
@@ -177,8 +178,9 @@ pub struct GradeReport {
     /// How much of the look, 0 to 100 %; the rest is the natural picture.
     pub strength: u8,
     pub status: GradeStatus,
-    /// The camera is on air, or the tally cannot say that it is not.
-    pub on_air: bool,
+    /// Whether the camera is on air; `None` = the tally cannot tell, and it is treated as on air.
+    #[serde(default)]
+    pub on_air: Option<bool>,
     /// Whether the corrector acts: `false` = the codec is not Blackmagic RAW, only kelvin and tint
     /// move; `None` = not known.
     #[serde(default)]
@@ -239,16 +241,22 @@ pub struct GradePut {
     pub resume: bool,
 }
 
-/// The body of `apply`, `undo` and `stop`: `confirm` = the operator knows that the camera is, or
-/// may be, on air.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// The body of `apply`, `undo` and `stop`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GradePress {
+    /// The operator knows that the camera is, or may be, on air.
     pub confirm: bool,
+    /// `apply`: the proposal that was on the screen. Compared, never written: with another one now
+    /// the answer is [`GradeRefusal::NothingToDo`].
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub proposal: Vec<GradeChange>,
 }
 
-/// `PUT /api/looks/<name>`: take the look from this camera's picture.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// `PUT /api/looks/<name>`: take the look from this camera's picture. `DELETE`: the camera whose
+/// panel deletes it; it may use the look, and goes over to the default one.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct LookPut {
     pub camera: String,
 }

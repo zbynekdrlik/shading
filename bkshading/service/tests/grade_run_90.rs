@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use bkshading::aggregator::Aggregator;
 use bkshading::config::{CameraConfig, ServiceConfig};
-use bkshading::grade::run::{tick, Grader, RETRY_MS};
+use bkshading::grade::run::{apply, tick, Grader, RETRY_MS};
 use bkshading::grade::store::GradeStore;
 use bkshading::http::{router, AppState};
 use bkshading::layout::LayoutStore;
@@ -23,7 +23,9 @@ use bkshading::skin::detector::Face;
 use bkshading::skin::watch::Seen;
 use bkshading::tally::TallyState;
 use bkshading_proto::color::{ColorState, Contrast, Wheel};
-use bkshading_proto::grade::{GradeEvent, GradeMode, GradeReport, GradeStatus, Picture};
+use bkshading_proto::grade::{
+    GradeEvent, GradeMode, GradeRefusal, GradeReport, GradeStatus, Picture,
+};
 use bkshading_proto::rig::PowerState;
 use bkshading_proto::skin::{SkinColor, SkinReading};
 use bkshading_proto::wire::{RelayState, SetRequest};
@@ -237,6 +239,20 @@ impl Rig {
             .1
     }
 
+    /// Runs `work` and cuts to camera 1 while it waits for its first file write. For a runtime with
+    /// one blocking thread: it is held until the cut.
+    async fn cut_during<T>(&self, work: impl std::future::Future<Output = T>) -> T {
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let held = tokio::task::spawn_blocking(move || wait.recv());
+        let cut = async move {
+            self.in_program(1);
+            go.send(()).unwrap();
+        };
+        let (done, ()) = tokio::join!(work, cut);
+        held.await.unwrap().unwrap();
+        done
+    }
+
     /// The pump's poll of the relay.
     async fn poll(&self) {
         let s = &self.state;
@@ -244,36 +260,41 @@ impl Rig {
         s.live_tx.send_replace(Arc::new(next));
     }
 
-    /// `seconds` of the service with this rig's face in the picture.
+    /// This rig's face in the picture of `now`.
+    fn see(&self) {
+        self.state.previews.put("cam1", vec![1], self.now);
+        let skin = self.skin;
+        let face = Face {
+            x: 100.0,
+            y: 100.0,
+            width: 60.0,
+            height: 80.0,
+        };
+        let picture = Picture {
+            black: 0.02,
+            middle: 0.3,
+            white: 0.9,
+            clipped_black: 0.0,
+            clipped_white: 0.0,
+            saturation: 0.1,
+            shadows: None,
+            midtones: None,
+            highlights: None,
+        };
+        let watch = self.state.previews.skin();
+        watch.look_with("cam1", self.now, |_| Seen {
+            faces: Ok(vec![face]),
+            skin: Ok(skin),
+            face: Some((face, true)),
+            picture: Some(picture),
+        });
+    }
+
+    /// `seconds` of the service with that face.
     async fn run(&mut self, seconds: u64) {
         for _ in 0..seconds {
             self.now += 1_000;
-            self.state.previews.put("cam1", vec![1], self.now);
-            let skin = self.skin;
-            let face = Face {
-                x: 100.0,
-                y: 100.0,
-                width: 60.0,
-                height: 80.0,
-            };
-            let picture = Picture {
-                black: 0.02,
-                middle: 0.3,
-                white: 0.9,
-                clipped_black: 0.0,
-                clipped_white: 0.0,
-                saturation: 0.1,
-                shadows: None,
-                midtones: None,
-                highlights: None,
-            };
-            let watch = self.state.previews.skin();
-            watch.look_with("cam1", self.now, |_| Seen {
-                faces: Ok(vec![face]),
-                skin: Ok(skin),
-                face: Some((face, true)),
-                picture: Some(picture),
-            });
+            self.see();
             tick(&self.state, &self.cam, self.now).await;
         }
     }
@@ -316,9 +337,9 @@ async fn automatic_writes_small_steps_of_white_balance_and_the_corrector_and_log
     }
     let first = writes[0]["kelvin"].as_i64().unwrap();
     assert!((4550..=4600).contains(&first), "{first}");
-    // With no tally the camera counts as on air, and the panel says so.
+    // With no tally the camera counts as on air, and the panel says that nobody knows.
     let report = rig.report().await;
-    assert!(report.on_air && report.corrector == Some(true));
+    assert!(report.on_air.is_none() && report.corrector == Some(true));
     assert_eq!(report.status, GradeStatus::Correcting);
     let steps: Vec<_> = report
         .log
@@ -326,7 +347,9 @@ async fn automatic_writes_small_steps_of_white_balance_and_the_corrector_and_log
         .filter(|l| l.event == GradeEvent::Step)
         .collect();
     assert_eq!(steps.len(), writes.len());
-    assert!(steps.iter().all(|l| l.on_air && !l.changes.is_empty()));
+    assert!(steps
+        .iter()
+        .all(|l| l.on_air.is_none() && !l.changes.is_empty()));
     let badges = rig.call("GET", "/api/grade", Value::Null).await.1;
     assert_eq!(
         badges["cameras"],
@@ -349,7 +372,7 @@ async fn off_air_it_goes_there_in_one_step() {
 #[tokio::test]
 async fn a_hand_change_from_anywhere_pauses_it_until_somebody_resumes() {
     // At the camera itself, on the panel or a Stream Deck, by a preset, and the codec switch.
-    for way in ["body", "iris", "panel", "codec"] {
+    for way in ["body", "iris", "panel", "same", "codec"] {
         let mut rig = Rig::new(4500, true, TALLY, Grader::default()).await;
         rig.set(json!({ "mode": "auto" })).await;
         rig.run(30).await;
@@ -369,6 +392,13 @@ async fn a_hand_change_from_anywhere_pauses_it_until_somebody_resumes() {
                 let path = "/api/cameras/cam1/params";
                 rig.call("PUT", path, json!({ "iso": 400 })).await;
                 "iso"
+            }
+            // The very value the grader sent last: only the route can tell.
+            "same" => {
+                let kelvin = rig.relay.state.lock().unwrap().params.kelvin;
+                let path = "/api/cameras/cam1/params";
+                rig.call("PUT", path, json!({ "kelvin": kelvin })).await;
+                "kelvin"
             }
             _ => {
                 rig.in_program(2);
@@ -650,12 +680,7 @@ async fn the_routes_refuse_with_a_word() {
             json!({ "camera": "cam1" }),
             "invalid-name",
         ),
-        (
-            "DELETE",
-            "/api/looks/film-warm",
-            Value::Null,
-            "unknown-look",
-        ),
+        ("DELETE", "/api/looks/film-warm", json!({}), "unknown-look"),
     ] {
         let got = rig.call(method, path, body).await;
         assert_eq!(got, (200, error(answer)), "{method} {path}");
@@ -676,9 +701,121 @@ async fn the_routes_refuse_with_a_word() {
     let look = rig.state.grade.store.doc().look("Večer").unwrap();
     assert_eq!((look.balance.kelvin, look.skin), (4500, rig.skin));
     rig.set(json!({ "look": "Večer" })).await;
-    let gone = rig.call("DELETE", path, Value::Null).await;
+    let gone = rig.call("DELETE", path, json!({})).await;
     assert_eq!(gone, (200, error("in-use")));
-    rig.set(json!({ "mode": "off" })).await;
-    let gone = rig.call("DELETE", path, Value::Null).await.1;
-    assert_eq!(gone["looks"].as_array().unwrap().len(), 2);
+    // The camera whose panel deletes it goes over to the default look.
+    let gone = rig
+        .call("DELETE", path, json!({ "camera": "cam1" }))
+        .await
+        .1;
+    assert_eq!(gone["looks"].as_array().unwrap().len(), 2, "{gone}");
+    let report = rig.report().await;
+    assert_eq!(
+        (report.mode, report.look.as_str()),
+        (GradeMode::Propose, "film-warm")
+    );
+}
+
+#[tokio::test]
+async fn a_zoom_that_moves_the_f_number_is_no_hand() {
+    let mut rig = Rig::new(4500, true, TALLY, Grader::default()).await;
+    let lens = |rig: &Rig, av: f64, place: f64| {
+        let mut s = rig.relay.state.lock().unwrap();
+        s.params.aperture_av = Some(av);
+        s.params.iris_range_pos = Some(place);
+    };
+    lens(&rig, 4.1, 0.0);
+    rig.poll().await;
+    rig.set(json!({ "mode": "auto" })).await;
+    rig.run(30).await;
+    lens(&rig, 4.4, 0.0);
+    rig.poll().await;
+    rig.run(3).await;
+    assert_ne!(rig.report().await.status, GradeStatus::Paused);
+    lens(&rig, 5.2, 0.16);
+    rig.poll().await;
+    rig.run(3).await;
+    assert_eq!(rig.report().await.paused_by, ["aperture"]);
+}
+
+#[test]
+fn a_cut_to_the_camera_while_a_write_is_prepared_stops_it() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(cut_while_writing());
+}
+
+async fn cut_while_writing() {
+    let mut rig = Rig::new(4500, true, TALLY, Grader::default()).await;
+    // A person's press without a confirmation: the settings file is being written when the cut comes.
+    rig.in_program(2);
+    rig.set(json!({ "mode": "propose" })).await;
+    rig.watched(12).await;
+    let (press, now) = (Default::default(), rig.now);
+    let done = rig
+        .cut_during(apply(&rig.state, &rig.cam, &press, now))
+        .await;
+    assert_eq!(done, Err(GradeRefusal::OnAir));
+    assert_eq!(rig.relay.written(), 0);
+    assert!(rig.report().await.undo.is_empty(), "nothing to take back");
+
+    // Automatic's own full step.
+    rig.set(json!({ "mode": "auto" })).await;
+    for _ in 0..14 {
+        rig.in_program(2);
+        rig.now += 1_000;
+        rig.see();
+        rig.cut_during(tick(&rig.state, &rig.cam, rig.now)).await;
+    }
+    assert_eq!(rig.relay.written(), 0);
+    rig.in_program(2);
+    rig.run(3).await;
+    assert_eq!(rig.relay.written(), 1, "it was ready to go");
+}
+
+#[tokio::test]
+async fn a_press_writes_only_the_proposal_that_was_on_the_screen() {
+    let mut rig = Rig::new(4500, true, TALLY, Grader::default()).await;
+    rig.in_program(1);
+    rig.set(json!({ "mode": "propose" })).await;
+    rig.watched(12).await;
+    let shown = rig.report().await.proposal;
+    let body = json!({ "confirm": true, "proposal": shown });
+    // While the question waited, another person came.
+    rig.skin.color.hue = 122.0;
+    rig.watched(45).await;
+    assert_ne!(rig.report().await.proposal, shown);
+    let path = "/api/cameras/cam1/grade/apply";
+    let answer = rig.call("POST", path, body).await.1;
+    assert_eq!(answer, error("nothing-to-do"));
+    assert_eq!(rig.relay.written(), 0);
+    let shown = rig.report().await.proposal;
+    let body = json!({ "confirm": true, "proposal": shown });
+    let answer = rig.call("POST", path, body).await.1;
+    // It measures again; it does not say that it corrects by itself.
+    assert_eq!(answer["status"], "measuring");
+    rig.watched(3).await;
+    assert_eq!(rig.report().await.status, GradeStatus::Measuring);
+}
+
+#[tokio::test]
+async fn off_counts_even_when_the_file_cannot_be_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("grade.json");
+    let grader = Grader::new(GradeStore::open(Some(path.clone())));
+    let mut rig = Rig::new(4500, true, "", grader).await;
+    rig.set(json!({ "mode": "auto" })).await;
+    rig.run(30).await;
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let url = "/api/cameras/cam1/grade";
+    let answer = rig.call("PUT", url, json!({ "mode": "off" })).await;
+    assert_eq!(answer, (500, error("write")));
+    assert_eq!(rig.report().await.mode, GradeMode::Off);
+    let count = rig.relay.written();
+    rig.run(60).await;
+    assert_eq!(rig.relay.written(), count);
 }
