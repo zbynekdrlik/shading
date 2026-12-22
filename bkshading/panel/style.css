@@ -799,8 +799,9 @@ dialog.presets .presults li[data-outcome="failed"] { color: var(--bad-text); }
 .chart .sref.gone { visibility: hidden; }
 @media (max-width: 760px) {
     .chart .sbody { grid-template-columns: minmax(0, 1fr); }
-    .chart .cview { height: auto; justify-items: center; }
-    .chart .cpicture { width: min(100%, 330px); }
+    /* The same height with and without a picture: the buttons stay. */
+    .chart .cview { height: 230px; justify-items: center; }
+    .chart .cpicture { width: 256px; }
     .chart .cpicture[hidden] ~ .cpatches .cgrid { width: 210px; }
     .chart .gsay { height: 212px; }
     .chart .gask { position: static; height: auto; min-height: 104px; }

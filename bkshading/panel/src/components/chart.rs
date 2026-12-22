@@ -13,10 +13,10 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 
 use crate::behave::chart::{
-    css, headline, next_step, note, pointing, proposal_lines, reference_question, refusal_text,
-    state_text, APPLY_TEXT, ASK_MS, CLEAR_TEXT, FORGET_REFERENCE_TEXT, FORGET_REFERENCE_TITLE,
-    FORGET_TEXT, FORGET_TITLE, PATCHES_NOTE, PATCHES_OWN, PATCHES_SAMPLE, PICTURE_ALT, READ_TEXT,
-    REFERENCE_TEXT, TITLE, UNDO_TEXT,
+    css, headline, next_step, note, outline as outline_of, pointing, proposal_lines,
+    reference_question, refusal_text, state_text, APPLY_TEXT, ASK_MS, CLEAR_TEXT,
+    FORGET_REFERENCE_TEXT, FORGET_REFERENCE_TITLE, FORGET_TEXT, FORGET_TITLE, PATCHES_NOTE,
+    PATCHES_OWN, PATCHES_SAMPLE, PICTURE_ALT, READ_TEXT, REFERENCE_TEXT, TITLE, UNDO_TEXT,
 };
 use crate::behave::grade::{question, CANCEL_TEXT, CONFIRM_TEXT};
 use crate::behave::skin::{day_text, NO_ANSWER};
@@ -390,9 +390,9 @@ fn View(
     };
     let outline = move || {
         corners.get().map(|c| {
-            let at: Vec<String> = c
+            let at: Vec<String> = outline_of(&c)
                 .iter()
-                .map(|[x, y]| format!("{:.2},{:.2}", x * 100.0, y * 100.0))
+                .map(|[x, y]| format!("{x:.2},{y:.2}"))
                 .collect();
             view! {
                 <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">

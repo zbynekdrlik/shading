@@ -99,7 +99,7 @@ pub fn next_step(r: &ChartReport, reference: &str) -> String {
     use ChartStatus as S;
     match r.status {
         S::Idle if r.role == ChartRole::Reference => {
-            "Otvor „Zladiť…“ na ďalšej kamere. Vzor meraj znova, keď sa zmení svetlo alebo jeho \
+            "Na ďalšej kamere otvor SYS a „Zladiť…“. Vzor meraj znova, keď sa zmení svetlo alebo jeho \
              nastavenie."
                 .into()
         }
@@ -116,7 +116,7 @@ pub fn next_step(r: &ChartReport, reference: &str) -> String {
         ),
         S::Read if r.role == ChartRole::Other => other_step(r, reference),
         S::Read if is_stored(r) => {
-            "Teraz otvor „Zladiť…“ na ďalšej kamere a drž tabuľku na tom istom mieste.".into()
+            "Teraz na ďalšej kamere otvor SYS a „Zladiť…“. Tabuľku drž na tom istom mieste.".into()
         }
         S::Read if r.proposal.is_empty() => {
             format!("Stlač „{REFERENCE_TEXT}“ a ostatné kamery sa zladia podľa tejto.")
@@ -246,6 +246,19 @@ pub fn refusal_text(why: GradeRefusal) -> &'static str {
         GradeRefusal::NotWritten => "Kamera neodpovedá.",
         why => super::grade::refusal_text(why),
     }
+}
+
+/// The chart's edge around the middles of its corner patches (in the report's order), in percent.
+pub fn outline(c: &[[f64; 2]; 4]) -> [[f64; 2]; 4] {
+    // Half a patch and a bit of the frame, of the 5 and 3 steps between the middles.
+    let (out_x, out_y) = (0.65 / 5.0, 0.65 / 3.0);
+    // The neighbour along the row and the one along the column.
+    [(0, 1, 3), (1, 0, 2), (2, 3, 1), (3, 2, 0)].map(|(at, row, column)| {
+        std::array::from_fn(|i| {
+            let out = out_x * (c[at][i] - c[row][i]) + out_y * (c[at][i] - c[column][i]);
+            (c[at][i] + out) * 100.0
+        })
+    })
 }
 
 /// A patch's colour for the page.
@@ -428,6 +441,16 @@ mod tests {
         assert!(note(&r).contains("väčšie číslo f"));
         r.automatic = true;
         assert!(note(&r).contains("Pleť"));
+    }
+
+    #[test]
+    fn the_outline_goes_around_the_chart() {
+        let at = outline(&[[0.2, 0.2], [0.7, 0.2], [0.7, 0.5], [0.2, 0.5]]);
+        let round = at.map(|p| p.map(|v| (v * 10.0).round() / 10.0));
+        assert_eq!(
+            round,
+            [[13.5, 13.5], [76.5, 13.5], [76.5, 56.5], [13.5, 56.5]]
+        );
     }
 
     #[test]

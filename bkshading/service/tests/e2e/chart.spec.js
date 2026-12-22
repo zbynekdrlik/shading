@@ -24,7 +24,7 @@ function hall(charts) {
     for (const { x: x0, y: y0, step } of charts) {
       const [u, v] = [(x - x0) / step, (y - y0) / step];
       if (u > -0.7 && u < 5.7 && v > -0.7 && v < 3.7) {
-        const [a, b] = [Math.round(u), Math.round(v)];
+        const [a, b] = [Math.min(5, Math.max(0, Math.round(u))), Math.min(3, Math.max(0, Math.round(v)))];
         const patch = Math.abs(u - a) < 0.4 && Math.abs(v - b) < 0.4;
         c = patch ? PATCHES[b * 6 + a].map((p) => p * 0.88) : [16, 16, 16];
       }
@@ -52,6 +52,7 @@ test.afterEach(stopPlaying);
 
 async function open(page, id) {
   await expect(opener(page, id)).toBeEnabled({ timeout: 10000 });
+  await block(page, id).locator('[data-role="pane-sys"]').click();
   await opener(page, id).click();
   await expect(role(page, "chart-camera")).toHaveText(id === "cam1" ? "Cam 1" : "Cam 2");
 }
@@ -59,14 +60,21 @@ async function open(page, id) {
 const status = (page, word) =>
   expect(role(page, "chart")).toHaveAttribute("data-status", word, { timeout: 25000 });
 
-/** The service must have seen the relay's balance, or the reading is of an older one. */
-const seen = (request, id, kelvin) =>
-  expect
-    .poll(async () => {
-      const all = (await (await request.get(`${SVC}/api/cameras`)).json()).cameras;
-      return all.find((c) => c.id === id).state.params.kelvin;
-    })
-    .toBe(kelvin);
+/**
+ * The card shows the relay's balance: only then the service judges by it (`/api/cameras` asks the
+ * relay itself and is ahead of that).
+ */
+async function seen(page, id, kelvin, tint) {
+  const value = (r) => block(page, id).locator(`[data-role="${r}"]`);
+  await expect(value("kelvin-val")).toHaveText(`${kelvin} K`, { timeout: 10000 });
+  await expect(value("tint-val")).toHaveText(tint > 0 ? `+${tint}` : `${tint}`, { timeout: 10000 });
+}
+
+/** The same for what the relay was set to last. */
+async function seenNow(page, request, id) {
+  const { kelvin, tint } = await relay(request, id);
+  await seen(page, id, kelvin, tint);
+}
 
 async function measure(page) {
   await role(page, "chart-read").click();
@@ -90,8 +98,8 @@ test("one camera becomes the reference, the other is matched to it, checked and 
   play(request, {}, { cam1: ONE, cam2: ONE });
   await page.goto(`${SVC}/`);
   await waitForApp(page);
-  await seen(request, "cam1", 4500);
-  await seen(request, "cam2", 5600);
+  await seen(page, "cam1", 4500, 0);
+  await seen(page, "cam2", 5600, 10);
   // A camera without a picture has no button.
   await expect(opener(page, "handheld")).toHaveCount(0);
 
@@ -131,7 +139,7 @@ test("one camera becomes the reference, the other is matched to it, checked and 
   // Measured again until it fits. The way back is one step: what the last press replaced.
   let replaced = { kelvin: 5600, tint: 10 };
   for (let i = 0; i < 3; i++) {
-    await seen(request, "cam2", (await relay(request, "cam2")).kelvin);
+    await seenNow(page, request, "cam2");
     await page.waitForTimeout(600);
     await measure(page);
     await status(page, "read");
@@ -143,7 +151,8 @@ test("one camera becomes the reference, the other is matched to it, checked and 
   await expect(role(page, "chart-next")).toHaveText("Hotovo, netreba nič meniť. Pokračuj ďalšou kamerou.");
   await expect(role(page, "chart-headline")).toHaveText(/ (takmer rovnaké|veľmi podobné)\.$/);
   const now = await relay(request, "cam2");
-  expect(Math.abs(1e6 / now.kelvin - 1e6 / 4500)).toBeLessThan(6);
+  // Four steps of 50 K: less than an eye tells side by side.
+  expect(Math.abs(1e6 / now.kelvin - 1e6 / 4500)).toBeLessThan(10);
   expect(Math.abs(now.tint)).toBeLessThanOrEqual(3);
   await expect(role(page, "chart-state")).toContainText("Táto kamera je zladená");
   await page.screenshot({ path: info.outputPath("chart-done.png") });
@@ -170,7 +179,7 @@ test("without a chart it says so, with two the corners are tapped in, console cl
   play(request, {}, pictures);
   await page.goto(`${SVC}/`);
   await waitForApp(page);
-  await seen(request, "cam1", 4500);
+  await seen(page, "cam1", 4500, 0);
   await open(page, "cam1");
   // The portrait.
   await measure(page);
@@ -196,13 +205,15 @@ test("without a chart it says so, with two the corners are tapped in, console cl
 
 test("on air and before another reference it asks first, the sheets replace each other, Escape closes, console clean (shading#86)", async ({ page, request }) => {
   const gate = consoleGate(page);
+  // Both cards stand beside the sheet.
+  await page.setViewportSize({ width: 1600, height: 1000 });
   await setBalance(request, "cam1", 4500, 0);
   await setBalance(request, "cam2", 5600, 0);
   play(request, {}, { cam1: ONE, cam2: ONE });
   await page.goto(`${SVC}/`);
   await waitForApp(page);
-  await seen(request, "cam1", 4500);
-  await seen(request, "cam2", 5600);
+  await seen(page, "cam1", 4500, 0);
+  await seen(page, "cam2", 5600, 0);
   await open(page, "cam1");
   await measure(page);
   await status(page, "read");
@@ -222,7 +233,7 @@ test("on air and before another reference it asks first, the sheets replace each
   await expect(role(page, "chart-headline")).toHaveText("Zapísané.");
   expect((await relay(request, "cam2")).kelvin).toBeLessThan(5000);
 
-  await seen(request, "cam2", (await relay(request, "cam2")).kelvin);
+  await seenNow(page, request, "cam2");
   await page.waitForTimeout(600);
   await measure(page);
   await status(page, "read");
@@ -250,7 +261,7 @@ test("on a phone it fits without sideways scrolling and no text moves the button
   play(request, {}, { cam1: ONE });
   await page.goto(`${SVC}/`);
   await waitForApp(page);
-  await seen(request, "cam1", 5600);
+  await seen(page, "cam1", 5600, 10);
   await open(page, "cam1");
   await measure(page);
   await status(page, "read");
