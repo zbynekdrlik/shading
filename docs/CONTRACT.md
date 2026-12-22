@@ -432,7 +432,8 @@ UseDomains=no
     while the camera is offline, and from an older relay. `active`: `true` = the camera's codec is
     Blackmagic RAW, so the values show in the picture; `false` = another codec, which stores the
     values and ignores them; `null` = the codec is not known.
-  - Read at the read floor after the exposure read is done, never in it. A part that could not be
+  - Read at the read floor after the exposure read is done, never in it, and with the next state
+    after a lost camera link or a value that could not be read back. A part that could not be
     read keeps its last value.
   - **`PUT /api/params` key `color`:** the same shape, every field optional, plus `reset: true` =
     everything neutral first. One camera `PUT` per touched resource, with only the given fields. It
