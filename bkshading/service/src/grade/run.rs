@@ -401,28 +401,51 @@ async fn write(
             return Err(why);
         }
     };
-    let result = state.agg.forward_set(cam, &request).await;
-    // Also after a failure: the write may have reached the camera.
-    state.previews.skin().restart(id, wall_clock_ms().max(now));
-    let taken = match result {
-        Ok(answer) => {
-            let kept = answer
-                .as_ref()
-                .map(|rs| not_applied_of(&request, &rs.not_applied))
-                .unwrap_or_default();
-            if let Some(rs) = answer {
-                let values = Values::of(&rs);
-                grader.store.update(id, |c| c.known.foreign(&values));
-                state.agg.publish_update(&state.live_tx, cam, rs);
-            }
-            kept.is_empty()
+    // The log keeps to what is known to have changed; a whole set of values goes out all the same.
+    let mut logged: Vec<GradeChange> = changes
+        .iter()
+        .filter(|c| !values::same(&c.key, c.from, c.to))
+        .cloned()
+        .collect();
+    let whole = matches!(event, GradeEvent::Restored | GradeEvent::Undone);
+    let mut again = whole;
+    let taken = loop {
+        let result = state.agg.forward_set(cam, &request).await;
+        // Also after a failure: the write may have reached the camera.
+        state.previews.skin().restart(id, wall_clock_ms().max(now));
+        let Ok(answer) = result else { break false };
+        // Queued: the next readings tell.
+        let Some(rs) = answer else { break true };
+        let has = Values::of(&rs);
+        let kept = !not_applied_of(&request, &rs.not_applied).is_empty();
+        let missing = if whole {
+            has.missing(&changes)
+        } else {
+            Vec::new()
+        };
+        grader.store.update(id, |c| c.known.foreign(&has));
+        state.agg.publish_update(&state.live_tx, cam, rs);
+        if !kept && missing.is_empty() {
+            break true;
         }
-        Err(_) => false,
+        // Once more; the camera may have come on air meanwhile.
+        if !again || go().is_err() {
+            if !missing.is_empty() {
+                logged = missing;
+            }
+            break false;
+        }
+        again = false;
+        tracing::warn!(
+            camera = id,
+            ?missing,
+            "grader: the camera shows other values, written once more"
+        );
     };
     let step = event == GradeEvent::Step;
     let done = if taken { event } else { GradeEvent::Failed };
     tracing::info!(camera = id, event = ?done, ?on_air,
-        changes = %serde_json::to_string(&changes).unwrap_or_default(), "grader: wrote");
+        changes = %serde_json::to_string(&logged).unwrap_or_default(), "grader: wrote");
     grader.live(id, |l| {
         l.proposal = None;
         l.retry_ms = (!taken).then_some(now + RETRY_MS);
@@ -441,7 +464,7 @@ async fn write(
     });
     grader
         .store
-        .update(id, |c| c.note(now, done, on_air, changes));
+        .update(id, |c| c.note(now, done, on_air, logged));
     grader.save().await;
     taken.then_some(()).ok_or(GradeRefusal::NotWritten)
 }
@@ -623,11 +646,12 @@ pub async fn undo(
     allowed(state, &cam.id, confirm)?;
     let values = present(state, &cam.id)?;
     let settings = grader.store.camera(&cam.id);
-    let changes = way_back(&settings.undo, &values);
     // Under a running automatic mode the two would work against each other.
-    if changes.is_empty() || settings.runs() {
+    if way_back(&settings.undo, &values).is_empty() || settings.runs() {
         return Err(GradeRefusal::NothingToDo);
     }
+    // All of them: the last reading may be older than what somebody turned at the camera.
+    let changes = values.whole_to(&Values::default().with(&settings.undo));
     let go = || allowed(state, &cam.id, confirm);
     write(state, cam, changes, GradeEvent::Undone, now, go).await
 }
@@ -666,15 +690,14 @@ pub async fn stop(
         settings.strength,
         &values,
     );
-    if !changes.is_empty() {
-        let go = || allowed(state, &cam.id, confirm);
-        write(state, cam, changes, GradeEvent::Restored, now, go).await?;
-    }
+    let go = || allowed(state, &cam.id, confirm);
+    write(state, cam, changes, GradeEvent::Restored, now, go).await?;
     // Off in memory only: a restart would bring the automatic mode back.
     saved.then_some(()).ok_or(GradeRefusal::Write)
 }
 
-/// From the camera's values to the look's own; the corrector only where it acts.
+/// From the camera's values to the look's own, also those that `now` shows as right already: it may
+/// be an old reading. The corrector only where it acts.
 pub fn restore(look: &Look, strength: u8, now: &Values) -> Vec<GradeChange> {
     let target = look.at(strength);
     let mut to = if corrector_acts(now) == Some(true) {
@@ -684,7 +707,7 @@ pub fn restore(look: &Look, strength: u8, now: &Values) -> Vec<GradeChange> {
     };
     to.set(KELVIN, target.balance.kelvin as f64);
     to.set(TINT, target.balance.tint as f64);
-    now.changes_to(&to)
+    now.whole_to(&to)
 }
 
 /// `PUT /api/looks/<name>`: a look from what camera `cam` has and shows now.
