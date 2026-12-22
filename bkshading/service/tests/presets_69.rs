@@ -160,6 +160,7 @@ async fn serve_with(addresses: &[(&str, &str)], store: PresetStore, extra: &str)
         lifecycle: bkshading::lifecycle::LifecycleLog::new(),
         presets: store.clone(),
         skin_reference: Default::default(),
+        grade: Default::default(),
         presence: bkshading::presence::PresenceTable::new(),
         obs: bkshading::obs::ObsWatch::default(),
     };

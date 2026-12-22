@@ -1,11 +1,13 @@
 //! The panel's live state (fohmixer-ui's `store`): the cameras and the venue layout as the service
 //! pushes them, the connection, ARRANGE and its note. One [`Store`] per page, provided as context.
 //! `color_io` holds the colour wheels' writes (shading#83), `skin_io` the skin helper's (shading#85),
+//! `grade_io` the automatic grader's calls (shading#90),
 //! `conn` the connection's pure rules, `net` the browser IO that feeds the store, `usage_io`
 //! the per-control usage recorder (shading#43), `lifecycle_io` the page-lifecycle log (shading#44).
 
 pub mod color_io;
 pub mod conn;
+pub mod grade_io;
 pub mod lifecycle_io;
 pub mod look_io;
 pub mod net;
@@ -17,6 +19,7 @@ pub mod usage_io;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use bkshading_proto::grade::GradeBadge;
 use bkshading_proto::layout::{hidden_count, LayoutDoc};
 use bkshading_proto::preset::{Preset, RecallAnswer};
 use bkshading_proto::skin::WhiteBalance;
@@ -63,6 +66,8 @@ pub struct Store {
     pub skin_for: RwSignal<Option<String>>,
     /// Per camera the white balances before each applied proposal, the last one last (shading#85).
     skin_undo: RwSignal<BTreeMap<String, Vec<WhiteBalance>>>,
+    /// The cameras whose automatic grader is on (shading#90).
+    pub grades: RwSignal<BTreeMap<String, GradeBadge>>,
     /// How the cards stand (shading#24), remembered per device.
     pub card_layout: RwSignal<CardLayout>,
     /// The colour mode for the room (shading#24), remembered per device.
@@ -104,6 +109,7 @@ impl Store {
             colors: RwSignal::new(BTreeMap::new()),
             skin_for: RwSignal::new(None),
             skin_undo: RwSignal::new(BTreeMap::new()),
+            grades: RwSignal::new(BTreeMap::new()),
             card_layout: RwSignal::new(CardLayout::default()),
             theme_mode: RwSignal::new(ThemeMode::default()),
             tls: RwSignal::new(None),

@@ -5,6 +5,7 @@
 pub mod aggregator;
 pub mod client_budget;
 pub mod config;
+pub mod grade;
 pub mod http;
 pub mod https;
 pub mod json_file;

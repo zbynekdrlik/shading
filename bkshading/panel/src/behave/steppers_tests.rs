@@ -34,6 +34,7 @@ pub(crate) fn cam() -> CameraView {
                 focus_distance: None,
                 focus_norm: None,
                 iris_range_pos: None,
+                focal_mm: None,
             },
             caps: Some(CameraCaps {
                 iso_choices: vec![100, 200, 400, 800],

@@ -129,6 +129,7 @@ fn shading_params_wire_is_camel_case() {
         focus_distance: None,
         focus_norm: Some(0.25),
         iris_range_pos: Some(0.5),
+        focal_mm: None,
     };
     let json = serde_json::to_string(&p).unwrap();
     assert!(json.contains("\"apertureAv\""));

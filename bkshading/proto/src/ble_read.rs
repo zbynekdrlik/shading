@@ -178,6 +178,7 @@ pub fn ble_params_and_caps(model: &BleModel, grid: &[f64]) -> (ShadingParams, Ca
         focus_distance: None,
         focus_norm: model.fixed(params::FOCUS),
         iris_range_pos: None,
+        focal_mm: model.int(params::ZOOM_MM).filter(|v| *v > 0),
     };
     let caps = CameraCaps {
         iso_choices: POCKET_ISO_CHOICES.to_vec(),

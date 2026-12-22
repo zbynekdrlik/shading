@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use crate::preview::decimate::Decimator;
 use crate::preview::encode::encode_jpeg;
 use crate::preview::source::PreviewSource;
-use crate::preview::store::{wall_clock_ms, PreviewStore};
+use crate::preview::store::{wall_clock_ms, Demand, PreviewStore, GRADE_FRAME_MS};
 use crate::preview::{PreviewConfig, PREVIEW_DEMAND_POLL_MS};
 
 /// A source builder: NDI-source-name + the preview config → a boxed [`PreviewSource`] (or an
@@ -105,7 +105,8 @@ pub fn cycle(
     decim: &mut Decimator,
     trouble: &mut RepeatGate,
 ) -> CycleLog {
-    if !store.wanted(wall_clock_ms()) {
+    let demand = store.demand(cam_id, wall_clock_ms());
+    if demand == Demand::Nobody {
         tracing::trace!(cam = %cam_id, "preview: no viewer, no receiver");
         return CycleLog {
             warned: false,
@@ -118,7 +119,7 @@ pub fn cycle(
     // A viewer is there: a parked camera resumes (logged once, at the transition).
     let resumed = trouble.resume();
     if resumed {
-        tracing::info!(cam = %cam_id, source = %source_name, "preview resumed: a viewer is back");
+        tracing::info!(cam = %cam_id, source = %source_name, demand = ?demand, "preview resumed: a viewer is back");
     }
     match build(source_name, cfg) {
         Ok(mut src) => {
@@ -246,7 +247,7 @@ pub struct SessionEnd {
 }
 
 /// Drive one connected source into the store until it fails, or until nobody watches
-/// ([`PreviewStore::wanted`], checked before every capture: `parked`). `trouble` is the camera's
+/// ([`PreviewStore::demand`], checked before every capture: `parked`). `trouble` is the camera's
 /// warning gate, shared across reconnects: a stored frame clears it. Public for the worker tests.
 pub fn run_source(
     cam_id: &str,
@@ -265,8 +266,21 @@ pub fn run_source(
     // would freeze the preview for as long as that one ran (shading#3).
     decim.reset();
     let mut stored = false;
+    // When the last kept frame arrived, on this connection's clock.
+    let mut kept_ms: Option<u64> = None;
     loop {
-        if !store.wanted(wall_clock_ms()) {
+        let demand = store.demand(cam_id, wall_clock_ms());
+        let since_kept = |now: u64| kept_ms.map_or(u64::MAX, |at| now.saturating_sub(at));
+        if demand == Demand::Grader && cfg.snapshot {
+            // shading#90: in snapshot mode every capture creates a receiver, so between the
+            // grader's frames there is none. Short naps: a viewer who comes back is served at once.
+            let since = since_kept(started.elapsed().as_millis() as u64);
+            if since < GRADE_FRAME_MS {
+                thread::sleep(Duration::from_millis((GRADE_FRAME_MS - since).min(100)));
+                continue;
+            }
+        }
+        if demand == Demand::Nobody {
             return SessionEnd {
                 error: "no viewer".into(),
                 stored,
@@ -280,7 +294,7 @@ pub fn run_source(
         let mut keep = || {
             let now = started.elapsed().as_millis() as u64;
             arrived_ms = Some(now);
-            decim.is_due(now)
+            decim.is_due(now) && (demand == Demand::Viewer || since_kept(now) >= GRADE_FRAME_MS)
         };
         let got = src.next_frame(timeout, &mut keep);
         match got {
@@ -311,6 +325,7 @@ pub fn run_source(
                 );
                 if let Some(at) = arrived_ms {
                     decim.mark_emitted(at);
+                    kept_ms = Some(at);
                 }
             }
             Ok(None) => { /* timeout, an event, or a frame thinned to the target fps */ }
