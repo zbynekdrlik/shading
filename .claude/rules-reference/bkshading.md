@@ -1025,6 +1025,31 @@ goes onto one camera, all, or the cameras selected on the cards, each camera get
   Locally: `cargo build -p bkshading --no-default-features`, copy `target/debug/bkshading` away,
   then build the default one for `BKSHADING_BIN`.
 
+## Automatic grader (shading#90, v0.2.46)
+- **The corrector's answer is ASSUMED** (`grade/control.rs`, `mod assumed`): brightness of the face
+  per gamma, black per lift. Kelvin and tint are measured (`skin/propose.rs`). After the measurement
+  on cam5 replace the two numbers there; the simulations in `tests/grade_90.rs` hold for half to
+  twice the assumed answer.
+- The skin "120-124 / 0.14 / 0.58" of 22.12.2026 was read at 4500 K with neutral wheels, so it is the
+  look `natural`, not `film-warm`: that one's skin (124.5 / 0.175) is computed from it.
+- One face cannot tell a person's own colour from a wrong kelvin (see the skin helper), so the
+  protection is the narrow range around the look (`MIRED_LIMIT`), not a better reading.
+- `ON_AIR.mired` 3.4 = one 50 K step from 3900 K up. A larger one breaks the Lab test on bright white
+  with the look's contrast on. Below 3900 K a camera in program is left alone and says `at-limit`.
+- On air = everything except "the tally says that another camera is": tally off or lost, program 0
+  (a scene that is not one camera) and a handheld all count as on air.
+- `run::automatic_step` is the only write without a person's confirmation. Do not make it public or
+  give it a route: `grade/apply`, `undo` and `stop` go through `allowed`.
+- **A new route that writes to a camera must call `state.grade.hand(..)` before it writes.** Without it
+  the pause comes only with the next reading, and a write of the value the grader sent last is never
+  noticed.
+- A write's values are saved to `bkshading-grade.json` before they go out, so a service that dies in
+  between does not take its own write for a hand's at the next start.
+- The picture's saturation and the colour of its dark and bright parts are shown and logged only:
+  they follow the backdrop.
+- E2E `grade.spec.js` shares the skin helper's instance and `skin-cameras.js`. On dev1 port 8780
+  belongs to another project: run a copy of `service/tests` with the 87xx ports changed.
+
 ## Panel presence + the panel machine's OBS (shading#68, v0.2.38)
 dcontroller#294 readiness: "is the PP grading notebook's panel open and its OBS live?".
 - `?panel=<name>` -> `localStorage shading.panel` (`behave/presence.rs`, `store/presence_io.rs`,

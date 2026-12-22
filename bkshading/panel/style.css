@@ -715,13 +715,14 @@ dialog.presets .presults li[data-outcome="failed"] { color: var(--bad-text); }
 .farby[data-grade="runs"] { border-color: var(--ok); color: var(--ok); }
 .farby[data-grade="waits"] { border-color: var(--warn-text); color: var(--warn-text); }
 .skin [hidden] { display: none; }
-.skin .gmodes { display: flex; align-items: center; gap: 12px; margin-top: 8px; }
+.skin .gtop { position: relative; display: flex; align-items: center; gap: 14px; min-height: 52px; margin-top: 8px; }
+.skin .gmodes { display: flex; align-items: center; gap: 12px; }
 .skin .glab { color: var(--label); font-size: 15px; font-weight: 600; }
 .skin .seg button { border: 0; border-radius: 0; background: transparent; color: var(--dim); }
 .skin .seg button[aria-pressed="true"] { background: var(--btn); color: var(--text); box-shadow: inset 0 -3px 0 var(--accent); }
 /* Its place is always there: a question moves nothing. */
 .skin .gask {
-    display: flex; align-items: center; gap: 10px; min-height: 52px; margin-top: 8px; padding: 4px 12px; border-radius: 12px;
+    flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 4px 12px; border-radius: 12px;
     background: var(--warn-bg); color: var(--warn-text); font-size: 15px; font-weight: 600;
 }
 .skin .gask.gone { visibility: hidden; }
@@ -751,11 +752,13 @@ dialog.presets .presults li[data-outcome="failed"] { color: var(--bad-text); }
     .skin .sdo .sapply { min-width: 0; }
     .skin .sref span { flex: 0 0 100%; min-height: 34px; }
     .skin .sref button { flex: 1; padding: 0 8px; font-size: 14px; }
-    .skin .gmodes { flex-wrap: wrap; gap: 6px; }
+    .skin .chead h2 { flex-basis: 50%; }
+    .skin .gmodes { flex: 1; flex-wrap: wrap; gap: 6px; }
     .skin .glab, .skin .gmodes .seg, .skin .glook label { flex: 0 0 100%; }
     .skin .gmodes .seg button { flex: 1; padding: 0 4px; }
     .skin .glook select { flex: 1; }
-    .skin .gask { flex-wrap: wrap; min-height: 96px; font-size: 14px; }
+    /* Over the scope: not over the button that was just pressed, so a second tap confirms nothing. */
+    .skin .gask { position: absolute; z-index: 1; left: 0; right: 0; top: calc(100% + 6px); height: 112px; flex-wrap: wrap; align-content: center; font-size: 14px; }
     .skin .gask span { flex: 0 0 100%; }
     .skin .gask button { flex: 1; }
     .skin .gsay { height: 216px; }

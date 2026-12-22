@@ -163,6 +163,7 @@ pub fn GradeModes(g: Grading) -> impl IntoView {
         })
         .to_vec();
     view! {
+        <div class="gtop">
         <div class="gmodes">
             <span class="glab" id="grade-mode-label">{MODE_LABEL}</span>
             <div class="seg" role="group" aria-labelledby="grade-mode-label">{modes}</div>
@@ -180,6 +181,7 @@ pub fn GradeModes(g: Grading) -> impl IntoView {
             <button type="button" data-role="grade-cancel" on:click=move |_| g.pending.set(None)>
                 {CANCEL_TEXT}
             </button>
+        </div>
         </div>
     }
 }
@@ -341,6 +343,7 @@ pub fn GradeLook(g: Grading) -> impl IntoView {
                     data-role="grade-strength"
                     disabled=move || g.busy.get()
                     prop:value=move || strength().to_string()
+                    style:--p=move || format!("{}%", strength())
                     on:input=move |e| sliding.set(event_target_value(&e).parse().ok())
                     on:change=move |e| {
                         sliding.set(None);
