@@ -8,7 +8,7 @@ const { test, expect } = require("@playwright/test");
 const { consoleGate, neutraliseServiceWorker, waitForApp } = require("./next-helpers");
 
 const SVC = "http://127.0.0.1:8777";
-const STUBS = { cam1: "http://127.0.0.1:8788", cam2: "http://127.0.0.1:8789" };
+const STUBS = { cam1: "http://127.0.0.1:8776", cam2: "http://127.0.0.1:8789" };
 const PORTRAIT = fs.readFileSync(path.join(__dirname, "..", "fixtures", "skin", "bluford.ppm"));
 const HEADER = "P6\n320 180\n255\n".length;
 
@@ -212,6 +212,8 @@ test("without a readable face there is only the reason, and a write the camera r
 
 test("it asks only while it is open, the two sheets replace each other, Escape closes, console clean (shading#85)", async ({ page, request }) => {
   const gate = consoleGate(page);
+  // Tall enough that the wheels do not cover the card's buttons.
+  await page.setViewportSize({ width: 1600, height: 1200 });
   play(request);
   const asked = [];
   page.on("request", (r) => {

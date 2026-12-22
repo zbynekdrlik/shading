@@ -11,7 +11,7 @@ reconnect_backoff_ms = 300
 id = "cam1"
 label = "Cam 1"
 transport = "cambox-relay"
-address = "127.0.0.1:8788"
+address = "127.0.0.1:8776"
 ndi_preview = "picture:.skin-cam1.ppm"
 
 [[camera]]

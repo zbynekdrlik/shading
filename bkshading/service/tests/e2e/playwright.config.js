@@ -35,7 +35,7 @@ const BLE_SVC_PORT = 8779;
 const PRESET_STUB_PORTS = [8772, 8773, 8774];
 const PRESET_SVC_PORT = 8775;
 // shading#85: the skin helper on the binary built without `ndi`, whose cameras show picture files.
-const SKIN_STUB_PORTS = [8788, 8789];
+const SKIN_STUB_PORTS = [8776, 8789];
 const SKIN_SVC_PORT = 8777;
 const LAYOUT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "bkshading-e2e-layout-"));
 const layout = (name) => path.join(LAYOUT_DIR, `${name}.json`);

@@ -1015,7 +1015,7 @@ goes onto one camera, all, or the cameras selected on the cards, each camera get
 - The measurement runs in the preview worker's own thread on the frame before the JPEG. The open
   sheet's GET is the demand: a new reader of that route makes the service measure.
 - Never commit a frame of the rig with a person: the repo is public. Fixtures are NASA portraits.
-- E2E `skin.spec.js` (:8777, stubs :8788 and :8789) runs a second binary built with
+- E2E `skin.spec.js` (:8777, stubs :8776 and :8789) runs a second binary built with
   `--no-default-features` (`BKSHADING_PICTURE_BIN`), whose `ndi_preview = "picture:<file>"` shows a
   PPM file; the spec plays the camera and rewrites the file after every white balance write.
   Locally: `cargo build -p bkshading --no-default-features`, copy `target/debug/bkshading` away,
