@@ -123,7 +123,7 @@ pub fn advice(report: &SkinReport) -> String {
         }),
         SkinStatus::Good if report.reference.is_some() => "Sedí so vzorom.".into(),
         SkinStatus::Good => format!(
-            "Či nie je celý obraz trochu teplý alebo studený, bez vzoru nespoznám. Keď sa ti pleť páči, daj „{REFERENCE_TEXT}“ a ostatné kamery dorovnáš na ňu."
+            "Či nie je celý obraz príliš teplý alebo studený, bez vzoru nespoznám. Keď sa ti pleť páči, daj „{REFERENCE_TEXT}“ a ostatné kamery dorovnáš na ňu."
         ),
         SkinStatus::Measuring => "Potrvá to pár sekúnd.".into(),
         SkinStatus::NoPicture => "Bez obrazu sa nedá merať.".into(),

@@ -211,25 +211,27 @@ fn towards_the_skin_line_a_cast_is_taken_out_and_it_stops_there() {
 }
 
 /// Without a reference a pure kelvin error cannot be told from a person's own colour, so it is not
-/// taken out whole; but the picture never ends worse, and a strong one ends much better.
+/// taken out whole and a part of it goes into the tint. A small one may stay (up to a twentieth
+/// worse), the strongest loses at least two fifths, and the tint takes two steps, or three at 10000 K.
 #[test]
-fn towards_the_skin_line_a_wrong_kelvin_never_ends_worse() {
+fn towards_the_skin_line_a_wrong_kelvin_is_reduced_within_limits() {
     let detector = Detector::new().unwrap();
     let right = wb(4500, 0);
     for scene in scenes() {
-        for (kelvin, left) in [
-            (3000, 1.0),
-            (3600, 1.0),
-            (5600, 1.05),
-            (7000, 0.88),
-            (10000, 0.6),
+        for (kelvin, left, tint) in [
+            (3000, 1.0, 30),
+            (3600, 1.0, 15),
+            (5600, 1.05, 15),
+            (7000, 0.88, 30),
+            (10000, 0.6, 45),
         ] {
             let start = wb(kelvin, 0);
             let (path, report) = work(&detector, &scene, right, start, None);
             println!("{path:?}");
             assert_eq!(report.status, SkinStatus::Good, "{path:?}");
-            let end = cast(path[path.len() - 1], right) / cast(start, right);
-            assert!(end <= left, "{end} {path:?}");
+            let last = path[path.len() - 1];
+            let end = cast(last, right) / cast(start, right);
+            assert!(end <= left && last.tint.abs() <= tint, "{end} {path:?}");
         }
     }
 }

@@ -34,8 +34,9 @@ pub const SATURATION: (f64, f64) = (0.10, 0.32);
 const MIDDLE: f64 = 0.20;
 /// Good is this close to the target, in units of saturation. The general line needs a wide band: six
 /// people in well graded NASA portraits lie up to 0.036 from it (hue 112 to 131 degrees). The
-/// venue's own reference is a narrow one, about 10 mireds (200 K at 4500 K): single readings of one
-/// person in one light differ by up to 0.0124 (six frames of cam5).
+/// venue's own reference is a narrow one, about 10 mireds (200 K at 4500 K) or 10 tint steps. That
+/// is a choice: a little above the 0.0124 by which single readings of one person in one light
+/// differed on cam5, so that a turned head does not bring a proposal.
 pub const NEAR_LINE: f64 = 0.037;
 pub const NEAR_REFERENCE: f64 = 0.014;
 /// Further than this no white balance error explains it: a coloured light.

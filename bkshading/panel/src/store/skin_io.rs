@@ -56,7 +56,9 @@ impl Store {
         write(id, back).await?;
         self.skin_undo.update(|u| {
             if let Some(earlier) = u.get_mut(id) {
-                earlier.truncate(at);
+                // The step itself stays: the camera may have refused it. Once it has the values,
+                // `way_back` leads past it.
+                earlier.truncate(at + 1);
             }
         });
         Ok(())

@@ -134,7 +134,10 @@ test("a green face is named, one press writes kelvin and tint, it is measured ag
   await expect(role(page, "skin-apply")).toBeDisabled();
   for (let i = 0; i < presses; i++) {
     await expect(role(page, "skin-undo")).toBeEnabled();
+    const to = (await role(page, "skin-undo-to").textContent()) || "";
     await role(page, "skin-undo").click();
+    // The next press leads one step further, or nowhere.
+    await expect(role(page, "skin-undo-to")).not.toHaveText(to);
     await expect(role(page, "skin-undo")).toBeEnabled({ enabled: i < presses - 1 });
   }
   await expect.poll(async () => (await relay(request, "cam1")).tint).toBe(-45);
@@ -212,6 +215,16 @@ test("without a readable face there is only the reason, and a write the camera r
   expect((await relay(request, "cam1")).tint).toBe(-45);
   // Nothing changed, so there is nothing to go back to.
   await expect(role(page, "skin-undo")).toBeDisabled();
+
+  // A refused way back stays there to be pressed again.
+  await request.post(`${STUBS.cam1}/__write`, { data: { refuse: false } });
+  await role(page, "skin-apply").click();
+  await expect(role(page, "skin-undo-to")).toHaveText("4500 K, tint -45");
+  await request.post(`${STUBS.cam1}/__write`, { data: { refuse: true, reason: "camera-kept-value" } });
+  await role(page, "skin-undo").click();
+  await expect(role(page, "skin-trouble")).toHaveText("Kamera zápis prijala, ale ponechala si pôvodnú hodnotu");
+  await expect(role(page, "skin-undo")).toBeEnabled();
+  await expect(role(page, "skin-undo-to")).toHaveText("4500 K, tint -45");
   gate.assertClean();
 });
 
