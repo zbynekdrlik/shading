@@ -660,7 +660,7 @@ dialog.presets .presults li[data-outcome="failed"] { color: var(--bad-text); }
 .colors .knob { position: relative; display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; font-size: 14px; }
 .colors .klab { color: var(--label); font-weight: 600; }
 .colors .knob input[type=range] { flex: 1; min-width: 0; touch-action: pan-y; }
-.colors .knob .num { flex: 0 0 54px; }
+.colors .knob .num { flex: 0 0 60px; }
 .colors .back { min-width: 44px; padding: 0; font-size: 20px; line-height: 1; }
 @media (max-width: 760px) {
     .colors .wheels { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -674,11 +674,12 @@ dialog.presets .presults li[data-outcome="failed"] { color: var(--bad-text); }
     .colors .chead button { padding: 0 10px; font-size: 14px; }
     .colors .codec { flex-wrap: wrap; height: 116px; align-content: center; gap: 8px; font-size: 13px; line-height: 18px; }
     .colors .codec span { flex: 0 0 100%; }
-    .colors .wheelbox { padding: 8px 6px; }
-    .colors .wrgb { gap: 4px; }
+    .colors .wheels { gap: 8px; }
+    .colors .wheelbox { padding: 8px 4px; }
+    .colors .wrgb { gap: 2px; }
     .colors .part { flex-direction: column; gap: 0; }
     .colors .letter { font-size: 12px; line-height: 14px; }
     /* 16px: an iPhone zooms the page into a smaller field. */
-    .colors .num { flex: none; height: 44px; padding: 0; font-size: 16px; letter-spacing: -0.3px; }
+    .colors .num { flex: none; height: 44px; padding: 0; font-size: 16px; letter-spacing: -0.7px; }
     .colors .knob .num { flex: 0 0 56px; }
 }

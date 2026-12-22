@@ -99,10 +99,23 @@ fn arrows_move_a_wheel_and_other_keys_do_not() {
 
 #[test]
 fn numbers_read_in_slovak() {
-    assert_eq!(number(0.154), "0,15");
-    assert_eq!(number(-0.001), "0,00");
-    assert_eq!(number(-1.5), "-1,50");
-    assert_eq!(balance_text(&Wheel::all(1.0)), "R 1,00 · G 1,00 · B 1,00");
+    // Always the three decimals that are written, so the text does not jump during a drag.
+    for (v, text) in [
+        (0.005, "0,005"),
+        (-0.008, "-0,008"),
+        (-0.125, "-0,125"),
+        (0.25, "0,250"),
+        (1.0, "1,000"),
+        // As the camera reads 0.15 back.
+        (0.14990234375, "0,150"),
+        (-0.0001, "0,000"),
+    ] {
+        assert_eq!(number(v), text);
+    }
+    assert_eq!(
+        balance_text(&Wheel::all(1.0)),
+        "R 1,000 · G 1,000 · B 1,000"
+    );
     assert_eq!(percent(5.0, (0.0, 4.0)), 100.0);
     assert_eq!(percent(1.0, (0.0, 4.0)), 25.0);
 }
