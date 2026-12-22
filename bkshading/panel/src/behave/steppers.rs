@@ -24,8 +24,7 @@ pub const KELVIN_STEP: i64 = 100;
 pub const TINT_STEP: i64 = 1;
 /// The white balance range when the relay sends none.
 pub const KELVIN_RANGE: (i64, i64) = (2500, 10000);
-/// The tint range (the camera's own).
-pub const TINT_RANGE: (i64, i64) = (-50, 50);
+pub use bkshading_proto::mapping::TINT_RANGE;
 /// How far apart two f-numbers must be to count as different stops (the panel shows one decimal; a
 /// pushed f-number comes from `apertureAv` and is never exactly a grid entry).
 pub const F_NUMBER_EPS: f64 = 0.05;

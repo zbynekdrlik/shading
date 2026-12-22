@@ -841,6 +841,25 @@ UseDomains=no
     before, which then leaves the colour alone). A recall writes it with the camera's other values;
     in PGM it is written, only the aperture waits. A camera that reports no `color` now gets
     `skipped: [{key: "color", reason: "no-corrector"}]`.
+- **Skin helper (since v0.2.45, shading#85, additive).** Service<->panel only; three NEW routes,
+  every existing route keeps its shape, the relay is not involved.
+  - `GET /api/cameras/<id>/skin` -> `{status, reading?: {hue, saturation, brightness}, target?:
+    {hue, saturation}, proposal?: {from: {kelvin, tint}, to: {kelvin, tint}}, reference?: {camera,
+    hue, saturation, savedAtMs}}`. `status`: `no-picture`, `no-face`, `face-too-small`, `too-dark`,
+    `overexposed`, `coloured-light`, `measuring`, `good`, `proposal` (the only one with a
+    `proposal`), `no-white-balance`, `at-limit`, `failed`. `hue` is in degrees on the Rec.709
+    vectorscope, `saturation` the distance from grey over the luma. **The question itself is the
+    demand:** a camera is measured, at most once a second, for 4 s after it; without it nothing is
+    measured and the face detector is not even loaded. Frames themselves still need a preview
+    viewer (shading#19), so this route alone answers `no-picture`. An unknown camera is 404.
+  - `PUT /api/skin/reference {"camera": <id>}` stores the skin the service measures on that camera
+    now as the venue's reference -> `{reference}`; a refusal is 200 `{"error":
+    "no-reading"|"coloured-light"|"unknown-camera"|"malformed"|"too-large"}`, a failed file write 500 `{"error":
+    "write"}`. `DELETE /api/skin/reference` removes it -> `{reference: null}`.
+  - The service never writes a proposal: the panel does, through `PUT /api/cameras/<id>/params`.
+  - The NEW file `bkshading-skin.json` lives beside `bkshading-presets.json` by the same rule
+    (`--skin-file` moves it). For camera-box: one more file in the strih unit's state directory,
+    nothing to provision.
 
 ## Not shading's
 

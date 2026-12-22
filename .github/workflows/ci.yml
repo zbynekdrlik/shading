@@ -169,6 +169,13 @@ jobs:
           cargo build --locked --release --bins -p bkshading-relay
           cargo build --locked --release --features ndi --bins -p bkshading
 
+      # shading#85: the skin helper's E2E needs a face in the picture. Only the build without `ndi`
+      # shows a picture file, and it is never uploaded.
+      - name: Build the picture-file service for the panel E2E (--no-default-features)
+        run: |
+          cargo build --locked -p bkshading --no-default-features
+          cp target/debug/bkshading target/bkshading-picture
+
       # Real-browser E2E of the operator panel: the JUST-BUILT service against a stdlib stub relay
       # (bkshading/service/tests/stub_relay.py). Playwright's webServer starts and stops both.
       - name: Setup Node (panel E2E)
@@ -184,6 +191,7 @@ jobs:
         working-directory: bkshading/service/tests/e2e
         env:
           BKSHADING_BIN: ${{ github.workspace }}/target/release/bkshading
+          BKSHADING_PICTURE_BIN: ${{ github.workspace }}/target/bkshading-picture
         run: npx playwright test
 
       # The handheld SBC is a zero-class arm64 board and cannot run the amd64 relay. The relay's

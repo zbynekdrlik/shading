@@ -76,6 +76,9 @@ x509-parser = "0.18"
 tokio-tungstenite = { version = "0.24", default-features = false, features = ["connect", "handshake"] }
 ring = "0.17"
 base64 = "0.22"
+# shading#85: the skin helper finds the face with YuNet; tract runs the network in pure Rust (its
+# kernels are assembled at build time, nothing is loaded at runtime).
+tract-onnx = "0.23"
 
 [dev-dependencies]
 # shading#41: the test CA that signs the ACME double's CSRs and the integration test's

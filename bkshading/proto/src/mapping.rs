@@ -34,6 +34,8 @@ pub const FPS_MIN_FALLBACK: i64 = 5;
 pub const FPS_MAX_FALLBACK: i64 = 60;
 pub const KELVIN_MIN_FALLBACK: i64 = 2500;
 pub const KELVIN_MAX_FALLBACK: i64 = 10000;
+/// The camera's own tint range.
+pub const TINT_RANGE: (i64, i64) = (-50, 50);
 
 /// The nominal 1/3-stop f-numbers (shading#6). REST gives a lens's aperture RANGE
 /// (`lens/iris/description` `apertureStop.min/max`), not its list of stops, so the relay offers

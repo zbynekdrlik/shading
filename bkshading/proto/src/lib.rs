@@ -17,6 +17,7 @@
 //!   - [`mapping`] — pure camera-value conversions (aperture grid, shutter angle, frame rate).
 //!   - [`rest`] — the Blackmagic camera REST API paths and JSON shapes (shading#6).
 //!   - [`rig`] — the rig-service contract v2: `GET /api/status`, `PUT /api/state` (shading#54).
+//!   - [`skin`] — the skin helper: the face's colour, the proposal, the reference (shading#85).
 //!   - [`usage`] — per-control UI usage: the panel's events, their checks and the summary (shading#43).
 //!   - [`read`] — pure assembly of live state from the REST answers + pure write planning.
 //!   - [`wire`] — the serde JSON types exchanged between web panel, service, and relay.
@@ -35,6 +36,7 @@ pub mod preset;
 pub mod read;
 pub mod rest;
 pub mod rig;
+pub mod skin;
 pub mod usage;
 pub mod wire;
 

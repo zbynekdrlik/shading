@@ -8,4 +8,5 @@ pub mod control_info;
 pub mod header;
 pub mod presets;
 pub mod preview;
+pub mod skin;
 pub mod stepper_row;

@@ -165,10 +165,23 @@ pub async fn put_param(
     key: &str,
     value: serde_json::Value,
 ) -> Result<(u16, Option<String>), String> {
+    put_params(id, serde_json::json!({ key: value }), None).await
+}
+
+/// [`put_param`] with several keys in one write; given up after `timeout_ms` when there is one.
+pub async fn put_params(
+    id: &str,
+    values: serde_json::Value,
+    timeout_ms: Option<u64>,
+) -> Result<(u16, Option<String>), String> {
     let url = format!("/api/cameras/{}/params", js_sys::encode_uri_component(id));
-    let body = serde_json::json!({ key: value }).to_string();
+    let body = values.to_string();
     let started = now_ms();
-    match fetch_text("PUT", &url, Some(body.clone()), None).await {
+    let sent = match timeout_ms {
+        Some(ms) => fetch_within("PUT", &url, Some(body.clone()), ms).await,
+        None => fetch_text("PUT", &url, Some(body.clone()), None).await,
+    };
+    match sent {
         Ok(a) => {
             leptos::logging::log!(
                 "[write] {id} {body} -> {} in {:.0} ms{}",
