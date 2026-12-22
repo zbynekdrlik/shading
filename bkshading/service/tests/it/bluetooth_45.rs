@@ -319,6 +319,7 @@ async fn scan_rename_and_cancel_pass_the_service_router_to_the_relay_45() {
         presets: bkshading::presets::PresetStore::with_list(None, Default::default()),
         skin_reference: Default::default(),
         grade: Default::default(),
+        chart: Default::default(),
         presence: bkshading::presence::PresenceTable::new(),
         obs: bkshading::obs::ObsWatch::default(),
     };

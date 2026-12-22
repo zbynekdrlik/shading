@@ -5,6 +5,7 @@
 //! `conn` the connection's pure rules, `net` the browser IO that feeds the store, `usage_io`
 //! the per-control usage recorder (shading#43), `lifecycle_io` the page-lifecycle log (shading#44).
 
+pub mod chart_io;
 pub mod color_io;
 pub mod conn;
 pub mod grade_io;
@@ -66,6 +67,8 @@ pub struct Store {
     pub skin_for: RwSignal<Option<String>>,
     /// Per camera the white balances before each applied proposal, the last one last (shading#85).
     skin_undo: RwSignal<BTreeMap<String, Vec<WhiteBalance>>>,
+    /// The camera whose chart matching is open (shading#86).
+    pub chart_for: RwSignal<Option<String>>,
     /// The cameras whose automatic grader is on (shading#90).
     pub grades: RwSignal<BTreeMap<String, GradeBadge>>,
     /// How the cards stand (shading#24), remembered per device.
@@ -109,6 +112,7 @@ impl Store {
             colors: RwSignal::new(BTreeMap::new()),
             skin_for: RwSignal::new(None),
             skin_undo: RwSignal::new(BTreeMap::new()),
+            chart_for: RwSignal::new(None),
             grades: RwSignal::new(BTreeMap::new()),
             card_layout: RwSignal::new(CardLayout::default()),
             theme_mode: RwSignal::new(ThemeMode::default()),
@@ -154,9 +158,10 @@ impl Store {
             .with(|c| c.iter().find(|c| c.id == id).cloned())
     }
 
-    /// Opens or closes a camera's colour wheels; the two sheets share the bottom of the page.
+    /// Opens or closes a camera's colour wheels; the sheets share the bottom of the page.
     pub fn toggle_colors(&self, id: String) {
         self.skin_for.set(None);
+        self.chart_for.set(None);
         self.color_for
             .update(|c| *c = (c.as_ref() != Some(&id)).then_some(id));
     }
@@ -164,8 +169,24 @@ impl Store {
     /// Opens or closes a camera's skin helper.
     pub fn toggle_skin(&self, id: String) {
         self.color_for.set(None);
+        self.chart_for.set(None);
         self.skin_for
             .update(|c| *c = (c.as_ref() != Some(&id)).then_some(id));
+    }
+
+    /// Opens or closes a camera's chart matching.
+    pub fn toggle_chart(&self, id: String) {
+        self.color_for.set(None);
+        self.skin_for.set(None);
+        self.chart_for
+            .update(|c| *c = (c.as_ref() != Some(&id)).then_some(id));
+    }
+
+    /// Whether one of the sheets at the bottom of the page is open (tracked).
+    pub fn sheet_open(&self) -> bool {
+        [self.color_for, self.skin_for, self.chart_for]
+            .iter()
+            .any(|s| s.with(Option::is_some))
     }
 
     /// The blocks to draw, each with whether it is a hidden camera's place in ARRANGE (tracked).

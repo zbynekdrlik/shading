@@ -5,7 +5,7 @@
 use bkshading::grade::control::{
     aim, Decision, Input, Memory, GAMMA_LIMIT, LIFT_LIMIT, MIRED_LIMIT, ON_AIR, PACE_MS, TINT_LIMIT,
 };
-use bkshading::grade::look::{film_warm, natural, Look, Target};
+use bkshading::grade::look::{film_warm, natural, Look, Offset, Target};
 use bkshading::grade::picture;
 use bkshading::grade::run::{air, restore, Air};
 use bkshading::grade::store::{GradeDoc, GradeStore, LOG_LINES};
@@ -415,6 +415,44 @@ fn it_follows_a_slow_change_of_the_light_and_of_the_exposure_all_evening() {
         }
         sim.assert_limits("evening");
         assert!(sim.steps.len() < 200, "{} steps", sim.steps.len());
+    }
+}
+
+/// shading#86: a camera matched with the chart needs other settings than the reference for the same
+/// picture. With its offset the grader works around those, inside the same limits.
+#[test]
+fn a_matched_camera_comes_into_the_same_look_around_its_own_offset() {
+    // Its sensor sees everything as if the light were 45 mireds colder, and a little darker.
+    let sensor = -45.0;
+    let theirs = camera_values(4500.0, true);
+    let mut own = theirs.clone();
+    own.set(KELVIN, 1e6 / (1e6 / 4500.0 + sensor));
+    own.set(GAMMA_LUMA, 0.03);
+    let offset = Offset::between(&theirs, &own).unwrap();
+    for (kelvin_gain, wheel_gain) in CAMERAS {
+        for light in [-20.0, 0.0, 20.0] {
+            for on_air in [false, true] {
+                let what = format!("{kelvin_gain} {wheel_gain} {light} {on_air}");
+                let scene = Scene {
+                    light_mired: sensor + light,
+                    ..Scene::usual()
+                };
+                let mut sim = Sim::new(&film_warm(), own.get(KELVIN).unwrap());
+                sim.camera = Camera {
+                    kelvin_gain,
+                    wheel_gain,
+                };
+                sim.target = film_warm().on_camera(100, Some(&offset));
+                sim.run(&scene, on_air, if on_air { 1200 } else { 120 });
+                let settled = sim.steps.len();
+                sim.run(&scene, on_air, HOUR / 2);
+                sim.assert_in_look(&scene, &what);
+                assert!(sim.steps.len() - settled <= 3, "{what}: not quiet");
+                let middle = 1e6 / sim.target.balance.kelvin as f64;
+                let plain = 1e6 / film_warm().balance.kelvin as f64;
+                assert!((middle - plain - sensor).abs() < 1.5, "{middle} {plain}");
+            }
+        }
     }
 }
 
@@ -891,7 +929,7 @@ fn stopping_goes_back_to_the_looks_own_values() {
     let warm = film_warm();
     let mut now = camera_values(5200.0, true);
     now.set(GAMMA_LUMA, 0.12);
-    let after = now.with(&restore(&warm, 100, &now));
+    let after = now.with(&restore(&warm, 100, None, &now));
     assert_eq!(
         (after.get(KELVIN), after.get(TINT)),
         (Some(4800.0), Some(0.0))
@@ -900,7 +938,7 @@ fn stopping_goes_back_to_the_looks_own_values() {
         assert!(same(key, v, after.get(key).unwrap()), "{key}");
     }
     now.set(CODEC, 0.0);
-    let keys: Vec<String> = restore(&warm, 100, &now)
+    let keys: Vec<String> = restore(&warm, 100, None, &now)
         .into_iter()
         .map(|c| c.key)
         .collect();

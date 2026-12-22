@@ -287,6 +287,9 @@ const REQUESTED_COLOR_FORMAT: c_int = COLOR_FORMAT_UYVY_BGRA;
 // The NDI low-quality preview stream (`NDIlib_recv_bandwidth_lowest`). src/ndi.rs uses 100
 // (HIGHEST) for the full display; a shading preview only needs LOWEST.
 const BANDWIDTH_LOWEST: c_int = 0;
+// `NDIlib_recv_bandwidth_highest`, for the seconds of a chart reading (shading#86). camera-box's
+// senders serve no proxy, so there LOWEST is this stream already.
+const BANDWIDTH_HIGHEST: c_int = 100;
 
 const FOURCC_UYVY: u32 = u32::from_le_bytes(*b"UYVY");
 const FOURCC_BGRA: u32 = u32::from_le_bytes(*b"BGRA");
@@ -432,6 +435,8 @@ pub struct NdiPreviewSource {
     source_url: Option<CString>,
     recv_name: CString,
     gate: SnapshotGate,
+    /// The receivers ask for the full stream (shading#86).
+    full: bool,
     /// Name, lost-link window and its clock (shading#3).
     state: RecvState,
 }
@@ -562,6 +567,7 @@ impl NdiPreviewSource {
             source_url,
             recv_name,
             gate,
+            full: false,
             state: RecvState::new(
                 source_name,
                 Box::new(|| PROCESS_EPOCH.elapsed().as_millis() as u64),
@@ -581,17 +587,38 @@ impl PreviewSource for NdiPreviewSource {
         keep: &mut dyn FnMut() -> bool,
     ) -> Result<Option<RawFrame>> {
         let timeout_ms = timeout.as_millis().min(u32::MAX as u128) as u32;
+        let (mut sdk, state, gate) = self.parts();
+        snapshot_frame(&mut sdk, state, gate, timeout_ms, keep)
+    }
+
+    fn full(&mut self, on: bool) {
+        if std::mem::replace(&mut self.full, on) != on {
+            tracing::info!(source = %self.state.name, full = on, "NDI preview: size of the picture");
+            let (mut sdk, state, gate) = self.parts();
+            end_receiver(&mut sdk, state, gate);
+        }
+    }
+}
+
+impl NdiPreviewSource {
+    /// The SDK calls on this source's receiver, beside its state and gate.
+    fn parts(&mut self) -> (SdkRecv<'_>, &mut RecvState, &mut SnapshotGate) {
         let source = NDIlibSourceT {
             p_ndi_name: self.source_name.as_ptr(),
             p_url_address: self.source_url.as_ref().map_or(ptr::null(), |u| u.as_ptr()),
         };
-        let mut sdk = SdkRecv {
+        let sdk = SdkRecv {
             lib: &self.lib,
             receiver: &mut self.receiver,
             source,
             recv_name: self.recv_name.as_ptr(),
+            bandwidth: if self.full {
+                BANDWIDTH_HIGHEST
+            } else {
+                BANDWIDTH_LOWEST
+            },
         };
-        snapshot_frame(&mut sdk, &mut self.state, &mut self.gate, timeout_ms, keep)
+        (sdk, &mut self.state, &mut self.gate)
     }
 }
 
@@ -618,6 +645,7 @@ struct SdkRecv<'a> {
     /// Points into the owning [`NdiPreviewSource`]'s strings, valid for this borrow.
     source: NDIlibSourceT,
     recv_name: *const c_char,
+    bandwidth: c_int,
 }
 
 impl NdiRecv for SdkRecv<'_> {
@@ -653,7 +681,7 @@ impl NdiRecv for SdkRecv<'_> {
         let create = NDIlibRecvCreateV3T {
             source_to_connect_to: self.source,
             color_format: REQUESTED_COLOR_FORMAT,
-            bandwidth: BANDWIDTH_LOWEST,
+            bandwidth: self.bandwidth,
             allow_video_fields: false,
             p_ndi_recv_name: self.recv_name,
         };
@@ -818,7 +846,7 @@ fn tight_rows(data: &[u8], stride: usize, row_bytes: usize, height: usize) -> Ve
 
 #[path = "ndi_snapshot.rs"]
 mod ndi_snapshot;
-use ndi_snapshot::snapshot_frame;
+use ndi_snapshot::{end_receiver, snapshot_frame};
 
 #[cfg(test)]
 #[path = "ndi_source_tests.rs"]

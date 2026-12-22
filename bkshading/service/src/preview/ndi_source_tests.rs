@@ -620,3 +620,24 @@ fn a_receiver_as_slow_as_the_tick_warns_once_44() {
     frame_after(3000, 200, &mut st);
     assert!(st.slow_warned, "warned once per source, never reset");
 }
+
+/// shading#86: a change of the picture's size ends the live receiver, and the next call creates
+/// one; without a live receiver nothing is closed twice.
+#[test]
+fn another_size_ends_the_receiver_and_the_next_capture_creates_one_86() {
+    let clock = clock_at(0);
+    let mut st = state(clock.clone());
+    let mut gate = SnapshotGate::continuous();
+    let mut recv = FakeRecv::default();
+    recv.script.push_back((FRAME_TYPE_VIDEO, bgra(4, 2, 16)));
+    snap(&mut recv, &mut st, &mut gate, &mut || true).unwrap();
+    assert!(recv.open);
+    end_receiver(&mut recv, &mut st, &mut gate);
+    assert!(!recv.open && !gate.connected());
+    recv.script.push_back((FRAME_TYPE_VIDEO, bgra(4, 2, 16)));
+    let again = snap(&mut recv, &mut st, &mut gate, &mut || true).unwrap();
+    assert!(again.is_some() && recv.open);
+    assert_eq!(snaps(&recv, "create"), 2);
+    assert_eq!(recv.captured_closed, 0);
+    assert_eq!((BANDWIDTH_LOWEST, BANDWIDTH_HIGHEST), (0, 100));
+}

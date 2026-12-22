@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::chart::watch::ChartWatch;
 use crate::skin::watch::SkinWatch;
 
 /// Wall-clock milliseconds since the Unix epoch: the clock `updated_ms` is stamped with and that
@@ -85,6 +86,8 @@ pub struct PreviewStore {
     graded_ms: Arc<Mutex<HashMap<String, u64>>>,
     /// The skin helper's measurements (shading#85), fed by the same workers.
     skin: SkinWatch,
+    /// The chart readings (shading#86), fed by the same workers.
+    chart: ChartWatch,
 }
 
 impl PreviewStore {
@@ -104,6 +107,11 @@ impl PreviewStore {
     /// The skin helper's measurements of these previews (shading#85).
     pub fn skin(&self) -> &SkinWatch {
         &self.skin
+    }
+
+    /// The chart readings of these previews (shading#86).
+    pub fn chart(&self) -> &ChartWatch {
+        &self.chart
     }
 
     /// The service is switched off (`true`) or on again (shading#54): while off no frame is
@@ -162,7 +170,9 @@ impl PreviewStore {
 
     /// Who wants `cam_id`'s frames at `now_ms`.
     pub fn demand(&self, cam_id: &str, now_ms: u64) -> Demand {
-        if self.wanted(now_ms) {
+        // For the seconds of a chart reading its camera is watched, panel or not (shading#86).
+        let read = !self.suspended() && self.chart.reading(cam_id, now_ms);
+        if read || self.wanted(now_ms) {
             return Demand::Viewer;
         }
         let mut graded = self.graded_ms.lock().unwrap_or_else(|e| e.into_inner());

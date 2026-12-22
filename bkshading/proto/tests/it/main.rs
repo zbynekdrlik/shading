@@ -9,6 +9,7 @@
 
 mod ble_ccp_45;
 mod bluetooth_45;
+mod chart_86;
 mod coalesce_1309;
 mod color_83;
 mod control_14;

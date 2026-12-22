@@ -149,6 +149,7 @@ async fn serve(panels: Vec<PanelConfig>, obs: ObsWatch) -> SocketAddr {
         presets: bkshading::presets::PresetStore::with_list(None, Default::default()),
         skin_reference: Default::default(),
         grade: Default::default(),
+        chart: Default::default(),
         presence: PresenceTable::new(),
         obs,
     };
