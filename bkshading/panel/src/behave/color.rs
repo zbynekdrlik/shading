@@ -529,6 +529,8 @@ pub struct Sender {
     /// What was written and the camera has not reported yet: shown instead of its values.
     held: Option<ColorSet>,
     hold_until: f64,
+    /// The camera said while the write was in flight that it did not take it.
+    refused: bool,
     failed: Option<Failure>,
 }
 
@@ -569,6 +571,7 @@ impl Sender {
             return None;
         }
         self.started = Some(now);
+        self.refused = false;
         self.in_flight = self.waiting.take();
         self.in_flight
     }
@@ -591,7 +594,12 @@ impl Sender {
             return;
         };
         match sent {
-            Sent::Ok => self.hold_until = now + HOLD_MS,
+            Sent::Ok => {
+                self.hold_until = now + HOLD_MS;
+                if self.refused && self.waiting.is_none() {
+                    self.held = None;
+                }
+            }
             Sent::Failed(reason) => {
                 if self.waiting.is_some_and(|w| set.then(&w) == w) {
                     return;
@@ -620,6 +628,7 @@ impl Sender {
     /// seen; a part still being written waits for its answer.
     pub fn reported(&mut self, state: &ColorState, refused: bool) {
         let Some(mut held) = self.held else { return };
+        self.refused |= refused && self.in_flight.is_some();
         if refused && !self.busy() {
             self.held = None;
             return;

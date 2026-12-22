@@ -441,6 +441,15 @@ for (const [where, size] of [["the desk", { width: 1600, height: 1000 }], ["a ph
     await expect.poll(() => last(request, "cam4")).toEqual(values);
     expect(await count(request, "cam4")).toBe(before + 1);
     await expect(role(page, "color-hue-val")).toHaveValue("0,30");
+    await reset.click();
+    await expect(undo).toBeVisible();
+    await role(page, "color-hue-val").click();
+    await page.keyboard.type("99");
+    await page.keyboard.press("Enter");
+    await expect(role(page, "color-hue-val-range")).toBeVisible();
+    await undo.click();
+    await expect(role(page, "color-hue-val-range")).toBeHidden();
+    await expect(role(page, "color-hue-val")).toHaveValue("0,30");
 
     // The next change ends it, and so does one from elsewhere, and closing the sheet.
     await reset.click();

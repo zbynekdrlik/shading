@@ -253,8 +253,13 @@ fn a_write_the_camera_did_not_take_goes_back_after_its_answer() {
     s.reported(&state(), true);
     assert_eq!(red(s.shown(&state(), 10.0)), 0.2, "of the write before");
     s.answered(Sent::Ok, 20.0);
-    s.reported(&state(), true);
     assert_eq!(red(s.shown(&state(), 20.0)), 0.0);
+    // The retry is taken; its answer comes before the state that says so.
+    s.push(&lift(0.2), 30.0);
+    s.next(120.0);
+    s.answered(Sent::Ok, 130.0);
+    s.reported(&state(), false);
+    assert_eq!(red(s.shown(&state(), 130.0)), 0.2);
 }
 
 #[test]

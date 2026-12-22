@@ -567,7 +567,10 @@ fn NumberField(
         }
         Some(Entry::Refused) => refused.set(Some(net::now_ms() + RANGE_MS)),
         Some(Entry::Nothing) => refused.set(None),
-        None => {}
+        // Escape, "Vrátiť" or a camera gone offline took the text away before.
+        None => {
+            refused.try_set(None);
+        }
     };
     let on_key = move |e: ev::KeyboardEvent| match e.key().as_str() {
         "Enter" => {
