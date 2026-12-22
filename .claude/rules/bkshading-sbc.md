@@ -82,7 +82,7 @@ The full text of this rule is in `.claude/rules-reference/bkshading-sbc.md`, whi
     - 556: Reaching the PP handheld from dev1:
     - 558: The SBC journal is RAM-only
     - 560: The panel shows the registration
-    - 567: Tests: `relay/tests/register_808.rs`, `service/tests/relay_register_808.rs` (the real announcer against the real router + aggregator over…
+    - 567: Tests: `relay/tests/it/register_808.rs`, `service/tests/it/relay_register_808.rs` (the real announcer against the real router + aggregator over…
   - 571: Swap: a zram device sized to the RAM (shading#45, airuleset rule `linux-box-swap.md`)
   - 591: The board journal goes to its venue strih; the boot clock file moves forward (issue 808, 10.11.2026)
     - 596: The sink is `strih.lan`, never a literal IP and never dev1

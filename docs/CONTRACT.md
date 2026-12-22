@@ -5,8 +5,8 @@ to the boxes and runs the whole-system gates (shading#1, agreed 2.11.2026, the i
 Everything below is what camera-box reads. Changing any of it is a breaking change: bump the
 version, update this file, and tell camera-box before the release.
 
-Tests that pin this contract here: `bkshading/relay/tests/contract.rs`,
-`bkshading/service/tests/check_config.rs`, `tests/python/test_release.py`.
+Tests that pin this contract here: `bkshading/relay/tests/it/contract.rs`,
+`bkshading/service/tests/it/check_config.rs`, `tests/python/test_release.py`.
 
 ## Releases
 

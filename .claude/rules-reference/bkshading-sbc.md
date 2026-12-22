@@ -564,8 +564,8 @@ pripajat na shading bridge a nie bridge na shading pc".
   N min (naposledy <ip>)"): a dead handheld is visible, not just "relay offline". The immediate
   per-camera push after a write carries the previous registration over. The relay-side uptime was
   deliberately NOT added to `RelayState` (26 struct-literal sites); the streak is the same signal.
-- Tests: `relay/tests/register_808.rs`, `service/tests/relay_register_808.rs` (the real announcer
-  against the real router + aggregator over sockets), `tests/service.rs` registry cases, the panel
+- Tests: `relay/tests/it/register_808.rs`, `service/tests/it/relay_register_808.rs` (the real announcer
+  against the real router + aggregator over sockets), `tests/it/service.rs` registry cases, the panel
   Playwright test "a handheld that registers itself..." (`e2e-register-config.toml`, port 8783).
 
 ## Swap: a zram device sized to the RAM (shading#45, airuleset rule `linux-box-swap.md`)

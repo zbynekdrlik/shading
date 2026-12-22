@@ -105,8 +105,8 @@ the camera's USB-C CDC-NCM link (since v0.2.0, shading#6; before that over USB-P
     needs `codec`, `recordResolution` and `sensorResolution` too, else 400 "Invalid format" (#79);
   - `lens/focus` gives `normalised` only (wire `focusNorm`); `focusDistance` (PTP d003) stays `null`.
 - **Pure half** (`proto/src/rest.rs` types + paths, `proto/src/read.rs` assembly + `plan_writes`),
-  tested in `proto/tests/rest_read_6.rs`. **Relay half** tested in `relay/tests/rest_camera_6.rs`
-  against `relay/tests/support/` — an axum fake camera on its own runtime thread, the ONLY
+  tested in `proto/tests/it/rest_read_6.rs`. **Relay half** tested in `relay/tests/it/rest_camera_6.rs`
+  against `relay/tests/it/support/` — an axum fake camera on its own runtime thread, the ONLY
   replaced part.
 - **Aperture +/- = `apertureStep`, the relay walks the LENS (shading#6 v0.2.1, live cam5).** Lens
   steps depend on lens AND zoom: cam5 at 108 mm lands on 4.4 5.2 5.6 6.2 6.7 7.3 8.0 (re-read
@@ -146,7 +146,7 @@ the camera's USB-C CDC-NCM link (since v0.2.0, shading#6; before that over USB-P
     0). A stop read past a learned end drops it; a stop read inside a proven pair breaks the pair.
     Cleared in `forget_link`. Known limit: a camera without `lens/zoom` shares one key, so a zoom
     change it cannot see is caught only by a read inside a pair or a direct write landing
-    elsewhere. Tests: `relay/tests/lens_memory_6.rs` (`support::pocket_4k_zoom_108mm`:
+    elsewhere. Tests: `relay/tests/it/lens_memory_6.rs` (`support::pocket_4k_zoom_108mm`:
     ladder 4.4 5.2 5.6 6.2 6.7 7.3 8.0 .., `IrisPosition::FromRange`, `focal_length`, 300 ms
     latency) + the unit tests in `lens_memory.rs`;
   - an absolute `apertureNorm` earlier in the same round is waited out before a step reads its start;
@@ -242,7 +242,7 @@ statuses) is in `docs/CONTRACT.md`.
   no technical reason behind it: it was a precaution against moving a live focus by accident.
 - The loopback check needs `ConnectInfo`: a router served without
   `into_make_service_with_connect_info` answers every focus request 403.
-- Tests `relay/tests/focus_74.rs`: the fake camera's `hold` (`"PUT /lens/focus"`) answers only when
+- Tests `relay/tests/it/focus_74.rs`: the fake camera's `hold` (`"PUT /lens/focus"`) answers only when
   the test releases it, and one poll of a `put()` future = "it waits in the lane now"; with
   `with_rest_timeout` / `with_focus_limits` no test depends on a runner's speed. The log levels are
   pinned in `relay/tests/focus_log_74.rs` (its own binary with ONE global subscriber, because the
@@ -287,8 +287,8 @@ knowing a part:
   (nobody understands it, a unit test sweeps every text): `rest-off` = "Kamera nemá povolené
   riadenie", switched on once from a notebook on the camera's USB-C. No live WMM-off test (the owner
   will not run it, once-in-5-years new-camera case).
-- Tests: `relay/tests/offline_reason_14.rs`, `proto/tests/control_14.rs`,
-  `service/tests/control_14.rs`, the contract pin in `relay/tests/contract.rs`, Playwright
+- Tests: `relay/tests/it/offline_reason_14.rs`, `proto/tests/it/control_14.rs`,
+  `service/tests/it/control_14.rs`, the contract pin in `relay/tests/it/contract.rs`, Playwright
   "... Slovak popup per cause" (fixtures) and "the real service turns a relay's offline reason ..."
   (the stub relay's `POST /__state` / `POST /__reset`; always reset in `finally`, the stub is shared).
 - **The per-key reason for `notApplied` (shading#17, v0.2.14):** `RelayState.notAppliedReason`
@@ -321,7 +321,7 @@ USB-C, so that ONE handheld's Orange Pi relay talks to the camera over Bluetooth
   padded to 32 bits (padding not in `len`), max 64 B. fixed16 = signed 5.11 (x2048). Write the
   Outgoing characteristic (encrypted = needs the bond), read the Incoming one's notifications.
 - **Pure half** (`proto/src/ccp.rs` codec + UUIDs, `proto/src/ble_read.rs` model -> `RelayState`
-  + `plan_ble_writes`), tested with the doc's byte vectors in `proto/tests/ble_ccp_45.rs`.
+  + `plan_ble_writes`), tested with the doc's byte vectors in `proto/tests/it/ble_ccp_45.rs`.
 - **Live facts (supervisor, Pocket 4K + Orange, #45 comment 7700327131):** UUIDs confirmed;
   pairing = BlueZ KeyboardDisplay agent, RequestPasskey, the camera shows 6 digits, then trust; the
   WB write `ff 08 00 00 01 02 02 00 <kelvin i16 LE> <tint i16 LE>` works. Subscribing to Incoming
@@ -428,8 +428,8 @@ USB-C, so that ONE handheld's Orange Pi relay talks to the camera over Bluetooth
   periodic one comes once the writes are quiet; a press inside either waits and logs
   `a SET waited for the Bluetooth reconnect` with `reconnect_reason`. The fake's `FakeCam::report_fnumber` is that
   open-link report. UNVERIFIED live: whether ISO/shutter/WB writes are reported too (if so they skip
-  the reconnect; the log `Bluetooth write confirmed by the camera age_ms=` tells). Tests: `relay/tests/ble_iris_end_45.rs` (the fake camera is the shared
-  `relay/tests/ble_cam_fake/`; its `chatter` keeps packets coming after the dump, as live).
+  the reconnect; the log `Bluetooth write confirmed by the camera age_ms=` tells). Tests: `relay/tests/it/ble_iris_end_45.rs` (the fake camera is the shared
+  `relay/tests/it/ble_cam_fake/`; its `chatter` keeps packets coming after the dump, as live).
 - **BlueZ link** `relay/src/transport/ble/bluez.rs` (feature `ble`, default on): `bluer` 0.17 +
   `dbus` with `vendored` (libdbus from source; the aarch64 cross-build needs only
   `CC_aarch64_unknown_linux_gnu`/`AR_…`, CI checks the binary has no `libdbus` NEEDED). Reconnect
@@ -511,8 +511,8 @@ USB-C, so that ONE handheld's Orange Pi relay talks to the camera over Bluetooth
     USB-C text (`control_info.rs`). While the relay restarts after a switch the service has no
     state for it: the dialog keeps the last controls it saw (`dialog_state`), says
     "Orange sa reštartuje alebo neodpovedá, čakám…" and disables every action.
-  - **Tests:** `relay/tests/ble_admin_45.rs` (fake root, radio, link; relay.env in a temp dir;
-    the real HTTP routes), `service/tests/bluetooth_45.rs`, `proto/tests/bluetooth_45.rs`, E2E
+  - **Tests:** `relay/tests/it/ble_admin_45.rs` (fake root, radio, link; relay.env in a temp dir;
+    the real HTTP routes), `service/tests/it/bluetooth_45.rs`, `proto/tests/it/bluetooth_45.rs`, E2E
     `bluetooth.spec.js` on its OWN stub (`stub_relay.py --bluetooth`, :8778) + service (:8779,
     `e2e-ble-config.toml`). The stub answers `/api/state` 503 for 3 s after a restarting switch
     (so a post-switch wait needs 10 s: 3 s away + a 2 s poll) and `POST /__ble {"pinLate": true}`
@@ -585,18 +585,18 @@ USB-C, so that ONE handheld's Orange Pi relay talks to the camera over Bluetooth
     survives reboots), `PUT /api/ble/name`. `proto::bluetooth::display_name` = custom, else the
     advertised name, else the MAC; the advertised name stays as the row's second line. The relay
     learns the configured camera's advertised name at start (thread "ble-name") and at each scan.
-  - Tests: `relay/tests/ble_connection_45.rs` (shared fakes in `relay/tests/ble_fakes/`),
-    `service/tests/bluetooth_45.rs` (scan/name/cancel through both real routers), panel
+  - Tests: `relay/tests/it/ble_connection_45.rs` (shared fakes in `relay/tests/it/ble_fakes/`),
+    `service/tests/it/bluetooth_45.rs` (scan/name/cancel through both real routers), panel
     `behave/bluetooth_tests.rs`, E2E `bluetooth.spec.js` (9 tests; `POST /__ble` knobs `pairDelayMs`, `rejectNoPin`, `pinLate`; the stub scan takes 0.6 s, a
     pair with `connect` restarts the stub into Bluetooth after the right PIN `123456`).
 - **Write op (v0.2.22):** the camera drops a GATT write WITHOUT response (bluer's default
   `WriteOp::Command`); `write_control` sends `WriteOp::Request` (`control_write_request`).
-- **Tests** `relay/tests/ble_transport_45.rs`: a fake camera behind `BleLink` (the only replaced
+- **Tests** `relay/tests/it/ble_transport_45.rs`: a fake camera behind `BleLink` (the only replaced
   part) that behaves like the live one: `request_state` = a reconnect (link up after a delay, then
   the dump, generated at link up), a kept link with no dump, no echo, an auto WB that settles, a
   write that fails halfway, a link gone mid-SET, a reconnect that never returns or brings no dump;
   the test clock is `pump` / `pump_until` (calls `maintain`; waits on the fake's finished-dump
-  count, never a fixed sleep for a dump, so a loaded runner does not flake). `relay/tests/ble_live_camera_45.rs` pins the live
+  count, never a fixed sleep for a dump, so a loaded runner does not flake). `relay/tests/it/ble_live_camera_45.rs` pins the live
   facts of comment 7701821769 (no dump without a new connection, no echo, pushed outside changes).
   The `write_gen` read race (a read whose snapshot predates a whole write) is not reached by any
   deterministic test. A link is online only after a
@@ -672,15 +672,15 @@ Bluetooth app was not connected (owner 16.12.2026) - never offer those as causes
     line is ALWAYS a text: Bluetooth `LUT: Film to Video, zapnutá` (`proto::lut::BleLutKind`, the
     camera menu's names for 2/3, `vlastná` for Custom, `žiadna` for None, an unknown number `č. N`),
     REST `LUT: HDMI zapnutá` (REST sends no LUT name), no state `LUT: nevie zistiť`. Never a custom
-    LUT file name: neither path sends one (ROZHODNUTÉ on #47, closed). Tests `proto/tests/lut_47.rs`, `relay/tests/lut_47.rs` (the fake camera's
+    LUT file name: neither path sends one (ROZHODNUTÉ on #47, closed). Tests `proto/tests/it/lut_47.rs`, `relay/tests/it/lut_47.rs` (the fake camera's
     `displays`/`display_lut`/`preset` (served to prove the relay never asks for it), and `down` = every request 503, a camera gone mid-session on
     the SAME session; a display name is percent-encoded), the BLE case in
-    `relay/tests/ble_live_camera_45.rs`, `service/tests/lut_alert_47.rs`, two `alerts.spec.js` tests
+    `relay/tests/it/ble_live_camera_45.rs`, `service/tests/it/lut_alert_47.rs`, two `alerts.spec.js` tests
     (the stub STATE carries `lut` HDMI on, `e2e-config.toml` expects it).
-- Tests: `relay/tests/outside_change_46.rs` (fake camera; a 1 ms read floor makes every
+- Tests: `relay/tests/it/outside_change_46.rs` (fake camera; a 1 ms read floor makes every
   `read_state` real; the fake applies a PUT only AFTER its `put_delay`, so an in-flight read needs
   TWO PUTs -- iso fast, kelvin delayed -- and an unsettled read-back needs `iris_latency`; each
-  guard mutation-checked), the unit tests in `drift.rs`, `service/tests/shutter_alert_47.rs`.
+  guard mutation-checked), the unit tests in `drift.rs`, `service/tests/it/shutter_alert_47.rs`.
 
 ## The panel: Leptos CSR at /, ARRANGE, the venue layout (shading#16 v0.2.7, switch + theme shading#24 v0.2.10)
 Owner decision A (15.11.2026): the panel is rebuilt on fohmixer-ui's stack (Leptos 0.7.8 CSR, Trunk,
@@ -738,7 +738,7 @@ the house app stack airuleset#1333); mockup `docs/mockups/arrange-v1.html` appro
     `snapshot` (pump AND `GET /api/cameras`) carries it; the task republishes with
     `send_modify(apply_tally)`, the pump re-applies `agg.tally()` INSIDE its `send_modify`, and
     `aggregate_with_camera_update` carries the slot's tally over. `camN` <- N only for an id that is
-    exactly `cam<digits>` (`tally_number`), never `handheld-1`. Tests `service/tests/tally_25.rs`
+    exactly `cam<digits>` (`tally_number`), never `handheld-1`. Tests `service/tests/it/tally_25.rs`
     (stub axum tally server on port 0), theme.spec.js "the PGM/PVW tally follows the push".
   - **The status line `.reg` is never empty (shading#28, v0.2.11):** `behave::block::status_line` =
     the registration short form, else `CameraView.address` (additive; `aggregator::static_address`:
@@ -1042,7 +1042,7 @@ dcontroller#294 readiness: "is the PP grading notebook's panel open and its OBS 
   never logged/answered (a group/world-readable file = one WARN at start). Every send and
   read is bounded (3 s). `obs.live` = answer < 10 s AND activeFps >= 0.9 x video fps. Auth math
   unit-tested against the protocol doc's Hello example (expected value computed with Python
-  hashlib); `service/tests/presence_68.rs` runs a fake v5 server (auth, 4009 close, slow fps).
+  hashlib); `service/tests/it/presence_68.rs` runs a fake v5 server (auth, 4009 close, slow fps).
 - Enabling obs-websocket on the notebook and provisioning the password file is the main
   session's rig step (fleet), not code. Done live 18.12.2026 (PP, `win-grading-pp`), the recipe:
   - NO OBS restart: fleet's desktop tools (`Click`/`ClickElement`) drive OBS's own dialog
@@ -1072,7 +1072,7 @@ dcontroller#294 readiness: "which cameras of this event cannot be shaded?".
   never a second derivation or an `agg.snapshot()` (that polls every relay per status request).
 - Test gotcha: an HTTP test asserting `health: ok` must arm every config check (`[machine]`,
   `expected_shutter`, `expected_display_lut = {}`), else `check_problems` makes it `warn`
-  (`service/tests/status_cameras_72.rs`).
+  (`service/tests/it/status_cameras_72.rs`).
 
 ## Workspace, version and release (shading#1)
 - Root `Cargo.toml` is a pure workspace: `members = ["bkshading/proto","bkshading/relay","bkshading/service","bkshading/panel"]`,
@@ -1088,7 +1088,7 @@ dcontroller#294 readiness: "which cameras of this event cannot be shaded?".
   A tag `v<version>` already on another commit fails the job (forgotten bump; `gh release create`
   ignores `--target` for an existing tag).
   Asset names, `--version` shape, relay keys and `--check-config` are the camera-box contract
-  (`docs/CONTRACT.md`), pinned by `relay/tests/contract.rs`, `service/tests/check_config.rs`,
+  (`docs/CONTRACT.md`), pinned by `relay/tests/it/contract.rs`, `service/tests/it/check_config.rs`,
   `tests/python/test_release.py`.
 - CI jobs: `bkshading` (fmt, both clippy configs, both test configs, release builds, panel
   Playwright E2E, aarch64 relay cross-build, `--version` contract), `bkshading-windows` (check +
@@ -1108,7 +1108,7 @@ dcontroller#294 readiness: "which cameras of this event cannot be shaded?".
 - **Release binaries link against the runner's glibc** (`ubuntu-latest`): v0.1.0 relay needs
   GLIBC_2.39, service GLIBC_2.34 (`objdump -T <bin> | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1`).
   camera-box's old CI had the same floor. A runner image change can raise it: re-read it per release.
-- The strih seed test (`service/tests/service.rs` `both_strih_seeds_load_in_the_service_1431`) reads
+- The strih seed test (`service/tests/it/service.rs` `both_strih_seeds_load_in_the_service_1431`) reads
   `service/tests/fixtures/strih-*-seed.toml`, a snapshot of camera-box's
   `strih_bkshading_config_text` at camera-box 390ae50, with cam3 corrected by hand on 10.11.2026.
   **SNV mapping (owner 26.11.2026, shading#37, correcting his 10.11. ruling):** cam2's camera USB
@@ -1337,7 +1337,7 @@ never load on its own ship target.
   `NdiLib::load_uncached()` loader (reached only via the process-shared `NdiLib::shared()`)
   now consumes `ndi_search_candidates(current_ndi_os(), |k| std::env::var(k).ok())` (env dirs →
   per-OS well-known dirs → bare-name dynamic-linker fallback) instead of a hard-coded Linux list.
-  Tests live in `service/tests/preview.rs` (run in the default-feature `bkshading` CI test).
+  Tests live in `service/tests/it/preview.rs` (run in the default-feature `bkshading` CI test).
 - **CI compiles + verifies the feature on BOTH ship targets.** Since issue 1157 made `ndi` the
   DEFAULT service build (below), the PLAIN default-feature steps carry the real-ndi coverage: the
   `bkshading` job's `cargo clippy/test -p bkshading` compile+run the ndi path on Linux, and
@@ -1364,7 +1364,7 @@ never load on its own ship target.
   live receiver (the worker drops its source before every backoff). Deliberately keep-alive, NOT
   a destroy-on-last-drop Weak pool: with a single preview camera the worker's drop-before-backoff
   would otherwise cycle full SDK destroy→init every ~2 s while the feed is down. Structural pins +
-  behavior tests live in `service/tests/preview.rs` (default features).
+  behavior tests live in `service/tests/it/preview.rs` (default features).
   The 3rd — the color-format meaning vs the installed header — is
   RESOLVED (#808 SBC lane): value 0 is `BGRX_BGRA` per `Processing.NDI.Recv.h`, so the misnamed
   constant was renamed `COLOR_FORMAT_UYVY_BGRA` → `COLOR_FORMAT_BGRX_BGRA` (behaviour unchanged; since
@@ -1398,7 +1398,7 @@ would break the one-source-of-truth the owner flagged in the MVP):
 - proto: `FpsSync {Unknown,Synced,Mismatch}` + pure `FpsSync::classify(camera_fps100, grab_fps)`
   (kebab-case wire: `"unknown"/"synced"/"mismatch"`); `CameraView` gains `grab_fps` + `fps_sync`.
 - service: `CameraConfig.grab_fps: Option<i64>` (per-camera box grab mode, `60` for cam1); the
-  aggregator computes `fps_sync` in the pure `camera_view` (CI-tested in `service/tests/service.rs`).
+  aggregator computes `fps_sync` in the pure `camera_view` (CI-tested in `service/tests/it/service.rs`).
 - web panel: shows the grab fps, a mismatch warning, and an EXPLICIT per-camera "align to grab"
   button that issues the existing `SetRequest.fps`. NEVER an auto-write — a camera-side format
   change can interrupt recording (owner constraint); the button lives only in the click handler,
@@ -1466,7 +1466,7 @@ round, so the proto `mapping.rs` fixtures and the relay `FakeRunner` now carry D
 - **Tests** (both real choice lists, the 6000-not-listed case, the `8` entry, and every integer fps
   0..=240 → only 24/25/30/50 written):
   - `proto/tests/fps_d006_1402.rs`;
-  - the 1402 cases in `relay/tests/relay.rs` and `service/tests/service.rs`;
+  - the 1402 cases in `relay/tests/relay.rs` and `service/tests/it/service.rs`;
   - the panel Playwright test `the align-to-grab button is offered only for a grab the camera lists`;
   - `test_app_js_align_button_offered_only_for_a_listed_grab_1402`.
 - **The E2E test-camera step follows the same mapping** (issue 1402 follow-up, design 5991648511):
@@ -2574,7 +2574,7 @@ cert info, token file, TlsState, start), acme.rs (+ acme/double.rs, acme/tests.r
   SAME `router(state)` (`ConnectInfo<SocketAddr>` works over TLS). Never pull `aws-lc-rs`
   (instant-acme, rustls and axum-server all with default-features off + `ring`).
 - **Without `[tls]` nothing runs**: `Aggregate.tls` is `skip_serializing_if = None`, so
-  `/api/cameras` keeps `{cameras, version}` (pinned by `tests/tls_41.rs`). A new `Aggregate` field
+  `/api/cameras` keeps `{cameras, version}` (pinned by `tests/it/tls_41.rs`). A new `Aggregate` field
   breaks every struct literal in the tests: add `tls: None` after `version`.
 - **Token file = mode 600 exactly** (`tls::load_token`); missing/other mode/not token-shaped =
   `TOKEN_REFUSED` prefix, no Cloudflare or CA call, retried every 5 min, warned once. The reason
@@ -2638,8 +2638,8 @@ cert info, token file, TlsState, start), acme.rs (+ acme/double.rs, acme/tests.r
   panel's `info_of` picks "Relay na Orange je vypnutý" from `state.offlineReason == relay-off`.
 - `PUT /api/state` caller = `ConnectInfo` peer: the relay `main` now serves with
   `into_make_service_with_connect_info`; a test router without it logs `caller=unknown`.
-- Tests: `relay/tests/rig_status_54.rs` (fake camera `seen()` count proves no read while off),
-  `service/tests/rig_status_54.rs` (counting stub relay + tally), panel E2E `theme.spec.js`
+- Tests: `relay/tests/it/rig_status_54.rs` (fake camera `seen()` count proves no read while off),
+  `service/tests/it/rig_status_54.rs` (counting stub relay + tally), panel E2E `theme.spec.js`
   "switched off in dcontroller".
 
 ## The PP grading notebook `win-grading-pp` (shading#44)
