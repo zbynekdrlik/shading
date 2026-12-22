@@ -332,6 +332,11 @@ input[type=range]:disabled { opacity: 0.4; }
     cursor: pointer;
 }
 
+/* shading#86: "Zladiť…" beside it, in the same height. */
+.wbrow { display: flex; gap: calc(var(--s) * 10); }
+.wbrow .wb { flex: 1; min-width: 0; padding: 0; white-space: nowrap; }
+.wb[aria-expanded="true"] { border-color: var(--accent); color: var(--accent); }
+
 /* shading#46/#47: the alert line, always present, one line, a fixed height (no layout shift): the
    red shutter alert first, then the last value changed outside shading (amber, full list in the
    tooltip). */
@@ -766,4 +771,37 @@ dialog.presets .presults li[data-outcome="failed"] { color: var(--bad-text); }
     .skin .gsay { height: 216px; }
     .skin .gown input { flex: 0 0 100%; }
     .skin .sdo button { white-space: normal; padding: 0 8px; }
+}
+
+/* shading#86: matching with the colour chart, the skin sheet with a picture instead of the scope. */
+.chart .sbody { grid-template-columns: 330px minmax(0, 1fr) 190px; align-items: start; }
+.chart .gsay { height: 268px; }
+.chart .sdo button { min-width: 0; }
+.chart .cview { position: relative; display: grid; gap: 8px; height: 268px; align-content: start; }
+.chart .cpicture { position: relative; aspect-ratio: 16 / 9; border-radius: 10px; overflow: hidden; background: #000; line-height: 0; }
+.chart .cpicture.tap { cursor: crosshair; outline: 2px solid var(--accent); touch-action: manipulation; }
+.chart .cpicture img { width: 100%; height: 100%; object-fit: fill; user-select: none; }
+.chart .cpicture svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.chart .cpicture polygon { fill: none; stroke: #ffe14d; stroke-width: 2.5; }
+.chart .cpicture i { position: absolute; width: 16px; height: 16px; margin: -8px 0 0 -8px; border: 3px solid #ffe14d; border-radius: 50%; box-shadow: 0 0 0 1px #000; pointer-events: none; }
+.chart .cclear { position: absolute; right: 6px; top: 6px; }
+.chart .cpatches { margin: 0; display: grid; grid-template-columns: 108px minmax(0, 1fr); gap: 10px; align-items: center; }
+.chart .cgrid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 2px; padding: 3px; border-radius: 6px; background: #000; }
+.chart .cgrid span { aspect-ratio: 1; }
+.chart .cgrid .out { opacity: 0.25; }
+.chart .cpatches figcaption { font-size: 13px; line-height: 17px; color: var(--label); }
+/* Before the first picture the chart itself takes its place. */
+.chart .cpicture[hidden] ~ .cpatches { grid-template-columns: 1fr; justify-items: center; }
+.chart .cpicture[hidden] ~ .cpatches .cgrid { width: 280px; gap: 5px; padding: 7px; }
+/* The question takes the place of the state line: nothing moves. */
+.chart .cask { display: grid; }
+.chart .cask > * { grid-area: 1 / 1; }
+.chart .sref.gone { visibility: hidden; }
+@media (max-width: 760px) {
+    .chart .sbody { grid-template-columns: minmax(0, 1fr); }
+    .chart .cview { height: auto; justify-items: center; }
+    .chart .cpicture { width: min(100%, 330px); }
+    .chart .cpicture[hidden] ~ .cpatches .cgrid { width: 210px; }
+    .chart .gsay { height: 212px; }
+    .chart .gask { position: static; height: auto; min-height: 104px; }
 }

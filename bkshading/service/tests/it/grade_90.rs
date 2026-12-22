@@ -422,8 +422,8 @@ fn it_follows_a_slow_change_of_the_light_and_of_the_exposure_all_evening() {
 /// picture. With its offset the grader works around those, inside the same limits.
 #[test]
 fn a_matched_camera_comes_into_the_same_look_around_its_own_offset() {
-    // Its sensor sees everything as if the light were 45 mireds warmer, and a little flatter.
-    let sensor = 45.0;
+    // Its sensor sees everything as if the light were 45 mireds colder, and a little darker.
+    let sensor = -45.0;
     let theirs = camera_values(4500.0, true);
     let mut own = theirs.clone();
     own.set(KELVIN, 1e6 / (1e6 / 4500.0 + sensor));

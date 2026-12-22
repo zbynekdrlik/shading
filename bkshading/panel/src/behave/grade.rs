@@ -219,6 +219,7 @@ pub fn log_text(line: &GradeLogLine) -> String {
         GradeEvent::Step => changes,
         GradeEvent::Applied => format!("Použitý návrh. {changes}"),
         GradeEvent::Undone => format!("Vrátené späť. {changes}"),
+        GradeEvent::Matched => format!("Zladené podľa tabuľky farieb. {changes}"),
         GradeEvent::Restored => format!("Vrátený vzhľad. {changes}"),
         GradeEvent::Paused => "Zastavený: niekto zmenil kameru ručne.".into(),
         GradeEvent::Resumed => "Pokračuje.".into(),
