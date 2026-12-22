@@ -78,8 +78,11 @@ fn a_clock_set_back_does_not_stop_the_measuring() {
     let frame = bluford();
     run(&watch, &frame, (4500, 0), T0, 3);
     run(&watch, &frame, (5600, 0), T0 + 3000, 1);
-    let (view, _) = run(&watch, &frame, (5600, 0), T0 - 500_000, NEEDED as u64);
+    let (view, t) = run(&watch, &frame, (5600, 0), T0 - 500_000, NEEDED as u64);
     steady(view);
+    // Nor does it keep the measuring on once the helper is closed.
+    assert!(watch.look("cam1", &frame, t - 300_000));
+    assert!(!watch.look("cam1", &frame, t - 300_000 + DEMAND_MS + 1));
 }
 
 #[test]
@@ -133,18 +136,19 @@ fn a_colour_that_keeps_changing_is_no_reading() {
     assert_eq!(view, View::Not(SkinStatus::Measuring));
 }
 
+/// The columns `left..left + width`: whole pictures side by side would cover each other.
+fn crop(f: &RawFrame, left: u32, width: u32) -> RawFrame {
+    let mut out = RawFrame::new(width, f.height, Vec::new());
+    for y in 0..f.height {
+        let at = ((y * f.width + left) * 3) as usize;
+        out.rgb
+            .extend_from_slice(&f.rgb[at..at + (width * 3) as usize]);
+    }
+    out
+}
+
 /// Bluford large and Collins half as large, each at its own place.
 fn two(big_left: u32, small_left: u32) -> RawFrame {
-    // Only their middles: the pictures would cover each other.
-    let crop = |f: &RawFrame, left: u32, width: u32| {
-        let mut out = RawFrame::new(width, f.height, Vec::new());
-        for y in 0..f.height {
-            let at = ((y * f.width + left) * 3) as usize;
-            out.rgb
-                .extend_from_slice(&f.rgb[at..at + (width * 3) as usize]);
-        }
-        out
-    };
     let big = crop(&resized(&bluford(), 640, 360), 280, 240);
     let small = crop(&collins(), 80, 130);
     collage(640, 360, &[(&big, big_left, 0), (&small, small_left, 100)])
@@ -164,6 +168,19 @@ fn the_largest_face_is_read_and_stays_the_one_while_it_overlaps() {
     );
     // He moves a little: still him, and his readings stay.
     let (view, t) = run(&watch, &two(30, 450), (4500, 0), t, 1);
+    assert!(steady(view).color.distance(&alone.color) < 0.02);
+    // She comes closer and is the larger one now: still him.
+    let both = |him: u32| {
+        let big = crop(&resized(&bluford(), 640, 360), 280, 240);
+        let bigger = crop(&resized(&collins(), 720, 405), 180, 290);
+        collage(640, 405, &[(&big, him, 0), (&bigger, 340, 0)])
+    };
+    let fresh = steady(run(&SkinWatch::default(), &both(30), (4500, 0), T0, 4).0);
+    assert!(
+        fresh.color.distance(&small.color) < 0.03,
+        "she is the larger"
+    );
+    let (view, t) = run(&watch, &both(30), (4500, 0), t, 4);
     assert!(steady(view).color.distance(&alone.color) < 0.02);
     // Both are elsewhere: nobody overlaps, so it starts again with the largest.
     let (view, _) = run(&watch, &two(390, 200), (4500, 0), t, 1);
@@ -321,6 +338,19 @@ impl Rig {
         (status, serde_json::from_str(&text).unwrap_or(Value::Null))
     }
 
+    /// Shows `frame` on cam1 until its skin is read. In real time, since the routes read the clock.
+    fn show(&self, frame: &RawFrame) {
+        let started = wall_clock_ms();
+        self.previews.put("cam1", vec![1], started + 60_000);
+        let skin = self.previews.skin();
+        while skin.reading("cam1", wall_clock_ms()).is_none() {
+            assert!(wall_clock_ms() < started + 50_000, "no steady reading");
+            skin.ask("cam1", None, wall_clock_ms());
+            skin.look("cam1", frame, wall_clock_ms());
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+
     async fn skin(&self) -> SkinReport {
         let (status, v) = self.call("GET", "/api/cameras/cam1/skin", None).await;
         assert_eq!(status, 200);
@@ -344,16 +374,7 @@ async fn the_routes_report_and_keep_the_reference_the_service_measured() {
         assert_eq!(answer, (200, json!({ "error": word })));
     }
 
-    // Three readings, as if the last seconds had shown them, and a fresh picture.
-    let now = wall_clock_ms();
-    let skin = rig.previews.skin();
-    rig.previews.put("cam1", vec![1], now + 60_000);
-    let green = shot(&bluford(), wb(4500, 0), wb(4500, -45));
-    for i in 0..NEEDED as u64 {
-        let at = now - 3000 + i * 1000;
-        skin.ask("cam1", None, at);
-        assert!(skin.look("cam1", &green, at));
-    }
+    rig.show(&shot(&bluford(), wb(4500, 0), wb(4500, -45)));
     // cam1's relay is not there: the skin is judged, nothing is proposed.
     let report = rig.skin().await;
     assert_eq!(report.status, SkinStatus::NoWhiteBalance);
@@ -369,5 +390,16 @@ async fn the_routes_report_and_keep_the_reference_the_service_measured() {
     assert_eq!(report.target, report.reference.map(|r| r.color));
     let (status, gone) = rig.call("DELETE", url, None).await;
     assert_eq!((status, gone), (200, json!({ "reference": null })));
+    assert!(rig.skin().await.reference.is_none());
+}
+
+#[tokio::test]
+async fn a_face_in_a_coloured_light_never_becomes_the_reference() {
+    let rig = serve().await;
+    rig.show(&lit(&bluford(), [0.25, 0.35, 1.1]));
+    assert_eq!(rig.skin().await.status, SkinStatus::ColouredLight);
+    let body = json!({ "camera": "cam1" }).to_string();
+    let answer = rig.call("PUT", "/api/skin/reference", Some(&body)).await;
+    assert_eq!(answer, (200, json!({ "error": "coloured-light" })));
     assert!(rig.skin().await.reference.is_none());
 }

@@ -41,7 +41,7 @@ fn cast(skin: &SkinColor, target: &SkinColor) -> &'static str {
         h if (110.0..145.0).contains(&h) => "do oranžova",
         h if (145.0..205.0).contains(&h) => "do žlta",
         h if (205.0..270.0).contains(&h) => "do zelena",
-        h if (270.0..345.0).contains(&h) => "bledá, do modra",
+        h if h >= 270.0 || h < 10.0 => "bledá, do modra",
         _ => "do ružova",
     }
 }
@@ -64,7 +64,9 @@ pub fn headline(report: &SkinReport) -> String {
     };
     match report.status {
         SkinStatus::Proposal | SkinStatus::NoWhiteBalance | SkinStatus::AtLimit => off(),
-        SkinStatus::Good => "Farba pleti je v poriadku.".into(),
+        SkinStatus::Good if report.reference.is_some() => "Farba pleti je v poriadku.".into(),
+        // Without a reference a person's own colour and a slightly wrong kelvin look the same.
+        SkinStatus::Good => "Pleť je v bežnom rozsahu.".into(),
         SkinStatus::Measuring => "Meriam pleť…".into(),
         SkinStatus::NoPicture => "Kamera teraz nedáva obraz.".into(),
         SkinStatus::NoFace => "V obraze nevidím tvár.".into(),
@@ -121,7 +123,7 @@ pub fn advice(report: &SkinReport) -> String {
         }),
         SkinStatus::Good if report.reference.is_some() => "Sedí so vzorom.".into(),
         SkinStatus::Good => format!(
-            "Je v bežnom rozsahu. Ak sa ti páči, daj „{REFERENCE_TEXT}“ a ostatné kamery dorovnáš na ňu."
+            "Či nie je celý obraz trochu teplý alebo studený, bez vzoru nespoznám. Keď sa ti pleť páči, daj „{REFERENCE_TEXT}“ a ostatné kamery dorovnáš na ňu."
         ),
         SkinStatus::Measuring => "Potrvá to pár sekúnd.".into(),
         SkinStatus::NoPicture => "Bez obrazu sa nedá merať.".into(),
@@ -173,12 +175,28 @@ pub fn applicable(report: Option<&SkinReport>, cam: Option<&CameraView>) -> Opti
     (now.kelvin == Some(p.from.kelvin) && now.tint == Some(p.from.tint)).then_some(p)
 }
 
-/// The undo button's tooltip.
-pub fn undo_title(back: Option<&WhiteBalance>) -> String {
-    back.map_or_else(
-        || "Zatiaľ si tu nič nezmenil".into(),
-        |b| format!("Naspäť na Kelvin {}, tint {}", b.kelvin, tint_text(b.tint)),
-    )
+/// Where the way back leads, under the undo button's text: a press overwrites whatever the camera
+/// has by then, so it is said before.
+pub fn undo_text(back: Option<&WhiteBalance>) -> String {
+    back.map_or_else(String::new, |b| {
+        format!("{} K, tint {}", b.kelvin, tint_text(b.tint))
+    })
+}
+
+/// The entry of `earlier` (the white balances before each applied proposal, the last one last)
+/// the way back leads to: the last one the camera does not have now. An apply that changed nothing
+/// leaves no step to press through.
+pub fn way_back(earlier: &[WhiteBalance], cam: Option<&CameraView>) -> Option<usize> {
+    let now = &cam?.state.as_ref().filter(|s| s.online)?.params;
+    earlier
+        .iter()
+        .rposition(|b| (now.kelvin, now.tint) != (Some(b.kelvin), Some(b.tint)))
+}
+
+/// Whether the skin on the screen may become the reference: a steady one, not in a coloured light
+/// (the service refuses that too).
+pub fn can_be_reference(report: Option<&SkinReport>) -> bool {
+    report.is_some_and(|r| r.reading.is_some() && r.status != SkinStatus::ColouredLight)
 }
 
 /// The camera's own report that it did not take the last white balance.
@@ -248,7 +266,7 @@ mod tests {
         assert_eq!(mixed([0.2, 0.0, 0.0]), "do červena");
         assert_eq!(mixed([0.2, 0.2, 0.0]), "do žlta");
         assert_eq!(mixed([0.0, 0.2, 0.0]), "do zelena");
-        assert_eq!(mixed([0.0, 0.05, 0.3]), "bledá, do modra");
+        assert_eq!(mixed([0.0, 0.0, 0.3]), "bledá, do modra");
         assert_eq!(mixed([0.2, 0.0, 0.2]), "do ružova");
         assert_eq!(cast(&color(123.0, 0.4), &fine), "do oranžova");
     }
@@ -325,13 +343,60 @@ mod tests {
         assert_eq!(css(&color(0.0, 0.0), 0.5), "rgb(128, 128, 128)");
     }
 
+    fn camera(kelvin: i64, tint: i64) -> CameraView {
+        serde_json::from_value(serde_json::json!({
+            "id": "cam1", "label": "Cam 1", "transport": "cambox-relay", "hasPreview": true,
+            "reachable": true, "grabFps": null, "fpsSync": "unknown", "control": "ok",
+            "state": {
+                "online": true, "camera": null, "params": {"kelvin": kelvin, "tint": tint},
+                "caps": null, "fpsSupported": false, "version": "0.2.45"
+            }
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn the_way_back_skips_what_the_camera_already_has() {
+        let wb = |kelvin, tint| WhiteBalance { kelvin, tint };
+        let earlier = [wb(5600, 0), wb(4700, 6)];
+        let at = |k, t| way_back(&earlier, Some(&camera(k, t)));
+        assert_eq!(at(4500, 9), Some(1));
+        // The second apply was refused: the first step is the one to take back.
+        assert_eq!(at(4700, 6), Some(0));
+        assert_eq!(way_back(&[wb(5600, 0)], Some(&camera(5600, 0))), None);
+        assert_eq!(way_back(&earlier, None), None);
+    }
+
+    #[test]
+    fn a_proposal_is_offered_only_for_the_balance_it_was_made_from() {
+        let mut r = report(SkinStatus::Proposal);
+        r.proposal = Some(proposal((5600, 0), (4700, 6)));
+        assert_eq!(applicable(Some(&r), Some(&camera(5600, 0))), r.proposal);
+        assert_eq!(applicable(Some(&r), Some(&camera(5600, 1))), None);
+        assert_eq!(applicable(Some(&r), None), None);
+    }
+
+    #[test]
+    fn a_face_in_a_coloured_light_is_no_reference() {
+        let mut r = report(SkinStatus::Good);
+        assert!(!can_be_reference(Some(&r)) && !can_be_reference(None));
+        r.reading = Some(SkinReading {
+            color: color(123.0, 0.2),
+            brightness: 0.6,
+        });
+        assert!(can_be_reference(Some(&r)));
+        r.status = SkinStatus::ColouredLight;
+        assert!(!can_be_reference(Some(&r)));
+    }
+
     #[test]
     fn the_way_back_names_its_values() {
         let back = WhiteBalance {
             kelvin: 5600,
             tint: 4,
         };
-        assert_eq!(undo_title(Some(&back)), "Naspäť na Kelvin 5600, tint +4");
+        assert_eq!(undo_text(Some(&back)), "5600 K, tint +4");
+        assert_eq!(undo_text(None), "");
         assert_eq!(day_text(3, 1, 9, 5), "3.1. 09:05");
         assert_eq!(
             reference_text(Some(("Cam 1", "3.1. 09:05"))),

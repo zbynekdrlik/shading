@@ -149,16 +149,18 @@ impl SkinWatch {
     fn begin(&self, cam: &str, now_ms: u64) -> Option<(u64, Option<(Face, usize)>)> {
         let mut cameras = self.lock();
         let c = cameras.get_mut(cam)?;
-        // A clock that stepped back reads as "just now".
-        let since = |at: u64| now_ms.saturating_sub(at);
-        if c.asked_ms.is_none_or(|at| since(at) > DEMAND_MS) {
+        // A question from before a step back of the clock moves to the new time, so the step never
+        // stretches the demand.
+        let asked = c.asked_ms?.min(now_ms);
+        c.asked_ms = Some(asked);
+        if now_ms - asked > DEMAND_MS {
             return None;
         }
         // A settle time further ahead than it can be is one from before a step of the clock.
         let settling = now_ms < c.settled_ms && c.settled_ms - now_ms <= SETTLE_MS;
         let recent = c
             .tried_ms
-            .is_some_and(|at| at <= now_ms && since(at) < EVERY_MS);
+            .is_some_and(|at| at <= now_ms && now_ms - at < EVERY_MS);
         if settling || recent {
             return None;
         }

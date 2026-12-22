@@ -285,9 +285,6 @@ pub fn run_source(
         let got = src.next_frame(timeout, &mut keep);
         match got {
             Ok(Some(frame)) => {
-                // shading#85: the raw frame, before the JPEG blurs its colours. Returns at once
-                // unless a panel shows the skin helper of this camera.
-                store.skin().look(cam_id, &frame, wall_clock_ms());
                 match encode_jpeg(&frame, cfg.jpeg_quality) {
                     Ok(jpeg) => {
                         store.put(cam_id, jpeg, wall_clock_ms());
@@ -303,6 +300,9 @@ pub fn run_source(
                         }
                     }
                 }
+                // shading#85: the raw frame, whose colours no JPEG blurred, once the picture is
+                // out. Returns at once unless a panel shows the skin helper of this camera.
+                store.skin().look(cam_id, &frame, wall_clock_ms());
                 // An encode attempt spends the slot whatever its result, so a frame that fails
                 // every time is tried once per period, never at the feed rate.
                 debug_assert!(

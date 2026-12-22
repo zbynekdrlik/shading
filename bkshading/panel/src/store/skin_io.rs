@@ -1,12 +1,12 @@
 //! The browser side of the skin helper (shading#85; the rules are `behave::skin`): the question
 //! that keeps a camera measured, the write of a proposal and its way back, the reference.
 
-use bkshading_proto::skin::{SkinReferencePut, SkinReport, WhiteBalance};
+use bkshading_proto::skin::{SkinProposal, SkinReferencePut, SkinReport, WhiteBalance};
 use leptos::prelude::*;
 
 use super::{net, Store};
 use crate::behave::refusal::{header_reason, reason_text};
-use crate::behave::skin::TIMEOUT_MS;
+use crate::behave::skin::{way_back, TIMEOUT_MS};
 
 const REFERENCE_URL: &str = "/api/skin/reference";
 
@@ -21,35 +21,42 @@ pub async fn ask(id: &str) -> Option<SkinReport> {
 }
 
 impl Store {
-    /// The white balance camera `id` had before the last applied proposal (tracked).
-    pub fn skin_back(&self, id: &str) -> Option<WhiteBalance> {
-        self.skin_undo
-            .with(|u| u.get(id).and_then(|v| v.last().copied()))
+    /// The white balance the way back of camera `id` leads to, and its place in the list (tracked).
+    fn skin_step(&self, id: &str) -> Option<(usize, WhiteBalance)> {
+        let cam = self.camera(id);
+        self.skin_undo.with(|u| {
+            let earlier = u.get(id)?;
+            let at = way_back(earlier, cam.as_ref())?;
+            Some((at, earlier[at]))
+        })
     }
 
-    /// Writes a proposal and remembers the way back; `Err` says why it did not get through.
-    pub async fn skin_apply(
-        &self,
-        id: &str,
-        from: WhiteBalance,
-        to: WhiteBalance,
-    ) -> Result<(), &'static str> {
-        write(id, to).await?;
-        self.skin_undo
-            .update(|u| u.entry(id.to_string()).or_default().push(from));
-        Ok(())
+    /// Where the way back of camera `id` leads (tracked).
+    pub fn skin_back(&self, id: &str) -> Option<WhiteBalance> {
+        self.skin_step(id).map(|(_, back)| back)
+    }
+
+    /// Writes a proposal; `Err` says why it did not get through. The way back is remembered first:
+    /// a write whose answer got lost may still have reached the camera.
+    pub async fn skin_apply(&self, id: &str, p: SkinProposal) -> Result<(), &'static str> {
+        self.skin_undo.update(|u| {
+            let earlier = u.entry(id.to_string()).or_default();
+            if earlier.last() != Some(&p.from) {
+                earlier.push(p.from);
+            }
+        });
+        write(id, p.to).await
     }
 
     /// Writes the white balance from before the last applied proposal.
     pub async fn skin_go_back(&self, id: &str) -> Result<(), &'static str> {
-        let back = self
-            .skin_undo
-            .with_untracked(|u| u.get(id).and_then(|v| v.last().copied()));
-        let Some(back) = back else { return Ok(()) };
+        let Some((at, back)) = untrack(|| self.skin_step(id)) else {
+            return Ok(());
+        };
         write(id, back).await?;
         self.skin_undo.update(|u| {
-            if let Some(v) = u.get_mut(id) {
-                v.pop();
+            if let Some(earlier) = u.get_mut(id) {
+                earlier.truncate(at);
             }
         });
         Ok(())
@@ -57,27 +64,11 @@ impl Store {
 }
 
 async fn write(id: &str, to: WhiteBalance) -> Result<(), &'static str> {
-    let body = serde_json::json!({ "kelvin": to.kelvin, "tint": to.tint }).to_string();
-    let sent = net::fetch_within(
-        "PUT",
-        &camera_url(id, "params"),
-        Some(body.clone()),
-        TIMEOUT_MS,
-    )
-    .await;
-    match sent {
-        Ok(a) if (200..300).contains(&a.status) => {
-            leptos::logging::log!("[skin] {id} {body} -> {}", a.status);
-            Ok(())
-        }
-        Ok(a) => {
-            leptos::logging::log!("[skin] {id} {body} -> {} ({:?})", a.status, a.reason);
-            Err(reason_text(header_reason(a.reason.as_deref())))
-        }
-        Err(e) => {
-            leptos::logging::log!("[skin] {id} {body} failed: {e}");
-            Err(reason_text(None))
-        }
+    let values = serde_json::json!({ "kelvin": to.kelvin, "tint": to.tint });
+    match net::put_params(id, values, Some(TIMEOUT_MS)).await {
+        Ok((status, _)) if (200..300).contains(&status) => Ok(()),
+        Ok((_, reason)) => Err(reason_text(header_reason(reason.as_deref()))),
+        Err(_) => Err(reason_text(None)),
     }
 }
 

@@ -12,7 +12,7 @@ use bkshading_proto::skin::{SkinReference, SkinReferencePut, SkinRefusal, SkinRe
 
 use super::{capped_body, post_client, AppState};
 use crate::preview::store::wall_clock_ms;
-use crate::skin::propose::{judge, Balance};
+use crate::skin::propose::{coloured_light, judge, Balance};
 use crate::skin::watch::View;
 
 pub(super) async fn get_skin(State(state): State<AppState>, Path(id): Path<String>) -> Response {
@@ -73,6 +73,9 @@ pub(super) async fn put_reference(
     let Some(reading) = state.previews.skin().reading(&camera, now) else {
         return refused(SkinRefusal::NoReading);
     };
+    if coloured_light(&reading.color) {
+        return refused(SkinRefusal::ColouredLight);
+    }
     let next = SkinReference {
         camera,
         color: reading.color,

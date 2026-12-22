@@ -1,4 +1,4 @@
-//! Reading one of the service's own JSON documents (presets, the skin reference): a broken file is
+//! Reading one of the service's own JSON documents (the layout, presets, the skin reference): a broken file is
 //! moved aside to `<file>.bad`, an unreadable one is never overwritten. Written with
 //! [`crate::layout::atomic_write`].
 

@@ -179,6 +179,8 @@ pub enum SkinRefusal {
     UnknownCamera,
     /// The camera has no steady reading of a face now.
     NoReading,
+    /// That reading is a face in a coloured light.
+    ColouredLight,
     Malformed,
 }
 
@@ -188,6 +190,7 @@ impl SkinRefusal {
         match self {
             SkinRefusal::UnknownCamera => "unknown-camera",
             SkinRefusal::NoReading => "no-reading",
+            SkinRefusal::ColouredLight => "coloured-light",
             SkinRefusal::Malformed => "malformed",
         }
     }

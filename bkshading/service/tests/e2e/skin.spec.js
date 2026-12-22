@@ -101,6 +101,7 @@ test("a green face is named, one press writes kelvin and tint, it is measured ag
   await expect(role(page, "skin-advice")).toContainText("tint -45 → -30");
   await expect(role(page, "skin-advice")).toContainText("menej zelený");
   await expect(role(page, "skin-undo")).toBeDisabled();
+  await expect(role(page, "skin-undo-to")).toHaveText("");
   await page.screenshot({ path: process.env.SKIN_SHOT || info.outputPath("skin.png") });
   // Nothing was written by itself.
   const before = (await writes(request, "cam1")).length;
@@ -113,6 +114,7 @@ test("a green face is named, one press writes kelvin and tint, it is measured ag
   expect(sent.length).toBe(1);
   expect(sent[0].tint).toBe(-30);
   expect(sent[0].kelvin % 50).toBe(0);
+  await expect(role(page, "skin-undo-to")).toHaveText("4500 K, tint -45");
   // The old picture says nothing about the new balance.
   await status(page, "measuring");
   await expect(role(page, "skin-apply")).toBeDisabled();
@@ -128,7 +130,7 @@ test("a green face is named, one press writes kelvin and tint, it is measured ag
     await status(page, "measuring");
   }
   await status(page, "good");
-  await expect(role(page, "skin-headline")).toHaveText("Farba pleti je v poriadku.");
+  await expect(role(page, "skin-headline")).toHaveText("Pleť je v bežnom rozsahu.");
   await expect(role(page, "skin-apply")).toBeDisabled();
   for (let i = 0; i < presses; i++) {
     await expect(role(page, "skin-undo")).toBeEnabled();
@@ -193,6 +195,7 @@ test("without a readable face there is only the reason, and a write the camera r
     await expect(role(page, "skin-apply")).toBeDisabled();
   };
   await only("coloured-light", "Na tvár svieti farebné svetlo.");
+  await expect(role(page, "skin-reference-set")).toBeDisabled();
   light.cam1 = [0.15, 0.15, 0.15];
   await only("too-dark", "Tvár je príliš tmavá.");
   light.cam1 = [3, 3, 3];
@@ -207,6 +210,8 @@ test("without a readable face there is only the reason, and a write the camera r
   await role(page, "skin-apply").click();
   await expect(role(page, "skin-trouble")).toHaveText("Kamera zápis prijala, ale ponechala si pôvodnú hodnotu");
   expect((await relay(request, "cam1")).tint).toBe(-45);
+  // Nothing changed, so there is nothing to go back to.
+  await expect(role(page, "skin-undo")).toBeDisabled();
   gate.assertClean();
 });
 

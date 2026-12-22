@@ -1005,15 +1005,19 @@ goes onto one camera, all, or the cameras selected on the cards, each camera get
   test puts it in with `/__state`, so the other specs have no "Farby" button.
 
 ## Skin helper (shading#85, v0.2.45)
-- **The kelvin axis runs nearly along the skin line of the vectorscope:** a wrong kelvin shows as
-  saturation, hardly as hue. So without a reference the helper catches green, magenta, strong
-  yellow and pale, but NOT a small warm error; that is what "Uložiť ako vzor" is for. Do not
-  "fix" it by narrowing `NEAR_LINE`: well graded portraits lie up to 0.036 from the line, and a
-  rosy person would be pushed to yellow, the very complaint of the ticket.
+- **A wrong kelvin and a person's own colour cannot be told apart from one face:** kelvin moves
+  mostly the saturation, and one reading fits a warm picture of one person and a greenish one of
+  another. So without a reference the helper says "v bežnom rozsahu", not "v poriadku": on test
+  portraits even 7000 K instead of 4500 K can pass. The stored reference finds it.
+- Hence the half pull to `propose::MIDDLE`: with the skin's own saturation as the target the whole
+  kelvin error went into the tint. Do not narrow `NEAR_LINE` instead: well graded portraits lie up
+  to 0.036 from the line, and rosy people would be pushed to yellow.
+  `NEAR_REFERENCE` stays above the noise of single readings (0.0124 on cam5).
 - The camera's response (`propose::PER_MIRED`, `PER_TINT`) was measured on white LED strips with
   Film + the HDMI LUT on cam5; another LUT needs a new measurement if proposals crawl or overshoot.
 - The measurement runs in the preview worker's own thread on the frame before the JPEG. The open
-  sheet's GET is the demand: a new reader of that route makes the service measure.
+  sheet's GET is the demand: a new reader of that route makes the service measure. Frames need a
+  preview viewer as well (shading#19); alone the route answers `no-picture`.
 - Never commit a frame of the rig with a person: the repo is public. Fixtures are NASA portraits.
 - E2E `skin.spec.js` (:8777, stubs :8776 and :8789) runs a second binary built with
   `--no-default-features` (`BKSHADING_PICTURE_BIN`), whose `ndi_preview = "picture:<file>"` shows a

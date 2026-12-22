@@ -7,7 +7,7 @@
 //! little differently than the strips and the lines are not quite straight, hence a part of the
 //! way per step ([`DAMPING`]), a largest step, and a new measurement after each.
 
-use bkshading_proto::mapping::{KELVIN_MAX_FALLBACK, KELVIN_MIN_FALLBACK};
+use bkshading_proto::mapping::{KELVIN_MAX_FALLBACK, KELVIN_MIN_FALLBACK, TINT_RANGE};
 use bkshading_proto::skin::{
     SkinColor, SkinProposal, SkinReading, SkinReference, SkinReport, SkinStatus, WhiteBalance,
     SKIN_LINE_HUE,
@@ -26,16 +26,19 @@ const MAX_MIRED: f64 = 50.0;
 const MAX_TINT: f64 = 15.0;
 /// The steps the camera sets.
 pub const KELVIN_STEP: i64 = 50;
-pub const TINT_RANGE: (i64, i64) = (-50, 50);
 
 /// The saturation of ordinary skin: inside it only the hue is judged, since people differ.
 pub const SATURATION: (f64, f64) = (0.10, 0.32);
+/// Its middle. Without a reference a step also goes half of the way there: a wrong kelvin moves
+/// the saturation most, and from the hue alone the whole error would be put on the tint.
+const MIDDLE: f64 = 0.20;
 /// Good is this close to the target, in units of saturation. The general line needs a wide band: six
 /// people in well graded NASA portraits lie up to 0.036 from it (hue 112 to 131 degrees). The
-/// venue's own reference is a narrow one, about 9 mireds (170 K at 4500 K).
-pub const NEAR_LINE: f64 = 0.035;
-pub const NEAR_REFERENCE: f64 = 0.012;
-/// Further than this from the target no white balance error explains it: a coloured light.
+/// venue's own reference is a narrow one, about 10 mireds (200 K at 4500 K): single readings of one
+/// person in one light differ by up to 0.0124 (six frames of cam5).
+pub const NEAR_LINE: f64 = 0.037;
+pub const NEAR_REFERENCE: f64 = 0.014;
+/// Further than this no white balance error explains it: a coloured light.
 const COLOURED: f64 = 0.20;
 
 /// What the camera has now.
@@ -65,16 +68,18 @@ impl Balance {
     }
 }
 
-/// What the skin should be: the reference, or the skin line at the skin's own saturation as far as
-/// that is ordinary.
-pub fn target(skin: &SkinColor, reference: Option<&SkinReference>) -> SkinColor {
-    match reference {
-        Some(r) => r.color,
-        None => SkinColor {
-            hue: SKIN_LINE_HUE,
-            saturation: skin.saturation.clamp(SATURATION.0, SATURATION.1),
-        },
+/// The ordinary skin nearest to this one: the skin line at its own saturation, as far as that is
+/// ordinary.
+fn ordinary(skin: &SkinColor) -> SkinColor {
+    SkinColor {
+        hue: SKIN_LINE_HUE,
+        saturation: skin.saturation.clamp(SATURATION.0, SATURATION.1),
     }
+}
+
+/// Whether this is a face in a coloured light: no white balance error takes skin so far.
+pub fn coloured_light(skin: &SkinColor) -> bool {
+    skin.distance(&ordinary(skin)) > COLOURED
 }
 
 /// The verdict on a steady reading, with the step when there is one.
@@ -83,34 +88,41 @@ pub fn judge(
     reference: Option<&SkinReference>,
     balance: &Balance,
 ) -> SkinReport {
-    let target = target(&reading.color, reference);
-    let off = reading.color.distance(&target);
-    let near = match reference {
-        Some(_) => NEAR_REFERENCE,
-        None => NEAR_LINE,
+    let skin = &reading.color;
+    // What a step aims at, and how far the skin is from good.
+    let (target, off, near) = match reference {
+        Some(r) => (r.color, skin.distance(&r.color), NEAR_REFERENCE),
+        None => {
+            let line = ordinary(skin);
+            let aim = SkinColor {
+                saturation: (line.saturation + MIDDLE) / 2.0,
+                ..line
+            };
+            (aim, skin.distance(&line), NEAR_LINE)
+        }
     };
-    let mut report = SkinReport {
+    let status = |status| SkinReport {
         reading: Some(reading),
         target: Some(target),
-        ..SkinReport::only(SkinStatus::Good)
+        ..SkinReport::only(status)
     };
-    if off > COLOURED {
-        report.status = SkinStatus::ColouredLight;
-    } else if off > near {
-        report.status = match balance.now {
-            None => SkinStatus::NoWhiteBalance,
-            Some(from) => {
-                let to = step(&reading.color, &target, from, balance.kelvin_range);
-                if to == from {
-                    SkinStatus::AtLimit
-                } else {
-                    report.proposal = Some(SkinProposal { from, to });
-                    SkinStatus::Proposal
-                }
-            }
-        };
+    if off > COLOURED || coloured_light(skin) {
+        return status(SkinStatus::ColouredLight);
     }
-    report
+    if off <= near {
+        return status(SkinStatus::Good);
+    }
+    let Some(from) = balance.now else {
+        return status(SkinStatus::NoWhiteBalance);
+    };
+    let to = step(skin, &target, from, balance.kelvin_range);
+    if to == from {
+        return status(SkinStatus::AtLimit);
+    }
+    SkinReport {
+        proposal: Some(SkinProposal { from, to }),
+        ..status(SkinStatus::Proposal)
+    }
 }
 
 /// ln(red/green) and ln(blue/green).

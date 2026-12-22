@@ -12,9 +12,9 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 
 use crate::behave::skin::{
-    advice, applicable, brightness_text, css, day_text, headline, line_end, not_taken, place,
-    reference_text, undo_title, APPLY_TEXT, ASK_MS, NOT_SAVED, NO_ANSWER, REFERENCE_CLEAR_TEXT,
-    REFERENCE_TEXT, REFERENCE_TITLE, UNDO_TEXT,
+    advice, applicable, brightness_text, can_be_reference, css, day_text, headline, line_end,
+    not_taken, place, reference_text, undo_text, APPLY_TEXT, ASK_MS, NOT_SAVED, NO_ANSWER,
+    REFERENCE_CLEAR_TEXT, REFERENCE_TEXT, REFERENCE_TITLE, UNDO_TEXT,
 };
 use crate::components::color::focus;
 use crate::store::{net, skin_io, Store};
@@ -122,7 +122,7 @@ fn Sheet(id: String) -> impl IntoView {
         };
         start();
         spawn_local(async move {
-            done(store.skin_apply(&id.get_value(), p.from, p.to).await.err());
+            done(store.skin_apply(&id.get_value(), p).await.err());
         });
     };
     let undo = move |_| {
@@ -136,7 +136,7 @@ fn Sheet(id: String) -> impl IntoView {
             done((!stored).then_some(NOT_SAVED));
         });
     };
-    let steady = move || report.with(|r| r.as_ref().is_some_and(|r| r.reading.is_some()));
+    let steady = move || report.with(|r| can_be_reference(r.as_ref()));
     let referenced = Memo::new(move |_| report.with(|r| r.as_ref()?.reference.clone()));
     let reference_line = move || {
         referenced
@@ -197,11 +197,11 @@ fn Sheet(id: String) -> impl IntoView {
                     <button
                         type="button"
                         data-role="skin-undo"
-                        title=move || undo_title(back.get().as_ref())
                         disabled=move || busy.get() || !online.get() || back.with(Option::is_none)
                         on:click=undo
                     >
                         {UNDO_TEXT}
+                        <small data-role="skin-undo-to">{move || undo_text(back.get().as_ref())}</small>
                     </button>
                 </div>
             </div>

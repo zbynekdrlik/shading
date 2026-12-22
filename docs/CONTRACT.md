@@ -850,10 +850,11 @@ UseDomains=no
     `proposal`), `no-white-balance`, `at-limit`, `failed`. `hue` is in degrees on the Rec.709
     vectorscope, `saturation` the distance from grey over the luma. **The question itself is the
     demand:** a camera is measured, at most once a second, for 4 s after it; without it nothing is
-    measured and the face detector is not even loaded. An unknown camera is 404.
+    measured and the face detector is not even loaded. Frames themselves still need a preview
+    viewer (shading#19), so this route alone answers `no-picture`. An unknown camera is 404.
   - `PUT /api/skin/reference {"camera": <id>}` stores the skin the service measures on that camera
     now as the venue's reference -> `{reference}`; a refusal is 200 `{"error":
-    "no-reading"|"unknown-camera"|"malformed"|"too-large"}`, a failed file write 500 `{"error":
+    "no-reading"|"coloured-light"|"unknown-camera"|"malformed"|"too-large"}`, a failed file write 500 `{"error":
     "write"}`. `DELETE /api/skin/reference` removes it -> `{reference: null}`.
   - The service never writes a proposal: the panel does, through `PUT /api/cameras/<id>/params`.
   - The NEW file `bkshading-skin.json` lives beside `bkshading-presets.json` by the same rule
