@@ -53,6 +53,7 @@ fn view(id: &str, av: f64, iso: i64, tally: Option<Tally>, online: bool) -> Came
             outside_changes: vec![],
             bluetooth: None,
             lut: None,
+            color: None,
         }),
         registration: None,
         address: None,
@@ -310,11 +311,11 @@ fn an_off_grid_fnumber_maps_onto_the_nearest_listed_stop_at_the_recall() {
         .unwrap()
         .caps
         .unwrap();
-    let (req, skipped, _) = recall_request(&values, Some(&caps), None, false);
+    let (req, skipped, _) = recall_request(&values, Some(&caps), false, None, false);
     // 4.4 is nearer 4.0 than 5.6 in stops.
     assert_eq!(req.aperture_norm, Some(1.0 / 3.0));
     assert!(skipped.is_empty());
-    let (req, skipped, _) = recall_request(&values, None, None, false);
+    let (req, skipped, _) = recall_request(&values, None, false, None, false);
     assert_eq!(req, SetRequest::default());
     assert_eq!(skipped[0].reason, KeySkip::NoGrid);
 }
@@ -489,7 +490,7 @@ fn an_aperture_landing_on_another_stop_is_partial_with_both_values() {
         f_number: Some(4.4),
         ..Default::default()
     };
-    let (_, _, rounded) = recall_request(&values, Some(&caps), None, false);
+    let (_, _, rounded) = recall_request(&values, Some(&caps), false, None, false);
     assert_eq!(
         rounded,
         Some(ApertureRounded {
@@ -501,7 +502,10 @@ fn an_aperture_landing_on_another_stop_is_partial_with_both_values() {
         f_number: Some(4.02),
         ..Default::default()
     };
-    assert_eq!(recall_request(&exact, Some(&caps), None, false).2, None);
+    assert_eq!(
+        recall_request(&exact, Some(&caps), false, None, false).2,
+        None
+    );
     let r = RecallResult::written("cam1", vec![], vec![], rounded);
     assert_eq!(r.outcome, RecallOutcome::Partial);
     let v = serde_json::to_value(&r).unwrap();

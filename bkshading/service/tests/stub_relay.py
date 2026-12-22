@@ -61,6 +61,11 @@ WITHOUT a camera or the real relay binary, so the E2E can drive the panel end-to
   * GET  /tally        -> shading#69: a strih tally service `/state` (`{"pgm", "pvw",
                          "obs_connected"}`), so a service's `[tally] url` can point here.
   * POST /__tally      -> sets that tally (`{"pgm": 1}` puts cam1 in program). Dropped by /__reset.
+  * `color` (shading#83) -> absent until a test puts it in with /__state (an older relay sends
+                         none). With `--apply-writes` a PUT's `color` parts land in it (`reset`
+                         writes the neutral values first). `POST /api/color/raw-codec` answers like
+                         the real relay: it sets `color.active`, or refuses with the word given by
+                         `POST /__codec {"refuse": word}`; `GET /__codec` = how many reached it.
 
 Stdlib only (http.server/json/argparse), threaded so the service's concurrent poll + the browser
 never block each other. Fails loudly on error (never a silent swallow, per script-failure-policy).
@@ -107,6 +112,25 @@ STATE = {
     "lut": {"displays": {"HDMI": True, "LCD": True}, "selected": None},
 }
 
+
+def _wheel(value):
+    return dict.fromkeys(("red", "green", "blue", "luma"), value)
+
+
+# shading#83: the corrector at its neutral values.
+NEUTRAL_COLOR = {
+    "lift": _wheel(0.0),
+    "gamma": _wheel(0.0),
+    "gain": _wheel(1.0),
+    "offset": _wheel(0.0),
+    "contrast": {"adjust": 1.0, "pivot": 0.5},
+    "hue": 0.0,
+    "saturation": 1.0,
+    "lumaMix": 1.0,
+}
+
+_codec_refuse = None
+_codec_calls = 0
 _recorded = []
 _lock = threading.Lock()
 _state = copy.deepcopy(STATE)
@@ -211,6 +235,20 @@ def _ble_later(delay_s, phase, error=None, after=None):
     t.daemon = True
     t.start()
 # The params a PUT may change when --apply-writes is on.
+def _write_color(change):
+    """Lands a PUT's `color` in the served state."""
+    color = _state["color"]
+    if change.get("reset"):
+        color.update(copy.deepcopy(NEUTRAL_COLOR))
+    for key, value in change.items():
+        if key == "reset":
+            continue
+        if isinstance(value, dict):
+            color[key].update(value)
+        else:
+            color[key] = value
+
+
 _WRITABLE = ("iso", "kelvin", "tint", "shutter")
 # The AV one `apertureStep` moves under --apply-writes: the lens's fine step (shading#29).
 APERTURE_STEP_AV = 0.1
@@ -252,6 +290,9 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/tally":
             with _lock:
                 self._json(200, dict(_tally))
+        elif self.path == "/__codec":
+            with _lock:
+                self._json(200, _codec_calls)
         elif self.path == "/__gets":
             with _lock:
                 self._json(200, {"gets": _gets})
@@ -407,6 +448,7 @@ class Handler(BaseHTTPRequestHandler):
         global _state, _state_delay_ms, _write_delay_ms, _write_refuse, _write_reason, _step_av
         global _ble_down_until, _ble_down_unseen, _ble_pin_late, _ble_reject_no_pin, _ble_pair_delay_ms
         global _ble_gen, _ble_phase_at
+        global _codec_refuse, _codec_calls
         if _bluetooth and self.path == "/api/ble/pair":
             self._ble_pair(self._body())
         elif _bluetooth and self.path == "/api/ble/pin":
@@ -427,6 +469,20 @@ class Handler(BaseHTTPRequestHandler):
                 if "rejectNoPin" in body:
                     _ble_reject_no_pin = bool(body["rejectNoPin"])
                 self._json(200, {"scan": _ble_scan, "pinLate": _ble_pin_late})
+        elif self.path == "/api/color/raw-codec":
+            with _lock:
+                _codec_calls += 1
+                if _codec_refuse is not None:
+                    self._json(200, {"ok": False, "refusal": _codec_refuse})
+                    return
+                _state["color"]["active"] = True
+                self._json(200, {"ok": True, "codec": "BRaw:12_1", "state": _state})
+        elif self.path == "/__codec":
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length).decode("utf-8"))  # loud on malformed JSON
+            with _lock:
+                _codec_refuse = body["refuse"]
+                self._json(200, {"refuse": _codec_refuse})
         elif self.path == "/__state":
             length = int(self.headers.get("Content-Length", "0"))
             patch = json.loads(self.rfile.read(length).decode("utf-8"))  # loud on malformed JSON
@@ -461,6 +517,8 @@ class Handler(BaseHTTPRequestHandler):
                 _write_refuse = False
                 _write_reason = None
                 _step_av = None
+                _codec_refuse = None
+                _codec_calls = 0
                 self._json(200, _state)
         elif self.path == "/__lag":
             length = int(self.headers.get("Content-Length", "0"))
@@ -523,6 +581,9 @@ class Handler(BaseHTTPRequestHandler):
                     if body.get(key) is not None:
                         _state["params"][key] = body[key]
                         applied += 1
+                if body.get("color") is not None and _state.get("color") is not None:
+                    _write_color(body["color"])
+                    applied += 1
                 norm = body.get("apertureNorm")
                 if _apply_aperture and norm is not None:
                     grid = _state["caps"]["fNumberChoices"]

@@ -41,6 +41,7 @@ use crate::preview::store::{wall_clock_ms, PreviewStore};
 use crate::registry::{announced_address, valid_relay_id, Registration, RelayRegistry};
 use crate::usage::UsageStore;
 
+mod color;
 mod presence;
 mod presets;
 
@@ -102,6 +103,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/state", put(put_state))
         .route("/api/cameras", get(cameras))
         .route("/api/cameras/:id/params", put(set_params))
+        .route("/api/cameras/:id/raw-codec", post(color::raw_codec))
         .route("/api/cameras/:id/ble/pair", post(ble_pair))
         .route("/api/cameras/:id/ble/pin", post(ble_pin))
         .route("/api/cameras/:id/ble/cancel", post(ble_cancel))

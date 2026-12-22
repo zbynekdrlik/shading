@@ -81,6 +81,17 @@ pub struct Cam {
     pub focus_assist: HashMap<String, bool>,
     /// shading#47: `presets/active` `preset`; `None` = 404.
     pub preset: Option<String>,
+    /// shading#83: `colorCorrection/<name>` answers; empty = the firmware serves none (404).
+    pub color: HashMap<String, Value>,
+    /// The camera ACKs a colour write and keeps its values.
+    pub color_ignores_writes: bool,
+    pub codec: String,
+    /// `supportedFormats codecs` of the current resolution.
+    pub codecs: Vec<String>,
+    /// The camera ACKs a format write and keeps its codec.
+    pub codec_sticks: bool,
+    /// `transports/0/record recording`; `None` = 404.
+    pub recording: Option<bool>,
     /// Requests (`"PUT /lens/focus"`) the camera received but answers only once the test takes them
     /// out again: a slow camera without a guessed pause (shading#74).
     pub hold: HashSet<String>,
@@ -132,6 +143,12 @@ impl Default for Cam {
             display_lut: HashMap::new(),
             focus_assist: HashMap::new(),
             preset: None,
+            color: HashMap::new(),
+            color_ignores_writes: false,
+            codec: "BRaw:Q0".into(),
+            codecs: vec!["BRaw:Q0".into()],
+            codec_sticks: false,
+            recording: None,
             hold: HashSet::new(),
             down: false,
         }
@@ -327,6 +344,38 @@ pub fn sixth_stop_lens() -> Cam {
     }
 }
 
+/// cam5 on 22.12.2026 (shading#83): the corrector at its neutral values, recording ProRes, with
+/// Blackmagic RAW offered.
+pub fn pocket_4k_color() -> Cam {
+    let wheel = |v: f64| json!({ "red": v, "green": v, "blue": v, "luma": v });
+    Cam {
+        color: HashMap::from([
+            ("lift".into(), wheel(0.0)),
+            ("gamma".into(), wheel(0.0)),
+            ("gain".into(), wheel(1.0)),
+            ("offset".into(), wheel(0.0)),
+            ("contrast".into(), json!({ "pivot": 0.5, "adjust": 1.0 })),
+            ("color".into(), json!({ "hue": 0.0, "saturation": 1.0 })),
+            (
+                "lumaContribution".into(),
+                json!({ "lumaContribution": 1.0 }),
+            ),
+        ]),
+        codec: "ProRes:Proxy".into(),
+        codecs: [
+            "BRaw:3_1",
+            "BRaw:12_1",
+            "BRaw:Q0",
+            "ProRes:HQ",
+            "ProRes:Proxy",
+        ]
+        .map(String::from)
+        .to_vec(),
+        recording: Some(false),
+        ..Cam::default()
+    }
+}
+
 fn nearest(stops: &[f64], want: f64) -> f64 {
     stops
         .iter()
@@ -440,7 +489,17 @@ async fn handle(State(sh): State<Arc<Shared>>, method: Method, uri: Uri, body: B
             _ => StatusCode::NOT_FOUND.into_response(),
         };
     }
+    if let Some(name) = path.strip_prefix("/colorCorrection/") {
+        return match cam.color.get(name) {
+            Some(v) => ok(v.clone()),
+            None => StatusCode::NOT_FOUND.into_response(),
+        };
+    }
     match path.as_str() {
+        "/transports/0/record" => match cam.recording {
+            Some(r) => ok(json!({ "recording": r })),
+            None => StatusCode::NOT_FOUND.into_response(),
+        },
         "/monitoring/display" => match &cam.displays {
             Some(d) => ok(json!({ "displays": d })),
             None => StatusCode::NOT_FOUND.into_response(),
@@ -509,7 +568,7 @@ async fn handle(State(sh): State<Arc<Shared>>, method: Method, uri: Uri, body: B
             None => (StatusCode::NOT_FOUND, "Not Found").into_response(),
         },
         "/system/format" => ok(json!({
-            "codec": "BRaw:Q0",
+            "codec": cam.codec,
             "frameRate": cam.frame_rate,
             "offSpeedEnabled": false,
             "offSpeedFrameRate": 60,
@@ -519,7 +578,7 @@ async fn handle(State(sh): State<Arc<Shared>>, method: Method, uri: Uri, body: B
             "sensorResolution": { "width": 4096, "height": 2160 }
         })),
         "/system/supportedFormats" => ok(json!({ "supportedFormats": [{
-            "codecs": ["BRaw:Q0"],
+            "codecs": cam.codecs,
             "frameRates": cam.frame_rates,
             "maxOffSpeedFrameRate": 60,
             "minOffSpeedFrameRate": 5,
@@ -536,6 +595,19 @@ fn put(sh: &Shared, path: &str, body: Option<Value>) -> Response {
         return (StatusCode::from_u16(status).unwrap(), text).into_response();
     }
     let b = body.unwrap_or(Value::Null);
+    if let Some(name) = path.strip_prefix("/colorCorrection/") {
+        // Live cam5 22.12.2026: 204, reads back as written, an omitted field keeps its value.
+        let keep = cam.color_ignores_writes;
+        let (Some(have), Some(new)) = (cam.color.get_mut(name), b.as_object()) else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        if !keep {
+            for (k, v) in new {
+                have[k] = v.clone();
+            }
+        }
+        return StatusCode::NO_CONTENT.into_response();
+    }
     let int = |k: &str| b.get(k).and_then(Value::as_i64);
     match path {
         "/video/iso" => match int("iso") {
@@ -585,7 +657,13 @@ fn put(sh: &Shared, path: &str, body: Option<Value>) -> Response {
             {
                 return (StatusCode::BAD_REQUEST, "Invalid format").into_response()
             }
-            Some(fr) if cam.frame_rates.iter().any(|r| r == fr) => cam.frame_rate = fr.to_string(),
+            Some(fr) if cam.frame_rates.iter().any(|r| r == fr) => {
+                let codec = b["codec"].as_str().unwrap_or_default().to_string();
+                cam.frame_rate = fr.to_string();
+                if !cam.codec_sticks {
+                    cam.codec = codec;
+                }
+            }
             _ => return StatusCode::BAD_REQUEST.into_response(),
         },
         _ => return StatusCode::NOT_FOUND.into_response(),

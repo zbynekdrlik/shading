@@ -19,8 +19,9 @@ pub const CONTROL_SELECTOR: &str = "button, input, select, textarea, a[href], su
 /// The `<html>` attribute carrying [`CONTROL_SELECTOR`].
 pub const SELECTOR_ATTR: &str = "data-usage-controls";
 
-/// The camera card: a control inside it is recorded with the card's camera (`data-id`).
-pub const CARD_SELECTOR: &str = "[data-role=\"camera-block\"]";
+/// The camera card, or a sheet of one camera outside it (the colour wheels, shading#83): a control
+/// inside is recorded with its camera (`data-id`).
+pub const CARD_SELECTOR: &str = "[data-role=\"camera-block\"], [data-usage-camera]";
 
 /// How often the queued uses are posted (and on page hide / pagehide with `sendBeacon`).
 pub const FLUSH_MS: u32 = 5_000;

@@ -1,8 +1,9 @@
 //! The panel's live state (fohmixer-ui's `store`): the cameras and the venue layout as the service
 //! pushes them, the connection, ARRANGE and its note. One [`Store`] per page, provided as context.
-//! `conn` holds the connection's pure rules, `net` the browser IO that feeds the store, `usage_io`
+//! `color_io` holds the colour wheels' writes (shading#83), `conn` the connection's pure rules, `net` the browser IO that feeds the store, `usage_io`
 //! the per-control usage recorder (shading#43), `lifecycle_io` the page-lifecycle log (shading#44).
 
+pub mod color_io;
 pub mod conn;
 pub mod lifecycle_io;
 pub mod look_io;
@@ -11,6 +12,7 @@ pub mod presence_io;
 pub mod presets_io;
 pub mod usage_io;
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use bkshading_proto::layout::{hidden_count, LayoutDoc};
@@ -19,6 +21,7 @@ use bkshading_proto::wire::{Aggregate, CameraView, ServerMsg, TlsStatus};
 use leptos::prelude::*;
 
 use crate::behave::arrange_drag::{Arrange, Note, NoteTimer, NOTE_MS};
+use crate::behave::color::Sender;
 use crate::behave::look::{CardLayout, ThemeMode};
 
 /// The page's state. Cheap to copy (signals).
@@ -49,6 +52,10 @@ pub struct Store {
     /// The Orange (camera id) the operator last paired or switched to Bluetooth, and when
     /// (`Date.now()` ms): its block reads "pripája sa" meanwhile (shading#45).
     pub ble_connecting: RwSignal<Option<(String, f64)>>,
+    /// The camera whose colour wheels are open (shading#83).
+    pub color_for: RwSignal<Option<String>>,
+    /// The colour writes under way, per camera (shading#83).
+    colors: RwSignal<BTreeMap<String, Sender>>,
     /// How the cards stand (shading#24), remembered per device.
     pub card_layout: RwSignal<CardLayout>,
     /// The colour mode for the room (shading#24), remembered per device.
@@ -86,6 +93,8 @@ impl Store {
             info_for: RwSignal::new(None),
             ble_for: RwSignal::new(None),
             ble_connecting: RwSignal::new(None),
+            color_for: RwSignal::new(None),
+            colors: RwSignal::new(BTreeMap::new()),
             card_layout: RwSignal::new(CardLayout::default()),
             theme_mode: RwSignal::new(ThemeMode::default()),
             tls: RwSignal::new(None),
@@ -162,6 +171,7 @@ impl Store {
         if self.cameras.with_untracked(|c| *c != agg.cameras) {
             self.cameras.set(agg.cameras);
         }
+        self.settle_colors();
         if self.tls.with_untracked(|t| *t != agg.tls) {
             self.tls.set(agg.tls);
         }

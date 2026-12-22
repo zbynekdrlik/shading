@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
 use bkshading_proto::bluetooth::{BleActionAnswer, BleRefusal};
+use bkshading_proto::color::{RawCodecAnswer, RawCodecRefusal};
 use bkshading_proto::control::control_status;
 use bkshading_proto::lut::lut_mismatches;
 use bkshading_proto::mapping::fps_settable;
@@ -621,6 +622,58 @@ impl Aggregator {
                 tracing::error!(id = %cam.id, %method, path, latency_ms, error = %e,
                     "Bluetooth action -> relay unreachable");
                 unreachable()
+            }
+        }
+    }
+}
+
+impl Aggregator {
+    /// Asks the camera's relay to switch it to Blackmagic RAW (shading#83,
+    /// `POST /api/color/raw-codec`). A relay older than 0.2.44 has no such route: `not-supported`.
+    pub async fn forward_raw_codec(&self, cam: &CameraConfig) -> RawCodecAnswer {
+        if !self.power.is_on() {
+            tracing::info!(id = %cam.id, "raw-codec switch refused: the service is switched off");
+            return RawCodecAnswer::refused(RawCodecRefusal::ServiceOff);
+        }
+        let Some(address) = self.registry.resolve_camera(
+            &cam.address,
+            cam.fallback_address.as_deref(),
+            Instant::now(),
+        ) else {
+            tracing::error!(id = %cam.id, "raw-codec switch -> relay not registered (or stale)");
+            return RawCodecAnswer::refused(RawCodecRefusal::RelayUnreachable);
+        };
+        let url = format!("http://{address}/api/color/raw-codec");
+        let start = Instant::now();
+        let result = self.write_client.post(&url).send().await;
+        let latency_ms = start.elapsed().as_millis() as u64;
+        let resp = match result {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::error!(id = %cam.id, latency_ms, error = %e, "raw-codec switch -> relay unreachable");
+                return RawCodecAnswer::refused(RawCodecRefusal::RelayUnreachable);
+            }
+        };
+        let status = resp.status();
+        if status == reqwest::StatusCode::NOT_FOUND {
+            tracing::warn!(id = %cam.id, latency_ms, "raw-codec switch -> the relay is too old for it");
+            return RawCodecAnswer::refused(RawCodecRefusal::NotSupported);
+        }
+        let text = resp.text().await.unwrap_or_default();
+        match serde_json::from_str::<RawCodecAnswer>(&text) {
+            Ok(answer) => {
+                tracing::info!(id = %cam.id, status = %status, latency_ms, ok = answer.ok,
+                    refusal = ?answer.refusal, codec = ?answer.codec, "raw-codec switch -> relay answered");
+                if answer.state.is_some() {
+                    self.note_write_done(&cam.id);
+                }
+                answer
+            }
+            Err(e) => {
+                let tail: String = text.chars().take(300).collect();
+                tracing::error!(id = %cam.id, status = %status, latency_ms, error = %e, body = %tail,
+                    "raw-codec switch -> relay answer unreadable");
+                RawCodecAnswer::refused(RawCodecRefusal::Unknown)
             }
         }
     }

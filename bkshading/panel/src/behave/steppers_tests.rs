@@ -54,6 +54,7 @@ pub(crate) fn cam() -> CameraView {
             outside_changes: Vec::new(),
             bluetooth: None,
             lut: None,
+            color: None,
         }),
         registration: None,
         address: None,

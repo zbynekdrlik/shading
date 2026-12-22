@@ -161,3 +161,36 @@ fn the_outside_changes_field_is_additive_46() {
     .unwrap();
     assert!(older.outside_changes.is_empty());
 }
+
+#[test]
+fn the_colour_corrector_is_additive_83() {
+    // shading#83 (v0.2.44): `GET /api/state` carries `color` (null when the camera serves no
+    // corrector), `PUT /api/params` takes `color`; a reader older than it ignores both.
+    let st = bkshading_proto::wire::RelayState::offline("0.2.44");
+    assert_eq!(
+        serde_json::to_value(&st).unwrap()["color"],
+        serde_json::Value::Null
+    );
+    let older: bkshading_proto::wire::RelayState = serde_json::from_str(
+        r#"{"online":true,"camera":"x","params":{},"caps":null,"fpsSupported":false,"version":"0.2.43"}"#,
+    )
+    .unwrap();
+    assert_eq!(older.color, None);
+    let older_set: bkshading_proto::wire::SetRequest =
+        serde_json::from_str(r#"{"iso":400}"#).unwrap();
+    assert_eq!(older_set.color, None);
+    let paths = bkshading_proto::color::ColorResource::ALL.map(|r| r.path());
+    assert_eq!(
+        paths,
+        [
+            "/colorCorrection/lift",
+            "/colorCorrection/gamma",
+            "/colorCorrection/gain",
+            "/colorCorrection/offset",
+            "/colorCorrection/contrast",
+            "/colorCorrection/color",
+            "/colorCorrection/lumaContribution",
+        ]
+    );
+    assert_eq!(rest::RECORD, "/transports/0/record");
+}

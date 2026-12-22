@@ -5,6 +5,7 @@ use leptos::prelude::*;
 
 use crate::components::bluetooth::BluetoothDialog;
 use crate::components::camera_block::CameraBlock;
+use crate::components::color::ColorWheels;
 use crate::components::control_info::ControlInfo;
 use crate::components::header::Header;
 use crate::components::presets::Presets;
@@ -48,7 +49,7 @@ pub fn App() -> impl IntoView {
     };
 
     view! {
-        <div class="app" data-testid="app" data-arrange=move || store.arrange.with(|a| a.is_on()).to_string()>
+        <div class="app" class:with-colors=move || store.color_for.with(Option::is_some) data-testid="app" data-arrange=move || store.arrange.with(|a| a.is_on()).to_string()>
             <Header />
             <div
                 id="conn-banner"
@@ -72,6 +73,7 @@ pub fn App() -> impl IntoView {
             <ControlInfo />
             <BluetoothDialog />
             <Presets />
+            <ColorWheels />
         </div>
     }
 }

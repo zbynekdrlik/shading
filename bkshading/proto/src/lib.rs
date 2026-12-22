@@ -9,6 +9,7 @@
 //!   - [`ble_read`] — live state from the camera's Bluetooth LE notifications + BLE write planning
 //!     (shading#45).
 //!   - [`ccp`] — the Blackmagic Camera Control Protocol packet codec (BLE, shading#45).
+//!   - [`color`] — the camera's colour corrector: values, ranges, writes, the RAW codec (shading#83).
 //!   - [`control`] — whether the panel can control a camera, and why not (shading#14).
 //!   - [`lut`] — the camera's display LUT state and the check against the venue's (shading#47).
 //!   - [`layout`] — the venue's panel layout: block order and hidden blocks (shading#16).
@@ -23,6 +24,7 @@
 pub mod ble_read;
 pub mod bluetooth;
 pub mod ccp;
+pub mod color;
 pub mod control;
 pub mod layout;
 pub mod lifecycle;

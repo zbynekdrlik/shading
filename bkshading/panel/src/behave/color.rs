@@ -1,0 +1,484 @@
+//! The colour wheels (shading#83), pure: where a wheel's red/green/blue balance sits and what a
+//! drag writes, the sliders' spans, the paced sender of a drag, and every Slovak text.
+//!
+//! A wheel writes only the balance: moving its point keeps the average of red, green and blue, so
+//! the brightness stays with the luma slider under it. The spans are narrower than the camera's
+//! ranges, so a hand's drag is fine enough; a value beyond a span shows at the rim.
+
+use bkshading_proto::color::{
+    ColorResource, ColorSet, ColorState, Contrast, ContrastSet, RawCodecRefusal, Wheel, WheelKind,
+    WheelSet, COLOR_KEY, CONTRAST_RANGE, HUE_RANGE, NEUTRAL_CONTRAST, NEUTRAL_HUE,
+    NEUTRAL_SATURATION, SATURATION_RANGE,
+};
+use bkshading_proto::wire::{CameraView, NotAppliedReason, Tally};
+
+use super::refusal::reason_text;
+
+pub const OPEN_TEXT: &str = "Farby";
+pub const OPEN_TITLE: &str = "Farebné kolesá kamery";
+pub const LUMA_TITLE: &str = "Jas";
+pub const RESET_TITLE: &str = "Vynulovať";
+pub const RESET_ALL_TEXT: &str = "Vynulovať všetko";
+
+/// A drag writes at most once in this many ms.
+pub const SEND_MS: f64 = 100.0;
+
+/// How long the written values stay shown at most while the camera has not reported them.
+pub const HOLD_MS: f64 = 4_000.0;
+
+/// How long a failed write stays named.
+pub const FAILURE_MS: f64 = 8_000.0;
+
+/// A colour write without an answer after this long counts as failed (the service gives a relay
+/// 10 s).
+pub const SEND_TIMEOUT_MS: u64 = 12_000;
+
+/// The wheel's name, as on an ATEM camera control.
+pub fn wheel_name(kind: WheelKind) -> &'static str {
+    match kind {
+        WheelKind::Lift => "Lift",
+        WheelKind::Gamma => "Gamma",
+        WheelKind::Gain => "Gain",
+        WheelKind::Offset => "Offset",
+    }
+}
+
+/// What the wheel moves in the picture (its tooltip).
+pub fn wheel_title(kind: WheelKind) -> &'static str {
+    match kind {
+        WheelKind::Lift => "Lift: tiene",
+        WheelKind::Gamma => "Gamma: stredné tóny",
+        WheelKind::Gain => "Gain: svetlá",
+        WheelKind::Offset => "Offset: celý obraz",
+    }
+}
+
+/// The balance at the wheel's rim.
+pub fn balance_span(kind: WheelKind) -> f64 {
+    match kind {
+        WheelKind::Lift | WheelKind::Offset => 0.5,
+        WheelKind::Gamma | WheelKind::Gain => 1.0,
+    }
+}
+
+/// The luma slider's ends.
+pub fn luma_span(kind: WheelKind) -> (f64, f64) {
+    match kind {
+        WheelKind::Lift | WheelKind::Offset => (-1.0, 1.0),
+        WheelKind::Gamma => (-2.0, 2.0),
+        WheelKind::Gain => (0.0, 4.0),
+    }
+}
+
+/// Red at the top, green lower left, blue lower right: 120° apart (y up).
+const DIRECTIONS: [(f64, f64); 3] = [
+    (0.0, 1.0),
+    (-0.866_025_403_784_438_6, -0.5),
+    (0.866_025_403_784_438_6, -0.5),
+];
+
+/// Three decimals: finer than a hand moves a point, inside the read-back tolerance, a short body.
+fn round3(v: f64) -> f64 {
+    (v * 1000.0).round() / 1000.0
+}
+
+/// Where the balance of `w` sits, in the wheel's own units (y up, not limited to the rim).
+pub fn balance(w: &Wheel) -> (f64, f64) {
+    let mean = (w.red + w.green + w.blue) / 3.0;
+    let parts = [w.red - mean, w.green - mean, w.blue - mean];
+    let sum = |axis: fn(&(f64, f64)) -> f64| {
+        parts
+            .iter()
+            .zip(&DIRECTIONS)
+            .map(|(p, d)| p * axis(d))
+            .sum::<f64>()
+            * 2.0
+            / 3.0
+    };
+    (sum(|d| d.0), sum(|d| d.1))
+}
+
+/// `(x, y)` pulled back to the rim when it lies outside.
+fn within(x: f64, y: f64, rim: f64) -> (f64, f64) {
+    let len = x.hypot(y);
+    if len <= rim {
+        (x, y)
+    } else {
+        (x * rim / len, y * rim / len)
+    }
+}
+
+/// The point's place on the drawn wheel: `(left %, top %)`.
+pub fn point_place(kind: WheelKind, w: &Wheel) -> (f64, f64) {
+    let rim = balance_span(kind);
+    let (x, y) = balance(w);
+    let (x, y) = within(x, y, rim);
+    (50.0 + 50.0 * x / rim, 50.0 - 50.0 * y / rim)
+}
+
+/// The write that moves the point of `start` by `(dx, dy)` wheel radii (screen axes, y down): the
+/// new red, green and blue with their average kept, inside the camera's range.
+pub fn drag(kind: WheelKind, start: &Wheel, dx: f64, dy: f64) -> WheelSet {
+    let rim = balance_span(kind);
+    let (x0, y0) = balance(start);
+    let (x0, y0) = within(x0, y0, rim);
+    let (x, y) = within(x0 + dx * rim, y0 - dy * rim, rim);
+    let mean = (start.red + start.green + start.blue) / 3.0;
+    let (lo, hi) = kind.range();
+    let part = |(ux, uy): (f64, f64)| Some(round3((mean + x * ux + y * uy).clamp(lo, hi)));
+    WheelSet {
+        red: part(DIRECTIONS[0]),
+        green: part(DIRECTIONS[1]),
+        blue: part(DIRECTIONS[2]),
+        luma: None,
+    }
+}
+
+/// One arrow key's move, in wheel radii (screen axes); `None` for another key.
+pub fn key_move(key: &str) -> Option<(f64, f64)> {
+    const STEP: f64 = 0.02;
+    match key {
+        "ArrowLeft" => Some((-STEP, 0.0)),
+        "ArrowRight" => Some((STEP, 0.0)),
+        "ArrowUp" => Some((0.0, -STEP)),
+        "ArrowDown" => Some((0.0, STEP)),
+        _ => None,
+    }
+}
+
+/// The write that puts wheel `kind` back to neutral.
+pub fn wheel_reset(kind: WheelKind) -> ColorSet {
+    ColorSet::of_wheel(kind, Wheel::all(kind.neutral()).into())
+}
+
+/// The write that puts the whole corrector back to neutral.
+pub fn reset_all() -> ColorSet {
+    ColorSet {
+        reset: true,
+        ..ColorSet::default()
+    }
+}
+
+pub fn luma_set(kind: WheelKind, luma: f64) -> ColorSet {
+    ColorSet::of_wheel(
+        kind,
+        WheelSet {
+            luma: Some(round3(luma)),
+            ..WheelSet::default()
+        },
+    )
+}
+
+/// The sliders under the wheels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Knob {
+    Contrast,
+    Saturation,
+    Hue,
+}
+
+impl Knob {
+    pub const ALL: [Knob; 3] = [Knob::Contrast, Knob::Saturation, Knob::Hue];
+
+    pub fn role(self) -> &'static str {
+        match self {
+            Knob::Contrast => "color-contrast",
+            Knob::Saturation => "color-saturation",
+            Knob::Hue => "color-hue",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Knob::Contrast => "Kontrast",
+            Knob::Saturation => "Sýtosť",
+            Knob::Hue => "Odtieň",
+        }
+    }
+
+    pub fn range(self) -> (f64, f64) {
+        match self {
+            Knob::Contrast => CONTRAST_RANGE,
+            Knob::Saturation => SATURATION_RANGE,
+            Knob::Hue => HUE_RANGE,
+        }
+    }
+
+    pub fn neutral(self) -> f64 {
+        match self {
+            Knob::Contrast => NEUTRAL_CONTRAST.adjust,
+            Knob::Saturation => NEUTRAL_SATURATION,
+            Knob::Hue => NEUTRAL_HUE,
+        }
+    }
+
+    pub fn value(self, c: &ColorState) -> Option<f64> {
+        match self {
+            Knob::Contrast => c.contrast.map(|Contrast { adjust, .. }| adjust),
+            Knob::Saturation => c.saturation,
+            Knob::Hue => c.hue,
+        }
+    }
+
+    pub fn set(self, v: f64) -> ColorSet {
+        let v = Some(round3(v));
+        let mut out = ColorSet::default();
+        match self {
+            Knob::Contrast => {
+                out.contrast = Some(ContrastSet {
+                    adjust: v,
+                    pivot: None,
+                })
+            }
+            Knob::Saturation => out.saturation = v,
+            Knob::Hue => out.hue = v,
+        }
+        out
+    }
+}
+
+/// A slider's place in percent.
+pub fn percent(v: f64, (lo, hi): (f64, f64)) -> f64 {
+    ((v - lo) / (hi - lo) * 100.0).clamp(0.0, 100.0)
+}
+
+/// A value as the panel shows it (Slovak decimal comma); never `-0,00`.
+pub fn number(v: f64) -> String {
+    let v = (v * 100.0).round() / 100.0 + 0.0;
+    format!("{v:.2}").replace('.', ",")
+}
+
+/// The wheel's red, green and blue for its line and `aria-valuetext`.
+pub fn balance_text(w: &Wheel) -> String {
+    format!(
+        "R {} · G {} · B {}",
+        number(w.red),
+        number(w.green),
+        number(w.blue)
+    )
+}
+
+/// What the line above the wheels says about the codec, and whether it offers the switch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodecNotice {
+    /// The corrector acts.
+    None,
+    NotRaw,
+    Unknown,
+    /// The camera does not report its colours now.
+    Offline,
+}
+
+pub fn codec_notice(color: Option<&ColorState>) -> CodecNotice {
+    match color.map(|c| c.active) {
+        None => CodecNotice::Offline,
+        Some(Some(true)) => CodecNotice::None,
+        Some(Some(false)) => CodecNotice::NotRaw,
+        Some(None) => CodecNotice::Unknown,
+    }
+}
+
+impl CodecNotice {
+    pub fn text(self) -> &'static str {
+        match self {
+            CodecNotice::None => "",
+            CodecNotice::NotRaw => "Farby sa v obraze prejavia iba s kodekom Blackmagic RAW.",
+            CodecNotice::Unknown => {
+                "Kodek kamery sa nepodarilo prečítať: farby sa prejavia iba s Blackmagic RAW."
+            }
+            CodecNotice::Offline => "Kamera teraz farby nehlási.",
+        }
+    }
+}
+
+pub const SWITCH_TEXT: &str = "Prepnúť na Blackmagic RAW";
+pub const SWITCH_CONFIRM: &str =
+    "Obraz kamery na chvíľu preblikne a nahrávať sa bude v Blackmagic RAW. Prepnúť?";
+pub const SWITCH_YES: &str = "Áno, prepnúť";
+pub const SWITCH_NO: &str = "Zrušiť";
+pub const SWITCH_RUNS: &str = "Prepínam…";
+pub const SWITCH_IN_PGM: &str = "Kamera je v PGM: kodek sa teraz neprepína.";
+
+pub fn in_program(cam: &CameraView) -> bool {
+    cam.tally == Some(Tally::Pgm)
+}
+
+/// Why the codec was not switched; `None` = no answer came.
+pub fn switch_refusal(refusal: Option<RawCodecRefusal>) -> &'static str {
+    use RawCodecRefusal as R;
+    match refusal {
+        Some(R::Recording) => "Kamera nahráva: kodek sa počas nahrávania neprepína.",
+        Some(R::RecordingUnknown) => "Kamera nepovedala, či nahráva, preto sa kodek neprepol.",
+        Some(R::InProgram) => SWITCH_IN_PGM,
+        Some(R::TallyUnknown) => {
+            "Tally nefunguje, nevie sa, či je kamera v PGM, preto sa kodek neprepol."
+        }
+        Some(R::NoRawCodec) => "Kamera pri tomto rozlíšení a snímkovaní Blackmagic RAW neponúka.",
+        Some(R::CameraRefused) => "Kamera prepnutie kodeku odmietla.",
+        Some(R::CameraKeptCodec) => "Kamera ostala na pôvodnom kodeku.",
+        Some(R::CameraNotAnswering) => "Kamera neodpovedá.",
+        Some(R::CameraOffline) => "Kamera je offline, nič sa nezmenilo.",
+        Some(R::NotSupported) => "Relé tejto kamery prepnutie kodeku nevie.",
+        Some(R::RelayUnreachable) => "Relé kamery je nedostupné.",
+        Some(R::RelayOff) => "Relé kamery je vypnuté (v dcontrolleri).",
+        Some(R::ServiceOff) => "Shading je vypnutý (v dcontrolleri).",
+        Some(R::Unknown) | None => "Kodek sa nepodarilo prepnúť, skús znova.",
+    }
+}
+
+/// The camera's own report that it did not take the last colour write.
+pub fn not_taken(cam: &CameraView) -> Option<&'static str> {
+    let state = cam.state.as_ref()?;
+    state
+        .not_applied
+        .iter()
+        .any(|k| k == COLOR_KEY)
+        .then(|| reason_text(state.not_applied_reason.get(COLOR_KEY).copied()))
+}
+
+/// How a colour write ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sent {
+    Ok,
+    /// Refused, with the reason when the answer names one, or never answered.
+    Failed(Option<NotAppliedReason>),
+}
+
+/// The paced writes of one camera's colours: at most one in flight, at most one start per
+/// [`SEND_MS`], what is waiting merged so the latest value of each part wins, and the last value
+/// always sent. Lives in the store, so closing the wheels never drops it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Sender {
+    waiting: Option<ColorSet>,
+    in_flight: Option<ColorSet>,
+    started: Option<f64>,
+    /// What was written and the camera has not reported yet: shown instead of its values.
+    held: Option<ColorSet>,
+    hold_until: f64,
+    failed: Option<Failure>,
+}
+
+/// A colour write that did not get through.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Failure {
+    set: ColorSet,
+    reason: Option<NotAppliedReason>,
+    until: f64,
+}
+
+fn over(earlier: Option<ColorSet>, later: &ColorSet) -> ColorSet {
+    earlier.map_or(*later, |e| e.then(later))
+}
+
+impl Sender {
+    pub fn push(&mut self, set: &ColorSet, now: f64) {
+        // A hold that ran out is over: its values must not come back with this write.
+        let held = self.held.filter(|_| self.busy() || now < self.hold_until);
+        self.held = Some(over(held, set));
+        self.waiting = Some(over(self.waiting, set));
+        self.hold_until = now + HOLD_MS;
+        // Another control's drag must not wipe the message.
+        self.failed = self.failed.filter(|f| {
+            !ColorResource::ALL
+                .iter()
+                .any(|r| f.set.touches(*r) && set.touches(*r))
+        });
+    }
+
+    fn busy(&self) -> bool {
+        self.in_flight.is_some() || self.waiting.is_some()
+    }
+
+    /// The write to start now, if any.
+    pub fn next(&mut self, now: f64) -> Option<ColorSet> {
+        if self.wait(now)? > 0.0 {
+            return None;
+        }
+        self.started = Some(now);
+        self.in_flight = self.waiting.take();
+        self.in_flight
+    }
+
+    /// How long until the next write may start; `None` = nothing waits, or the answer of the one
+    /// in flight comes first.
+    pub fn wait(&self, now: f64) -> Option<f64> {
+        if self.in_flight.is_some() || self.waiting.is_none() {
+            return None;
+        }
+        let left = self.started.map_or(0.0, |t| t + SEND_MS - now);
+        // A clock set back must not hold the last value for longer than one interval.
+        Some(left.clamp(0.0, SEND_MS))
+    }
+
+    /// The write in flight ended. A failed one is reported unless the waiting write replaces all of
+    /// it, and the camera's own values are shown again for it.
+    pub fn answered(&mut self, sent: Sent, now: f64) {
+        let Some(set) = self.in_flight.take() else {
+            return;
+        };
+        match sent {
+            Sent::Ok => self.hold_until = now + HOLD_MS,
+            Sent::Failed(reason) => {
+                if self.waiting.is_some_and(|w| set.then(&w) == w) {
+                    return;
+                }
+                self.failed = Some(Failure {
+                    set,
+                    reason,
+                    until: now + FAILURE_MS,
+                });
+                let mut held = self.held.unwrap_or_default();
+                for r in ColorResource::ALL {
+                    if set.touches(r) {
+                        held = held.without(r);
+                    }
+                }
+                self.held = match self.waiting {
+                    Some(w) => Some(held.then(&w)),
+                    None => (!held.is_empty()).then_some(held),
+                };
+            }
+        }
+    }
+
+    /// The camera reported `state` (`refused` = and that it did not take the last write). What it
+    /// shows of the written values is its own from now on, so a later change from elsewhere is
+    /// seen; a part still being written waits for its answer.
+    pub fn reported(&mut self, state: &ColorState, refused: bool) {
+        let Some(mut held) = self.held else { return };
+        if refused && !self.busy() {
+            self.held = None;
+            return;
+        }
+        for r in ColorResource::ALL {
+            let writing = [self.in_flight, self.waiting]
+                .iter()
+                .flatten()
+                .any(|w| w.touches(r));
+            if !writing && held.shown_by(r, state) {
+                held = held.without(r);
+            }
+        }
+        self.held = (!held.is_empty()).then_some(held);
+    }
+
+    /// The colours to show: the camera's, with what it has not reported yet of the written values
+    /// on top, for at most [`HOLD_MS`] after the last write.
+    pub fn shown(&self, reported: &ColorState, now: f64) -> ColorState {
+        match &self.held {
+            Some(held) if self.busy() || now < self.hold_until => reported.with(held),
+            _ => *reported,
+        }
+    }
+
+    /// Why a write failed, for [`FAILURE_MS`] or until the same control is written again.
+    pub fn failure(&self, now: f64) -> Option<&'static str> {
+        self.failed
+            .filter(|f| now < f.until)
+            .map(|f| reason_text(f.reason))
+    }
+}
+
+#[cfg(test)]
+#[path = "color_tests.rs"]
+mod tests;

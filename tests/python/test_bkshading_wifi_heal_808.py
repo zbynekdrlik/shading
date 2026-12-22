@@ -129,7 +129,7 @@ def test_heal_service_timeouts_cover_the_longest_pass():
     assert load_fn.count('timeout "$SYSTEMCTL_TIMEOUT_S"') == 1 and "wait_for_iface" in load_fn
 
 
-SBC_RULE = os.path.join(REPO, ".claude", "rules", "bkshading-sbc.md")
+SBC_RULE = os.path.join(REPO, ".claude", "rules-reference", "bkshading-sbc.md")
 
 
 def test_heal_docs_name_the_stuck_rung_exception():

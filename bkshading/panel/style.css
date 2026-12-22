@@ -237,6 +237,17 @@ button { font: inherit; color: inherit; }
     min-height: calc(var(--s) * 36); padding: 0 calc(var(--s) * 16);
     font-size: calc(var(--s) * 14); font-weight: 700; letter-spacing: 0.06em;
 }
+/* shading#83: the pill and the "Farby" button share the pill's line and height. */
+.pane-bar { display: flex; gap: calc(var(--s) * 8); min-width: 0; }
+.pane-bar .pane-pill { flex: 1; min-width: 0; }
+.pane-pill button { min-width: 0; }
+.farby {
+    flex: none; padding: 0 calc(var(--s) * 14); border-radius: calc(var(--s) * 10);
+    border: 1px solid var(--line); background: var(--btn); color: var(--btn-text);
+    font-size: calc(var(--s) * 14); font-weight: 700; cursor: pointer; white-space: nowrap;
+}
+.farby[aria-expanded="true"] { border-color: var(--accent); color: var(--accent); }
+.farby:disabled { cursor: default; }
 .panes { display: grid; }
 .panes > .pane { grid-area: 1 / 1; display: grid; gap: calc(var(--s) * 8); align-content: start; visibility: hidden; }
 .panes[data-show="exp"] > .pane[data-pane="exp"], .panes[data-show="sys"] > .pane[data-pane="sys"] { visibility: visible; }
@@ -576,3 +587,71 @@ dialog.presets .del.armed { background: var(--bad-bg); color: var(--bad-text); b
 dialog.presets .presults li { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 4px 0; font-size: 14.5px; }
 dialog.presets .presults li[data-outcome="partial"], dialog.presets .presults li[data-outcome="skipped"] { color: var(--warn-text); }
 dialog.presets .presults li[data-outcome="failed"] { color: var(--bad-text); }
+
+/* shading#83: the colour wheels, a sheet docked at the bottom: the cards stay visible above it and
+   can be scrolled clear of it. */
+.app.with-colors { padding-bottom: min(520px, 85vh); }
+.colors {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; margin: 0 auto;
+    width: min(1120px, 100vw); max-height: 85vh; overflow-y: auto; overscroll-behavior: contain;
+    padding: 10px 16px 14px; border: 1px solid var(--line); border-bottom: 0;
+    border-radius: 14px 14px 0 0; background: var(--card); color: var(--text);
+    box-shadow: 0 -8px 28px rgba(0, 0, 0, 0.45); outline: none;
+}
+.colors button {
+    min-height: 44px; padding: 0 14px; border: 1px solid var(--line); border-radius: 12px;
+    background: var(--btn); color: var(--btn-text); font-weight: 600; cursor: pointer; white-space: nowrap;
+}
+.colors button:disabled { opacity: 0.45; cursor: default; }
+.colors .chead { display: flex; align-items: center; gap: 10px; }
+.colors h2 { margin: 0; font-size: 19px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.colors .ctrouble { flex: 1; min-width: 0; color: var(--bad-text); font-size: 14px; font-weight: 600; text-align: right; }
+.colors .codec {
+    display: flex; align-items: center; gap: 10px; min-height: 56px; margin: 8px 0; padding: 5px 12px;
+    border-radius: 12px; background: var(--warn-bg); color: var(--warn-text); font-size: 15px; font-weight: 600;
+}
+.colors .codec.quiet { background: transparent; }
+.colors .codec span { flex: 1; min-width: 0; }
+.colors .codec .yes { border-color: var(--warn-text); }
+.colors .wheels { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+.colors .wheelbox { display: grid; gap: 8px; justify-items: center; min-width: 0; padding: 8px 10px; border-radius: 12px; background: var(--row); }
+.colors .wheelbox.dead { opacity: 0.45; }
+.colors .whead { display: flex; align-items: center; justify-content: space-between; width: 100%; }
+.colors .wname { font-weight: 700; }
+.colors .whead button { min-width: 44px; padding: 0; font-size: 20px; line-height: 1; }
+.colors .wheel {
+    position: relative; width: min(168px, 100%); aspect-ratio: 1; border-radius: 50%; cursor: grab;
+    touch-action: none; border: 2px solid var(--line);
+    /* Red at the top, blue lower right, green lower left (behave/color.rs DIRECTIONS). */
+    background:
+        radial-gradient(closest-side, var(--row) 12%, color-mix(in srgb, var(--row) 55%, transparent) 62%, transparent 100%),
+        conic-gradient(#c8423f, #b34ab0, #4460c9, #3aa0a8, #3f9a4b, #b3a03a, #c8423f);
+}
+.colors .wheel:active { cursor: grabbing; }
+.colors .wheel:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.colors .wheel::before, .colors .wheel::after { content: ""; position: absolute; background: var(--dim); opacity: 0.5; pointer-events: none; }
+.colors .wheel::before { left: 50%; top: 42%; width: 1px; height: 16%; }
+.colors .wheel::after { top: 50%; left: 42%; height: 1px; width: 16%; }
+.colors .point {
+    position: absolute; z-index: 1; width: 22px; height: 22px; margin: -11px 0 0 -11px; border-radius: 50%;
+    border: 3px solid #fff; background: rgba(0, 0, 0, 0.35); box-shadow: 0 0 0 1.5px #000; pointer-events: none;
+}
+.colors .wrgb { font-size: 13px; color: var(--label); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.colors .knobs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-top: 10px; }
+.colors .knob { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; font-size: 14px; }
+.colors .klab { color: var(--label); font-weight: 600; }
+.colors .knob input { flex: 1; min-width: 0; touch-action: pan-y; }
+.colors .kval { min-width: 5ch; text-align: right; font-variant-numeric: tabular-nums; color: var(--val); }
+@media (max-width: 760px) {
+    .colors .wheels { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .colors .knobs { grid-template-columns: 1fr; gap: 6px; }
+    /* The refusal and the codec line keep the height of their longest text: nothing under them
+       moves while a finger is on a wheel. */
+    .colors .chead { flex-wrap: wrap; }
+    .colors .ctrouble { order: 1; flex: 0 0 100%; height: 36px; font-size: 13px; line-height: 18px; text-align: left; overflow: hidden; }
+    .colors h2 { flex: 1; font-size: 17px; }
+    .colors .chead button { padding: 0 10px; font-size: 14px; }
+    .colors .codec { flex-wrap: wrap; height: 116px; align-content: center; gap: 8px; font-size: 13px; line-height: 18px; }
+    .colors .codec span { flex: 0 0 100%; }
+    .colors .wrgb { font-size: 11px; }
+}

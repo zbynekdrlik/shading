@@ -15,6 +15,7 @@ use axum::{
     Router,
 };
 use bkshading_proto::bluetooth::{BleNameRequest, BlePairRequest, BlePinRequest, TransportRequest};
+use bkshading_proto::color::ColorRefused;
 use bkshading_proto::read::FpsNotSettable;
 use bkshading_proto::rig::{parse_state, ChangeError};
 use bkshading_proto::wire::{
@@ -25,9 +26,11 @@ use bkshading_proto::wire::{
 use crate::admin::BleAdmin;
 use crate::power::{RelayPower, RigInfo};
 use crate::transport::ble::{BleLinkError, BleSession};
+use crate::transport::color::without_color;
 use crate::transport::rest::{CameraOffline, RestError};
 use crate::transport::{ApplyOutcome, CameraSession};
 
+pub mod color;
 pub mod focus;
 
 /// The camera session behind the API: REST over the camera's USB-C (the default) or Bluetooth LE
@@ -71,7 +74,7 @@ impl Backend {
     pub fn submit(&self, req: &SetRequest) -> anyhow::Result<ApplyOutcome> {
         match self {
             Backend::Rest(s) => s.submit(req),
-            Backend::Ble(s) => s.submit(req),
+            Backend::Ble(s) => without_color(req, |r| s.submit(r)),
         }
     }
 
@@ -117,7 +120,8 @@ impl Shared {
 /// Builds the relay router. `GET /healthz` liveness, `GET /api/detect` model probe,
 /// `GET /api/state` live shading state, `PUT /api/params` write, and the rig-service contract's
 /// `GET /api/status` + `PUT /api/state` (shading#54; this router is never switchable), and the
-/// loopback-only `PUT` / `GET /api/focus` and `GET /api/focus-assist` (shading#74).
+/// loopback-only `PUT` / `GET /api/focus` and `GET /api/focus-assist` (shading#74), and
+/// `POST /api/color/raw-codec` (shading#83).
 pub fn router(session: impl Into<Backend>) -> Router {
     RelayApi::new(session).router()
 }
@@ -188,6 +192,7 @@ fn build(shared: Shared) -> Router {
         .route("/api/state", get(state).put(put_state))
         .route("/api/status", get(status))
         .route("/api/params", put(set_params))
+        .route("/api/color/raw-codec", post(color::raw_codec))
         .route("/api/focus", get(focus::get_focus).put(focus::put_focus))
         .route("/api/focus-assist", get(focus::get_focus_assist))
         .route("/api/ble/pair", post(ble_pair))
@@ -419,12 +424,12 @@ pub fn set_error_response(e: &anyhow::Error) -> Response {
     resp
 }
 
-/// Why a write failed, from its error chain (shading#17): a `fps` the camera does not list =
-/// `not-in-choices`; the camera's own non-2xx = `camera-refused` with its status; no answer =
+/// Why a write failed, from its error chain (shading#17): a `fps` the camera does not list or a
+/// colour outside its range = `not-in-choices`; the camera's own non-2xx = `camera-refused` with its status; no answer =
 /// `camera-not-answering`; no camera found, nothing written = `camera-offline`. Anything else (an
 /// undecodable answer, a missing value) is not classified: `None`, no header. Pure.
 pub fn set_error_reason(e: &anyhow::Error) -> Option<(NotAppliedReason, Option<u16>)> {
-    if e.is::<FpsNotSettable>() {
+    if e.is::<FpsNotSettable>() || e.is::<ColorRefused>() {
         return Some((NotAppliedReason::NotInChoices, None));
     }
     if e.is::<CameraOffline>() {
@@ -447,12 +452,13 @@ pub fn set_error_reason(e: &anyhow::Error) -> Option<(NotAppliedReason, Option<u
 }
 
 /// The HTTP status a failed `PUT /api/params` answers with. A `fps` the camera does not list
-/// (issue 1402, [`FpsNotSettable`]) is the CLIENT's error, decided before anything reached the
+/// (issue 1402, [`FpsNotSettable`]) or a colour outside the camera's range (shading#83,
+/// [`ColorRefused`]) is the CLIENT's error, decided before anything reached the
 /// camera: `422 Unprocessable Entity`, with the named message listing the camera's own choices.
 /// Every other failure is the camera's (offline, no answer, a refused PUT), an upstream failure,
 /// not our bug: `502 Bad Gateway`. Pure, so the mapping is unit-tested without an HTTP server.
 pub fn set_error_status(e: &anyhow::Error) -> StatusCode {
-    if e.is::<FpsNotSettable>() {
+    if e.is::<FpsNotSettable>() || e.is::<ColorRefused>() {
         StatusCode::UNPROCESSABLE_ENTITY
     } else {
         StatusCode::BAD_GATEWAY

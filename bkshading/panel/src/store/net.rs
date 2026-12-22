@@ -101,6 +101,25 @@ pub async fn fetch_text(
     })
 }
 
+/// [`fetch_text`], aborted after `timeout_ms` (a hung request would otherwise never end).
+pub async fn fetch_within(
+    method: &str,
+    url: &str,
+    json_body: Option<String>,
+    timeout_ms: u64,
+) -> Result<Answer, String> {
+    let ctrl = web_sys::AbortController::new().map_err(js_err)?;
+    let timer = {
+        let ctrl = ctrl.clone();
+        set_timeout_with_handle(move || ctrl.abort(), Duration::from_millis(timeout_ms)).ok()
+    };
+    let answer = fetch_text(method, url, json_body, Some(&ctrl.signal())).await;
+    if let Some(t) = timer {
+        t.clear();
+    }
+    answer
+}
+
 /// One HTTP request; the raw response.
 pub async fn fetch(
     method: &str,
@@ -208,15 +227,7 @@ pub const SAVE_TIMEOUT_MS: u64 = 10_000;
 /// not.
 pub async fn put_layout(put: &LayoutPut) -> Result<u64, SaveFail> {
     let body = serde_json::to_string(put).map_err(|_| SaveFail::Other)?;
-    let ctrl = web_sys::AbortController::new().map_err(|_| SaveFail::Other)?;
-    let timer = {
-        let ctrl = ctrl.clone();
-        set_timeout_with_handle(move || ctrl.abort(), Duration::from_millis(SAVE_TIMEOUT_MS)).ok()
-    };
-    let sent = fetch_text("PUT", "/api/layout", Some(body), Some(&ctrl.signal())).await;
-    if let Some(t) = timer {
-        t.clear();
-    }
+    let sent = fetch_within("PUT", "/api/layout", Some(body), SAVE_TIMEOUT_MS).await;
     let answer = sent.map_err(|e| {
         leptos::logging::log!("[layout] save did not reach the service: {e}");
         SaveFail::Offline
