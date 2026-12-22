@@ -374,6 +374,15 @@ for (const [where, size] of [["the desk", { width: 1600, height: 1000 }], ["a ph
     await page.keyboard.press("Enter");
     await expect.poll(() => last(request, "cam4")).toEqual({ gamma: { green: -0.75 } });
     await expect(role(page, "color-gamma-green")).toHaveValue("-0,75");
+
+    // The camera goes offline over a refused number: neither it nor its message stays.
+    await type("color-gamma-green", "9");
+    await page.keyboard.press("Enter");
+    await expect(range).toBeVisible();
+    await setState(request, "cam4", { online: false, color: null });
+    await expect(role(page, "color-gamma-green")).toBeDisabled({ timeout: 10000 });
+    await expect(range).toBeHidden();
+    await expect(role(page, "color-gamma-green")).toHaveValue("-0,75");
     gate.assertClean();
   });
 
@@ -420,6 +429,18 @@ for (const [where, size] of [["the desk", { width: 1600, height: 1000 }], ["a ph
     await undo.click();
     await expect(role(page, "color-lift-red")).toHaveValue("0,20");
     await expect(role(page, "colors-trouble")).toHaveText("", { timeout: 10000 });
+    await expect(undo).toBeHidden();
+
+    // A number begun after the reset is dropped by "Vrátiť", not written.
+    await reset.click();
+    await expect.poll(() => last(request, "cam4")).toEqual({ reset: true });
+    const before = await count(request, "cam4");
+    await role(page, "color-hue-val").click();
+    await page.keyboard.type("1");
+    await undo.click();
+    await expect.poll(() => last(request, "cam4")).toEqual(values);
+    expect(await count(request, "cam4")).toBe(before + 1);
+    await expect(role(page, "color-hue-val")).toHaveValue("0,30");
 
     // The next change ends it, and so does one from elsewhere, and closing the sheet.
     await reset.click();

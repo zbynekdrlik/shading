@@ -400,3 +400,20 @@ fn the_step_back_ends_when_somebody_else_sets_a_colour() {
     assert!(undo.stands(&with_lift(0.4)), "it landed in part");
     assert!(!undo.stands(&with_lift(0.1)));
 }
+
+#[test]
+fn the_step_back_is_offered_again_only_when_it_did_not_get_through() {
+    let look = with_lift(0.4);
+    let undo = Undo::after_reset(None, &look).unwrap();
+    let pressed = Undo {
+        pressed: true,
+        ..undo
+    };
+    assert!(pressed.missed(&state(), true));
+    assert!(
+        !pressed.missed(&look, true),
+        "the refusal of an older write"
+    );
+    assert!(!pressed.missed(&state(), false), "still under way");
+    assert!(!undo.missed(&state(), true));
+}

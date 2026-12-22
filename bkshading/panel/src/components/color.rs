@@ -1,7 +1,8 @@
 //! The colour wheels of one camera (shading#83): a sheet docked at the bottom, so the cards and
 //! their pictures stay visible above it. Four wheels (balance) each with a luma slider and a reset,
-//! contrast, saturation and hue, every number a field to type in, and the line that says when the codec keeps the colours out of the
-//! picture. The rules are `behave::color`, the writes `store::color_io`.
+//! contrast, saturation and hue, every number a field to type in, and the line that says when the
+//! codec keeps the colours out of the picture. The rules are `behave::color`, the writes
+//! `store::color_io`.
 
 use bkshading_proto::color::{ColorState, Wheel, WheelKind};
 use leptos::ev;
@@ -45,6 +46,8 @@ fn Sheet(id: String) -> impl IntoView {
         Memo::new(move |last: Option<&ColorState>| now.get().or(last.copied()).unwrap_or_default());
     let off = Signal::derive(move || now.with(Option::is_none));
     let undo = RwSignal::new(None::<Undo>);
+    let typing = Typing(StoredValue::new(None));
+    provide_context(typing);
     let send = move |set| {
         if now.with_untracked(Option::is_some) {
             store.write_color(&id.get_value(), &set);
@@ -94,7 +97,7 @@ fn Sheet(id: String) -> impl IntoView {
         let Some(u) = undo.get() else { return };
         if !shown.with(|c| u.stands(c)) {
             undo.set(None);
-        } else if u.pressed && failed {
+        } else if shown.with(|c| u.missed(c, failed)) {
             // The look did not get back to the camera: offer it again.
             undo.set(Some(Undo {
                 pressed: false,
@@ -131,6 +134,9 @@ fn Sheet(id: String) -> impl IntoView {
                     data-role="color-undo"
                     title=UNDO_TITLE
                     disabled=off
+                    // Before the field is left: a number begun after the reset must not be
+                    // written now, it would end the step back.
+                    on:pointerdown=move |_| typing.discard()
                     on:click=step_back
                 >
                     {UNDO_TEXT}
@@ -189,6 +195,18 @@ fn Sheet(id: String) -> impl IntoView {
                     .collect_view()}
             </div>
         </section>
+    }
+}
+
+/// The field somebody is in, for the one control that must not write it.
+#[derive(Clone, Copy)]
+struct Typing(StoredValue<Option<RwSignal<Option<Draft>>>>);
+
+impl Typing {
+    fn discard(self) {
+        if let Some(draft) = self.0.get_value() {
+            draft.set(None);
+        }
     }
 }
 
@@ -523,7 +541,10 @@ fn NumberField(
     on_value: Callback<f64>,
 ) -> impl IntoView {
     let store = expect_context::<Store>();
+    let typing = expect_context::<Typing>();
     let draft = RwSignal::new(None::<Draft>);
+    // The first click of a visit selects the old number too: Safari drops the focus's selection.
+    let fresh = StoredValue::new(false);
     // Until when the range is named.
     let refused = RwSignal::new(None::<f64>);
     let dead = Signal::derive(move || off.get() || value.with(Option::is_none));
@@ -534,6 +555,7 @@ fn NumberField(
     Effect::new(move |_| {
         if dead.get() {
             draft.set(None);
+            refused.set(None);
         }
     });
     // Leaving also happens when the sheet is taken away, after its signals are gone.
@@ -578,11 +600,14 @@ fn NumberField(
             autocomplete="off"
             data-role=role
             aria-label=label
+            aria-describedby=message_role.clone()
             aria-invalid=move || wrong.get().to_string()
             disabled=dead
             prop:value=text
             on:focus=move |e: ev::FocusEvent| {
                 refused.set(None);
+                typing.0.set_value(Some(draft));
+                fresh.set_value(true);
                 draft
                     .set(
                         Some(Draft {
@@ -597,6 +622,7 @@ fn NumberField(
             on:input=move |e| {
                 if let Some(el) = input_of(e.target()) {
                     refused.set(None);
+                    fresh.set_value(false);
                     draft
                         .set(
                             Some(Draft {
@@ -606,10 +632,18 @@ fn NumberField(
                         );
                 }
             }
+            on:click=move |e| {
+                if fresh.get_value() {
+                    fresh.set_value(false);
+                    if let Some(el) = input_of(e.target()) {
+                        el.select();
+                    }
+                }
+            }
             on:blur=on_blur
             on:keydown=on_key
         />
-        <span class="range" role="status" data-role=message_role hidden=move || !wrong.get()>
+        <span class="range" role="alert" id=message_role.clone() data-role=message_role hidden=move || !wrong.get()>
             {move || wrong.get().then(|| range_text(range))}
         </span>
     }

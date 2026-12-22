@@ -1,5 +1,6 @@
 //! The colour wheels (shading#83), pure: where a wheel's red/green/blue balance sits and what a
-//! drag writes, the sliders' spans, the paced sender of a drag, and every Slovak text.
+//! drag writes, the sliders' spans, the typed numbers, the step back after a reset, the paced
+//! sender of a drag, and every Slovak text.
 //!
 //! A wheel writes only the balance: moving its point keeps the average of red, green and blue, so
 //! the brightness stays with the luma slider under it. The spans are narrower than the camera's
@@ -263,7 +264,7 @@ pub fn number(v: f64) -> String {
     format!("{v:.2}").replace('.', ",")
 }
 
-/// The wheel's red, green and blue for its line and `aria-valuetext`.
+/// The wheel's red, green and blue for its `aria-valuetext`.
 pub fn balance_text(w: &Wheel) -> String {
     format!(
         "R {} · G {} · B {}",
@@ -418,6 +419,16 @@ impl Undo {
         ColorResource::ALL
             .iter()
             .all(|r| neutral.shown_by(*r, shown) || self.look.shown_by(*r, shown))
+    }
+
+    /// Whether the step back did not reach the camera, so it is offered again. `failed` alone may
+    /// still be about a write before it: while the look is shown, it is there or on its way.
+    pub fn missed(&self, shown: &ColorState, failed: bool) -> bool {
+        self.pressed
+            && failed
+            && !ColorResource::ALL
+                .iter()
+                .all(|r| self.look.shown_by(*r, shown))
     }
 }
 

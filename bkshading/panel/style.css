@@ -648,6 +648,7 @@ dialog.presets .presults li[data-outcome="failed"] { color: var(--bad-text); }
 .colors .num:focus { outline: 2px solid var(--accent); outline-offset: 0; background: var(--card); }
 .colors .num.wrong { border-color: var(--bad-text); outline-color: var(--bad-text); }
 .colors .num:disabled { opacity: 0.45; }
+.colors .wheelbox.dead .num:disabled { opacity: 1; }
 .colors .range {
     position: absolute; z-index: 2; right: 0; bottom: calc(100% + 4px); max-width: 100%; padding: 4px 8px;
     border: 1px solid var(--bad-text); border-radius: 8px; background: var(--card); color: var(--bad-text);
