@@ -409,6 +409,7 @@ fn View(
                 hidden=move || taken.get().is_none()
                 node_ref=picture
                 data-role="chart-picture"
+                data-usage=""
                 on:click=click
             >
                 {move || taken.get().map(|t| view! {

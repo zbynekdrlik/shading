@@ -128,13 +128,15 @@ test("one camera becomes the reference, the other is matched to it, checked and 
   const first = await relay(request, "cam2");
   expect(first.kelvin).toBeLessThan(5000);
 
-  // Measured again until it fits: a press never makes it worse.
+  // Measured again until it fits. The way back is one step: what the last press replaced.
+  let replaced = { kelvin: 5600, tint: 10 };
   for (let i = 0; i < 3; i++) {
     await seen(request, "cam2", (await relay(request, "cam2")).kelvin);
     await page.waitForTimeout(600);
     await measure(page);
     await status(page, "read");
     if (await role(page, "chart-apply").isDisabled()) break;
+    replaced = await relay(request, "cam2");
     await role(page, "chart-apply").click();
     await status(page, "changed");
   }
@@ -146,13 +148,10 @@ test("one camera becomes the reference, the other is matched to it, checked and 
   await expect(role(page, "chart-state")).toContainText("Táto kamera je zladená");
   await page.screenshot({ path: info.outputPath("chart-done.png") });
 
-  // Back to what the camera had before the first press.
-  for (let i = 0; i < 4 && (await role(page, "chart-undo").isEnabled()); i++) {
-    await role(page, "chart-undo").click();
-    await page.waitForTimeout(500);
-  }
-  await expect.poll(async () => (await relay(request, "cam2")).kelvin).toBe(5600);
-  expect((await relay(request, "cam2")).tint).toBe(10);
+  await role(page, "chart-undo").click();
+  await expect.poll(async () => (await relay(request, "cam2")).kelvin).toBe(replaced.kelvin);
+  expect((await relay(request, "cam2")).tint).toBe(replaced.tint);
+  await expect(role(page, "chart-undo")).toBeDisabled();
   // Nothing went to the reference camera.
   expect((await writes(request, "cam1")).length).toBe(others);
   // Every control of the sheet is its own in the usage log.
