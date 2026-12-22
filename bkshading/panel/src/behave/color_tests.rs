@@ -1,0 +1,244 @@
+use super::*;
+use serde_json::json;
+
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-9
+}
+
+fn state() -> ColorState {
+    let wheel = |k: WheelKind| Some(Wheel::all(k.neutral()));
+    ColorState {
+        lift: wheel(WheelKind::Lift),
+        gamma: wheel(WheelKind::Gamma),
+        gain: wheel(WheelKind::Gain),
+        offset: wheel(WheelKind::Offset),
+        contrast: Some(NEUTRAL_CONTRAST),
+        hue: Some(0.0),
+        saturation: Some(1.0),
+        luma_mix: Some(1.0),
+        active: Some(true),
+    }
+}
+
+fn wheel_after(start: Wheel, set: WheelSet) -> Wheel {
+    Wheel {
+        red: set.red.unwrap(),
+        green: set.green.unwrap(),
+        blue: set.blue.unwrap(),
+        ..start
+    }
+}
+
+#[test]
+fn a_neutral_wheel_sits_in_the_middle_whatever_its_level() {
+    for kind in WheelKind::ALL {
+        for v in [0.0, 0.7, kind.neutral()] {
+            assert_eq!(point_place(kind, &Wheel::all(v)), (50.0, 50.0));
+        }
+    }
+}
+
+#[test]
+fn a_drag_up_adds_red_and_keeps_the_average() {
+    let set = drag(WheelKind::Lift, &Wheel::all(0.0), 0.0, -0.5);
+    assert_eq!(set.luma, None, "the brightness belongs to the slider");
+    let w = wheel_after(Wheel::all(0.0), set);
+    assert!(close(w.red, 0.25), "{w:?}");
+    assert!(close(w.green, -0.125) && close(w.blue, -0.125));
+    // Green is lower left, blue lower right.
+    let left = drag(WheelKind::Gain, &Wheel::all(1.0), -0.5, 0.3);
+    assert!(left.green > left.red && left.green > left.blue, "{left:?}");
+    let right = drag(WheelKind::Gain, &Wheel::all(1.0), 0.5, 0.3);
+    assert!(right.blue > right.red && right.blue > right.green);
+}
+
+#[test]
+fn the_point_follows_the_hand_and_stops_at_the_rim() {
+    let start = Wheel::all(1.0);
+    let w = wheel_after(start, drag(WheelKind::Gain, &start, 0.3, -0.4));
+    let (left, top) = point_place(WheelKind::Gain, &w);
+    assert!(
+        (left - 65.0).abs() < 0.1 && (top - 30.0).abs() < 0.1,
+        "{left} {top}"
+    );
+    // A second drag goes on from there.
+    let w = wheel_after(w, drag(WheelKind::Gain, &w, -0.3, 0.4));
+    let (left, top) = point_place(WheelKind::Gain, &w);
+    assert!((left - 50.0).abs() < 0.1 && (top - 50.0).abs() < 0.1);
+    let far = wheel_after(start, drag(WheelKind::Gain, &start, 5.0, 0.0));
+    let (left, _) = point_place(WheelKind::Gain, &far);
+    assert!((left - 100.0).abs() < 0.1);
+}
+
+#[test]
+fn a_drag_never_leaves_the_cameras_range() {
+    for kind in WheelKind::ALL {
+        let (lo, hi) = kind.range();
+        for v in [lo, hi, kind.neutral()] {
+            for (dx, dy) in [(3.0, 0.0), (-3.0, 0.0), (0.0, 3.0), (0.0, -3.0)] {
+                let set = ColorSet::of_wheel(kind, drag(kind, &Wheel::all(v), dx, dy));
+                assert!(set.validate().is_ok(), "{kind:?} {v} {dx} {dy}: {set:?}");
+            }
+        }
+        let (lo, hi) = luma_span(kind);
+        assert!(luma_set(kind, lo).validate().is_ok() && luma_set(kind, hi).validate().is_ok());
+        assert!(lo <= kind.neutral() && kind.neutral() <= hi);
+    }
+    for k in Knob::ALL {
+        let (lo, hi) = k.range();
+        assert!(k.set(lo).validate().is_ok() && k.set(hi).validate().is_ok());
+        assert_eq!(k.value(&state()), Some(k.neutral()));
+    }
+}
+
+#[test]
+fn arrows_move_a_wheel_and_other_keys_do_not() {
+    assert_eq!(key_move("ArrowUp"), Some((0.0, -0.02)));
+    assert_eq!(key_move("Tab"), None);
+}
+
+#[test]
+fn numbers_read_in_slovak() {
+    assert_eq!(number(0.154), "0,15");
+    assert_eq!(number(-0.001), "0,00");
+    assert_eq!(number(-1.5), "-1,50");
+    assert_eq!(balance_text(&Wheel::all(1.0)), "R 1,00 · G 1,00 · B 1,00");
+    assert_eq!(percent(5.0, (0.0, 4.0)), 100.0);
+    assert_eq!(percent(1.0, (0.0, 4.0)), 25.0);
+}
+
+fn lift(red: f64) -> ColorSet {
+    serde_json::from_value(json!({"lift": {"red": red}})).unwrap()
+}
+
+#[test]
+fn a_drag_sends_at_most_ten_a_second_and_always_the_last_value() {
+    let mut s = Sender::default();
+    let mut sent = Vec::new();
+    // 1 s of moves every 5 ms, each answered 20 ms after it started.
+    let mut answer_at = None;
+    for ms in 0..1300 {
+        let now = f64::from(ms);
+        if ms < 1000 && ms % 5 == 0 {
+            s.push(&lift(now), now);
+        }
+        if answer_at == Some(ms) {
+            s.answered(Sent::Ok, now);
+        }
+        if let Some(set) = s.next(now) {
+            sent.push((ms, set));
+            answer_at = Some(ms + 20);
+        }
+    }
+    assert!((10..=11).contains(&sent.len()), "{}", sent.len());
+    assert!(sent.windows(2).all(|w| w[1].0 - w[0].0 >= 100));
+    assert_eq!(sent.last().unwrap().1, lift(995.0));
+}
+
+#[test]
+fn one_write_is_in_flight_and_the_newest_of_each_part_goes_next() {
+    let mut s = Sender::default();
+    s.push(&lift(0.1), 0.0);
+    assert_eq!(s.next(0.0), Some(lift(0.1)));
+    s.push(&lift(0.2), 10.0);
+    s.push(&Knob::Hue.set(0.3), 20.0);
+    s.push(&lift(0.4), 30.0);
+    assert_eq!(s.wait(500.0), None, "the answer comes first");
+    assert_eq!(s.next(500.0), None);
+    s.answered(Sent::Ok, 600.0);
+    assert_eq!(s.next(600.0), Some(lift(0.4).then(&Knob::Hue.set(0.3))));
+    s.answered(Sent::Ok, 610.0);
+    assert_eq!(s.wait(610.0), None);
+    s.push(&lift(0.5), 620.0);
+    assert_eq!(s.wait(620.0), Some(80.0));
+    assert_eq!(s.next(620.0), None);
+    assert_eq!(s.wait(-50_000.0), Some(SEND_MS), "a clock set back");
+    assert_eq!(s.next(700.0), Some(lift(0.5)));
+}
+
+#[test]
+fn a_failed_write_still_lets_the_last_value_go() {
+    let mut s = Sender::default();
+    s.push(&lift(0.1), 0.0);
+    s.next(0.0);
+    s.push(&lift(0.2), 10.0);
+    s.answered(Sent::Failed(None), 50.0);
+    assert_eq!(s.failure(), None, "a newer value is on its way");
+    assert_eq!(s.next(100.0), Some(lift(0.2)));
+    s.answered(Sent::Failed(Some(NotAppliedReason::CameraOffline)), 150.0);
+    assert_eq!(s.failure(), Some("Kamera je offline, nič sa nezapísalo"));
+    assert_eq!(
+        s.shown(&state(), false, 160.0),
+        state(),
+        "back to the camera's"
+    );
+    s.push(&lift(0.3), 200.0);
+    assert_eq!(s.failure(), None);
+}
+
+#[test]
+fn the_written_value_stays_until_the_camera_reports_it() {
+    let red = |c: ColorState| c.lift.unwrap().red;
+    let mut s = Sender::default();
+    s.push(&lift(0.2), 0.0);
+    assert_eq!(red(s.shown(&state(), false, 0.0)), 0.2);
+    s.next(0.0);
+    s.answered(Sent::Ok, 100.0);
+    assert_eq!(red(s.shown(&state(), false, 200.0)), 0.2, "an older push");
+    assert_eq!(red(s.shown(&state(), true, 200.0)), 0.0, "not taken");
+    assert_eq!(
+        red(s.shown(&state(), false, 4200.0)),
+        0.0,
+        "the hold ran out"
+    );
+    // After it, a new write does not bring the old value of another part back.
+    s.push(&Knob::Hue.set(0.5), 5000.0);
+    let shown = s.shown(&state(), false, 5000.0);
+    assert_eq!((red(shown), shown.hue), (0.0, Some(0.5)));
+}
+
+#[test]
+fn the_notice_names_the_codec_only_when_it_matters() {
+    let with = |active| ColorState { active, ..state() };
+    assert_eq!(codec_notice(Some(&with(Some(true)))), CodecNotice::None);
+    assert_eq!(codec_notice(Some(&with(Some(false)))), CodecNotice::NotRaw);
+    assert_eq!(codec_notice(Some(&with(None))), CodecNotice::Unknown);
+    assert_eq!(codec_notice(None), CodecNotice::Offline);
+}
+
+#[test]
+fn every_refusal_of_the_switch_has_its_own_text() {
+    use RawCodecRefusal as R;
+    let all = [
+        R::Recording,
+        R::RecordingUnknown,
+        R::InProgram,
+        R::TallyUnknown,
+        R::NoRawCodec,
+        R::CameraRefused,
+        R::CameraKeptCodec,
+        R::CameraNotAnswering,
+        R::CameraOffline,
+        R::NotSupported,
+        R::RelayUnreachable,
+        R::RelayOff,
+        R::ServiceOff,
+        R::Unknown,
+    ];
+    let texts: std::collections::BTreeSet<_> =
+        all.iter().map(|r| switch_refusal(Some(*r))).collect();
+    assert_eq!(texts.len(), all.len());
+    assert_eq!(switch_refusal(None), switch_refusal(Some(R::Unknown)));
+}
+
+#[test]
+fn a_reset_writes_the_neutral_values() {
+    assert_eq!(
+        serde_json::to_value(wheel_reset(WheelKind::Gain)).unwrap(),
+        json!({"gain": {"red": 1.0, "green": 1.0, "blue": 1.0, "luma": 1.0}})
+    );
+    assert_eq!(
+        serde_json::to_value(reset_all()).unwrap(),
+        json!({"reset": true})
+    );
+}
