@@ -216,8 +216,9 @@ pub struct Known {
 }
 
 /// The relay reads the f-number before the focal length, so the one of the old zoom can come with
-/// the new focal length. The next reading of the camera is well within these looks (one a second).
-const ZOOM_LOOKS: u8 = 15;
+/// the new focal length. The relay may read again only 10 s later, and a
+/// look is once a second and at every own write.
+const ZOOM_LOOKS: u8 = 30;
 
 impl Known {
     /// Compares what the camera reports with what it should have. The keys somebody else changed;

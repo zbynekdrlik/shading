@@ -735,7 +735,7 @@ async fn a_zoom_that_moves_the_f_number_is_no_hand() {
         (4.1, Some(24), 20),
         // The focal length was not read once.
         (4.4, None, 3),
-        (4.4, Some(108), 20),
+        (4.4, Some(108), 35),
     ] {
         lens(&rig, av, mm);
         rig.poll().await;
