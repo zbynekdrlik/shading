@@ -210,9 +210,11 @@ test("on a phone the strip stays in sight and everything fits (shading#87)", asy
     expect((await role(page, name).boundingBox())?.height, name).toBeGreaterThanOrEqual(44);
   }
   await shot(page, "alarm-phone");
+  const stopAll = await role(page, "record-stop-all").boundingBox();
   await set(request, "cam1", says("recording", 700));
   await set(request, "cam4", { online: false, recording: null });
   await expect(role(page, "record-summary")).toHaveText(/NEVIEME.*KONČÍ KARTA.*Nahráva 1 z 3$/, { timeout: 15000 });
+  expect(await role(page, "record-stop-all").boundingBox(), "a longer alarm moves no button").toEqual(stopAll);
   await expectFits(page);
   gate.assertClean();
 });
