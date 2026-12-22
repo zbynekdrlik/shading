@@ -66,6 +66,11 @@ WITHOUT a camera or the real relay binary, so the E2E can drive the panel end-to
                          writes the neutral values first). `POST /api/color/raw-codec` answers like
                          the real relay: it sets `color.active`, or refuses with the word given by
                          `POST /__codec {"refuse": word}`; `GET /__codec` = how many reached it.
+  * `recording` (shading#87) -> absent until a test puts it in with /__state (an older relay sends
+                         none, and has no `/api/record/start` and `/stop`: 404). With it the two
+                         routes start and stop it like the real relay; `POST /__record {"delayMs": N,
+                         "refuse": word}` makes them answer late or refuse; `GET /__record` = the
+                         presses that reached it.
 
 Stdlib only (http.server/json/argparse), threaded so the service's concurrent poll + the browser
 never block each other. Fails loudly on error (never a silent swallow, per script-failure-policy).
@@ -132,6 +137,9 @@ NEUTRAL_COLOR = {
 _codec_refuse = None
 _codec_calls = 0
 _recorded = []
+_record_presses = []
+_record_delay_ms = 0
+_record_refuse = None
 _lock = threading.Lock()
 _state = copy.deepcopy(STATE)
 _state_delay_ms = 0
@@ -293,6 +301,9 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/__codec":
             with _lock:
                 self._json(200, _codec_calls)
+        elif self.path == "/__record":
+            with _lock:
+                self._json(200, list(_record_presses))
         elif self.path == "/__gets":
             with _lock:
                 self._json(200, {"gets": _gets})
@@ -304,6 +315,29 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, list(_recorded))
         else:
             self._json(404, {"error": "not found", "path": self.path})
+
+    def _record(self, press):
+        """`POST /api/record/<press>`: always 200 with a RecordAnswer, like the real relay."""
+        with _lock:
+            if _state.get("recording") is None:
+                self._json(404, {"error": "an older relay (stub)"})
+                return
+            _record_presses.append(press)
+            delay_ms, refuse = _record_delay_ms, _record_refuse
+        if delay_ms:
+            time.sleep(delay_ms / 1000.0)
+        with _lock:
+            want = "recording" if press == "start" else "idle"
+            recording = _state["recording"]
+            if refuse is None and press == "start" and recording.get("noCard"):
+                refuse = "no-card"
+            if refuse is None and recording["state"] == want:
+                refuse = "already-recording" if press == "start" else "not-recording"
+            if refuse is None:
+                recording["state"] = want
+                self._json(200, {"ok": True, "state": _state})
+            else:
+                self._json(200, {"ok": False, "refusal": refuse, "state": _state})
 
     def _body(self):
         length = int(self.headers.get("Content-Length", "0"))
@@ -449,6 +483,7 @@ class Handler(BaseHTTPRequestHandler):
         global _ble_down_until, _ble_down_unseen, _ble_pin_late, _ble_reject_no_pin, _ble_pair_delay_ms
         global _ble_gen, _ble_phase_at
         global _codec_refuse, _codec_calls
+        global _record_delay_ms, _record_refuse
         if _bluetooth and self.path == "/api/ble/pair":
             self._ble_pair(self._body())
         elif _bluetooth and self.path == "/api/ble/pin":
@@ -477,6 +512,15 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 _state["color"]["active"] = True
                 self._json(200, {"ok": True, "codec": "BRaw:12_1", "state": _state})
+        elif self.path in ("/api/record/start", "/api/record/stop"):
+            self._body()
+            self._record(self.path.rsplit("/", 1)[1])
+        elif self.path == "/__record":
+            body = self._body()
+            with _lock:
+                _record_delay_ms = int(body.get("delayMs", 0))
+                _record_refuse = body.get("refuse")
+                self._json(200, {"delayMs": _record_delay_ms, "refuse": _record_refuse})
         elif self.path == "/__codec":
             length = int(self.headers.get("Content-Length", "0"))
             body = json.loads(self.rfile.read(length).decode("utf-8"))  # loud on malformed JSON
@@ -519,6 +563,9 @@ class Handler(BaseHTTPRequestHandler):
                 _step_av = None
                 _codec_refuse = None
                 _codec_calls = 0
+                _record_presses.clear()
+                _record_delay_ms = 0
+                _record_refuse = None
                 self._json(200, _state)
         elif self.path == "/__lag":
             length = int(self.headers.get("Content-Length", "0"))

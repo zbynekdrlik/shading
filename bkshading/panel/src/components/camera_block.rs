@@ -29,6 +29,7 @@ use crate::behave::steppers::{Pane, Row, RowView, Steppers};
 use crate::components::arrange::Cover;
 use crate::components::control_info::warning;
 use crate::components::preview::Preview;
+use crate::components::record::RecordLine;
 use crate::components::stepper_row::StepperRow;
 use crate::store::{net, Store};
 
@@ -359,6 +360,7 @@ pub fn CameraBlock(id: String) -> impl IntoView {
                     {move || reg().map(|r| r.0).unwrap_or_default()}
                 </span>
             </div>
+            <RecordLine cam=cam />
             // shading#45 (mockup ble-connection-v1, frames A/D/D2): the handheld's connection row,
             // its own fixed-height row (a switch moves nothing), the whole row is the button.
             // Outside the panes: it works while the block is offline (an unpaired camera).
