@@ -1011,7 +1011,7 @@ goes onto one camera, all, or the cameras selected on the cards, each camera get
   portraits even 7000 K instead of 4500 K can pass. The stored reference finds it.
 - Hence the half pull to `propose::MIDDLE`: with the skin's own saturation as the target the whole
   kelvin error went into the tint. Do not narrow `NEAR_LINE` instead: well graded portraits lie up
-  to 0.036 from the line, and rosy people would be pushed to yellow.
+  to 0.0375 from the line, and rosy people would be pushed to yellow.
   `NEAR_REFERENCE` stays above the noise of single readings (0.0124 on cam5).
 - The camera's response (`propose::PER_MIRED`, `PER_TINT`) was measured on white LED strips with
   Film + the HDMI LUT on cam5; another LUT needs a new measurement if proposals crawl or overshoot.
