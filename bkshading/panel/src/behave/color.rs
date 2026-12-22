@@ -18,7 +18,10 @@ pub const OPEN_TEXT: &str = "Farby";
 pub const OPEN_TITLE: &str = "Farebné kolesá kamery";
 pub const LUMA_TITLE: &str = "Jas";
 pub const RESET_TITLE: &str = "Vynulovať";
-pub const RESET_ALL_TEXT: &str = "Vynulovať všetko";
+pub const RESET_ALL_TEXT: &str = "Vynulovať farby";
+pub const RESET_ALL_TITLE: &str = "Vynuluje všetky farby kamery. Biely bod a tint ostanú.";
+pub const UNDO_TEXT: &str = "Vrátiť";
+pub const UNDO_TITLE: &str = "Vráti farby spred vynulovania";
 
 /// A drag writes at most once in this many ms.
 pub const SEND_MS: f64 = 100.0;
@@ -220,6 +223,18 @@ impl Knob {
         }
     }
 
+    /// The write that puts it back to neutral; for the contrast with its pivot, which the panel
+    /// does not show.
+    pub fn reset(self) -> ColorSet {
+        match self {
+            Knob::Contrast => ColorSet {
+                contrast: Some(NEUTRAL_CONTRAST.into()),
+                ..ColorSet::default()
+            },
+            _ => self.set(self.neutral()),
+        }
+    }
+
     pub fn set(self, v: f64) -> ColorSet {
         let v = Some(round3(v));
         let mut out = ColorSet::default();
@@ -256,6 +271,154 @@ pub fn balance_text(w: &Wheel) -> String {
         number(w.green),
         number(w.blue)
     )
+}
+
+/// One colour of a wheel, as a typed field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    Red,
+    Green,
+    Blue,
+}
+
+impl Part {
+    pub const ALL: [Part; 3] = [Part::Red, Part::Green, Part::Blue];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Part::Red => "red",
+            Part::Green => "green",
+            Part::Blue => "blue",
+        }
+    }
+
+    pub fn letter(self) -> &'static str {
+        match self {
+            Part::Red => "R",
+            Part::Green => "G",
+            Part::Blue => "B",
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Part::Red => "červená",
+            Part::Green => "zelená",
+            Part::Blue => "modrá",
+        }
+    }
+
+    pub fn value(self, w: &Wheel) -> f64 {
+        match self {
+            Part::Red => w.red,
+            Part::Green => w.green,
+            Part::Blue => w.blue,
+        }
+    }
+
+    pub fn set(self, kind: WheelKind, v: f64) -> ColorSet {
+        let mut w = WheelSet::default();
+        let part = match self {
+            Part::Red => &mut w.red,
+            Part::Green => &mut w.green,
+            Part::Blue => &mut w.blue,
+        };
+        *part = Some(round3(v));
+        ColorSet::of_wheel(kind, w)
+    }
+}
+
+/// The number somebody typed: a comma or a dot, a minus (also the typographic one a phone's
+/// keyboard may put). `None` when it is no plain number or lies outside `range`.
+pub fn typed_number(text: &str, (lo, hi): (f64, f64)) -> Option<f64> {
+    let text = text.trim().replace(',', ".").replace(['−', '–'], "-");
+    let digits = text.strip_prefix(['-', '+']).unwrap_or(&text);
+    // `parse` would also take `1e3`, `inf` and `NaN`.
+    if !digits.chars().all(|c| c.is_ascii_digit() || c == '.') {
+        return None;
+    }
+    let v: f64 = text.parse().ok()?;
+    (lo..=hi).contains(&v).then_some(v)
+}
+
+/// What a field says when it did not take the typed text.
+pub fn range_text((lo, hi): (f64, f64)) -> String {
+    format!("Zadaj číslo od {lo} do {hi}")
+}
+
+/// The keyboard a phone shows for a field. An iPhone's number pad has no minus, so a value that
+/// can be negative gets the full keyboard.
+pub fn keyboard((lo, _): (f64, f64)) -> &'static str {
+    if lo < 0.0 {
+        "text"
+    } else {
+        "decimal"
+    }
+}
+
+/// How long a field that was left names its range.
+pub const RANGE_MS: f64 = 5_000.0;
+
+/// A number field while somebody is in it. The camera's new values do not reach its text.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Draft {
+    pub text: String,
+    /// Something was typed: only then leaving the field writes.
+    pub touched: bool,
+}
+
+/// What leaving a field, or Enter in it, does.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Entry {
+    Nothing,
+    Write(f64),
+    Refused,
+}
+
+impl Draft {
+    pub fn entry(&self, range: (f64, f64)) -> Entry {
+        if !self.touched {
+            return Entry::Nothing;
+        }
+        typed_number(&self.text, range).map_or(Entry::Refused, Entry::Write)
+    }
+}
+
+/// The colours from before "Vynulovať farby", for one step back.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Undo {
+    pub look: ColorSet,
+    /// Already put back; offered again only when that write failed.
+    pub pressed: bool,
+}
+
+impl Undo {
+    /// After a reset of `shown`. A second reset in a row keeps the look from before the first one;
+    /// neutral colours are nothing to go back to.
+    pub fn after_reset(earlier: Option<Undo>, shown: &ColorState) -> Option<Undo> {
+        let look = match earlier {
+            Some(u) => Some(u.look),
+            None => ColorSet::of_state(shown).filter(|_| {
+                let neutral = ColorSet::neutral();
+                !ColorResource::ALL
+                    .iter()
+                    .all(|r| neutral.shown_by(*r, shown))
+            }),
+        };
+        look.map(|look| Undo {
+            look,
+            pressed: false,
+        })
+    }
+
+    /// Whether `shown` still holds only neutral values and those of the look (a reset may land in
+    /// part). Anything else was set elsewhere meanwhile, and a step back would destroy it.
+    pub fn stands(&self, shown: &ColorState) -> bool {
+        let neutral = ColorSet::neutral();
+        ColorResource::ALL
+            .iter()
+            .all(|r| neutral.shown_by(*r, shown) || self.look.shown_by(*r, shown))
+    }
 }
 
 /// What the line above the wheels says about the codec, and whether it offers the switch.

@@ -302,3 +302,101 @@ fn a_reset_writes_the_neutral_values() {
         json!({"reset": true})
     );
 }
+
+#[test]
+fn a_typed_number_takes_a_comma_a_dot_and_a_minus() {
+    let range = (-2.0, 2.0);
+    for (text, v) in [
+        ("0,25", 0.25),
+        ("0.25", 0.25),
+        (" -1,5 ", -1.5),
+        ("−1,5", -1.5),
+        (",5", 0.5),
+        ("+1", 1.0),
+        ("-2", -2.0),
+        ("2", 2.0),
+    ] {
+        assert_eq!(typed_number(text, range), Some(v), "{text}");
+    }
+    for text in [
+        "", "-", ",", "2,01", "-2.01", "1,2,3", "1e0", "inf", "NaN", "--1", "0-1", "1 0", "abc",
+    ] {
+        assert_eq!(typed_number(text, range), None, "{text}");
+    }
+    assert_eq!(range_text(range), "Zadaj číslo od -2 do 2");
+    assert_eq!(
+        range_text(WheelKind::Gain.range()),
+        "Zadaj číslo od 0 do 16"
+    );
+}
+
+#[test]
+fn the_keyboard_of_a_field_that_can_be_negative_has_a_minus() {
+    assert_eq!(keyboard(WheelKind::Lift.range()), "text");
+    assert_eq!(keyboard(Knob::Hue.range()), "text");
+    assert_eq!(keyboard(WheelKind::Gain.range()), "decimal");
+}
+
+#[test]
+fn only_a_typed_text_is_an_entry() {
+    let draft = |text: &str, touched| Draft {
+        text: text.into(),
+        touched,
+    };
+    let range = (-2.0, 2.0);
+    // The shown text is rounded: leaving an untouched field must not write it.
+    assert_eq!(draft("0,25", false).entry(range), Entry::Nothing);
+    assert_eq!(draft("0,25", true).entry(range), Entry::Write(0.25));
+    assert_eq!(draft("9", true).entry(range), Entry::Refused);
+}
+
+#[test]
+fn a_typed_part_writes_only_itself_over_the_whole_camera_range() {
+    assert_eq!(
+        serde_json::to_value(Part::Green.set(WheelKind::Offset, -7.5)).unwrap(),
+        json!({"offset": {"green": -7.5}})
+    );
+    for kind in WheelKind::ALL {
+        let (lo, hi) = kind.range();
+        for part in Part::ALL {
+            assert!(part.set(kind, lo).validate().is_ok() && part.set(kind, hi).validate().is_ok());
+            assert_eq!(part.value(&Wheel::all(0.3)), 0.3);
+        }
+        assert!(luma_set(kind, lo).validate().is_ok() && luma_set(kind, hi).validate().is_ok());
+    }
+}
+
+#[test]
+fn a_knob_resets_only_itself() {
+    let json = |k: Knob| serde_json::to_value(k.reset()).unwrap();
+    assert_eq!(
+        json(Knob::Contrast),
+        json!({"contrast": {"adjust": 1.0, "pivot": 0.5}})
+    );
+    assert_eq!(json(Knob::Saturation), json!({"saturation": 1.0}));
+    assert_eq!(json(Knob::Hue), json!({"hue": 0.0}));
+}
+
+#[test]
+fn the_step_back_keeps_the_look_from_before_the_first_reset() {
+    let look = with_lift(0.4).with(&Knob::Contrast.set(1.5));
+    let undo = Undo::after_reset(None, &look).unwrap();
+    assert_eq!(state().with(&undo.look), look);
+    assert_eq!(Undo::after_reset(Some(undo), &state()), Some(undo));
+    let pressed = Undo {
+        pressed: true,
+        ..undo
+    };
+    assert_eq!(Undo::after_reset(Some(pressed), &look), Some(undo));
+    assert_eq!(Undo::after_reset(None, &state()), None, "nothing to undo");
+}
+
+#[test]
+fn the_step_back_ends_when_somebody_else_sets_a_colour() {
+    let look = with_lift(0.4).with(&Knob::Hue.set(0.5));
+    let undo = Undo::after_reset(None, &look).unwrap();
+    assert!(undo.stands(&state()));
+    assert!(undo.stands(&look), "the reset has not landed");
+    assert!(undo.stands(&with_lift(0.4)), "it landed in part");
+    assert!(!undo.stands(&with_lift(0.1)));
+}

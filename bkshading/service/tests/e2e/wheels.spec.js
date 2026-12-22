@@ -45,6 +45,12 @@ async function open(page, id) {
   await expect(role(page, "colors")).toBeVisible();
 }
 
+/** A wheel's three fields as one text. */
+async function rgb(page, key) {
+  const v = async (c) => role(page, `color-${key}-${c}`).inputValue();
+  return `R ${await v("red")} · G ${await v("green")} · B ${await v("blue")}`;
+}
+
 /** The centre and the radius of a wheel on screen. */
 async function geometry(page, key) {
   const w = role(page, `color-${key}-wheel`);
@@ -75,7 +81,7 @@ test("a wheel drag writes at most ten a second, the last value last, and the cam
   await page.mouse.up();
   const took = Date.now() - t0;
   // Half a radius up: red to 0.25 (the mouse lands on whole pixels), the average of the three kept.
-  await expect(role(page, "color-lift-rgb")).toHaveText(/^R 0,25 · G -0,1[23] · B -0,1[23]$/);
+  await expect.poll(() => rgb(page, "lift")).toMatch(/^R 0,25 · G -0,1[23] · B -0,1[23]$/);
   await expect
     .poll(async () => Math.abs((await colorWrites(request, "cam4", from)).at(-1).lift.red - 0.25))
     .toBeLessThan(0.004);
@@ -85,7 +91,7 @@ test("a wheel drag writes at most ten a second, the last value last, and the cam
   for (const w of writes) expect(Object.keys(w)).toEqual(["lift"]);
   // The point followed the hand and stays there after the next polls.
   await page.waitForTimeout(4500);
-  await expect(role(page, "color-lift-rgb")).toHaveText(/^R 0,25 · G -0,1[23] · B -0,1[23]$/);
+  await expect.poll(() => rgb(page, "lift")).toMatch(/^R 0,25 · G -0,1[23] · B -0,1[23]$/);
   const p = await role(page, "color-lift-point").boundingBox();
   expect(Math.abs(p.y + p.height / 2 - (g.y - g.r * 0.5))).toBeLessThan(3);
 
@@ -99,7 +105,7 @@ test("a wheel drag writes at most ten a second, the last value last, and the cam
   // The luma slider, the knobs, the keyboard.
   await role(page, "color-gain-luma").fill("2.5");
   await expect.poll(async () => (await colorWrites(request, "cam4")).at(-1)).toEqual({ gain: { luma: 2.5 } });
-  await expect(role(page, "color-gain-luma-val")).toHaveText("2,50");
+  await expect(role(page, "color-gain-luma-val")).toHaveValue("2,50");
   await role(page, "color-contrast").fill("1.8");
   await expect.poll(async () => (await colorWrites(request, "cam4")).at(-1)).toEqual({ contrast: { adjust: 1.8 } });
   await role(page, "color-saturation").fill("0.5");
@@ -124,12 +130,12 @@ test("a wheel drag writes at most ten a second, the last value last, and the cam
 
   // One wheel's reset leaves the others; the reset of all clears them.
   await role(page, "color-lift-reset").click();
-  await expect(role(page, "color-lift-rgb")).toHaveText("R 0,00 · G 0,00 · B 0,00");
-  await expect(role(page, "color-gain-luma-val")).toHaveText("2,50");
+  await expect.poll(() => rgb(page, "lift")).toMatch("R 0,00 · G 0,00 · B 0,00");
+  await expect(role(page, "color-gain-luma-val")).toHaveValue("2,50");
   await expect.poll(async () => (await colorWrites(request, "cam4")).at(-1)).toEqual({ lift: wheel(0) });
   await role(page, "color-reset-all").click();
-  await expect(role(page, "color-gain-luma-val")).toHaveText("1,00");
-  await expect(role(page, "color-contrast-val")).toHaveText("1,00");
+  await expect(role(page, "color-gain-luma-val")).toHaveValue("1,00");
+  await expect(role(page, "color-contrast-val")).toHaveValue("1,00");
   await expect.poll(async () => (await colorWrites(request, "cam4")).at(-1)).toEqual({ reset: true });
   // Nothing went to the other cameras.
   expect((await colorWrites(request, "cam1")).filter(Boolean)).toEqual([]);
@@ -164,7 +170,7 @@ test("a value set elsewhere shows while another control is in use, and a touch a
   const gate = consoleGate(page);
   await open(page, "cam4");
   await role(page, "color-gain-luma").fill("2.5");
-  await expect(role(page, "color-gain-luma-val")).toHaveText("2,50");
+  await expect(role(page, "color-gain-luma-val")).toHaveValue("2,50");
   await expect.poll(async () => (await colorWrites(request, "cam4")).at(-1)).toEqual({ gain: { luma: 2.5 } });
   await page.waitForTimeout(500);
   // Another device sets the gain and the lift (beyond the wheel's rim) while this one drags the
@@ -174,10 +180,10 @@ test("a value set elsewhere shows while another control is in use, and a touch a
   await expect(async () => {
     const hue = await role(page, "color-hue").inputValue();
     await role(page, "color-hue").fill(hue === "0.3" ? "0.2" : "0.3");
-    await expect(role(page, "color-gain-luma-val")).toHaveText("0,50", { timeout: 300 });
+    await expect(role(page, "color-gain-luma-val")).toHaveValue("0,50", { timeout: 300 });
   }).toPass({ timeout: 10000, intervals: [100] });
 
-  await expect(role(page, "color-lift-rgb")).toHaveText("R 1,80 · G -0,90 · B -0,90");
+  await expect.poll(() => rgb(page, "lift")).toMatch("R 1,80 · G -0,90 · B -0,90");
   await page.waitForTimeout(500);
   const from = await count(request, "cam4");
   const g = await geometry(page, "lift");
@@ -196,7 +202,7 @@ test("a value set elsewhere shows while another control is in use, and a touch a
   await page.waitForTimeout(400);
   await page.mouse.up();
   expect(await count(request, "cam4")).toBe(from);
-  await expect(role(page, "color-lift-rgb")).toHaveText("R 1,80 · G -0,90 · B -0,90");
+  await expect.poll(() => rgb(page, "lift")).toMatch("R 1,80 · G -0,90 · B -0,90");
   gate.assertClean();
 });
 
@@ -257,7 +263,7 @@ test("a value the camera did not take is named and goes back; an offline camera 
   await request.post(`${STUBS.cam4}/__write`, { data: { refuse: true, reason: "camera-kept-value" } });
   await role(page, "color-gain-luma").fill("3");
   await expect(role(page, "colors-trouble")).toHaveText("Kamera zápis prijala, ale ponechala si pôvodnú hodnotu");
-  await expect(role(page, "color-gain-luma-val")).toHaveText("1,00");
+  await expect(role(page, "color-gain-luma-val")).toHaveValue("1,00");
 
   const rows = block(page, "cam4").locator(".rows");
   const pill = block(page, "cam4").locator(".pane-pill");
@@ -288,10 +294,203 @@ test("a preset stores the colours and gives them back, console clean (shading#83
   await role(page, "presets-open").click();
   await page.locator('[data-role="preset-row"][data-name="Farby"] [data-role="preset-recall-all"]').click();
   await expect(page.locator('[data-role="preset-result"][data-id="cam4"]')).toHaveText("Cam 4: nastavené");
-  const last = (await colorWrites(request, "cam4")).at(-1);
-  expect(last.saturation).toBe(0.4);
-  expect(last.lift).toEqual(wheel(0));
+  const written = (await colorWrites(request, "cam4")).at(-1);
+  expect(written.saturation).toBe(0.4);
+  expect(written.lift).toEqual(wheel(0));
   await request.delete(url);
+  gate.assertClean();
+});
+
+const last = async (request, id) => (await colorWrites(request, id)).at(-1);
+
+for (const [where, size] of [["the desk", { width: 1600, height: 1000 }], ["a phone", { width: 390, height: 844 }]]) {
+  test(`every number can be typed, on ${where}: comma, dot, minus, the camera's whole range, Escape, and a new state meanwhile, console clean (shading#83)`, async ({ page, request }) => {
+    const gate = consoleGate(page);
+    await page.setViewportSize(size);
+    await open(page, "cam4");
+    const type = async (r, text) => {
+      await role(page, r).click();
+      await page.keyboard.type(text);
+    };
+
+    // The click selects the old number; Enter writes only the typed part.
+    await type("color-lift-red", "0,25");
+    await page.keyboard.press("Enter");
+    await expect.poll(() => last(request, "cam4")).toEqual({ lift: { red: 0.25 } });
+    await expect(role(page, "color-lift-red")).toHaveValue("0,25");
+    await expect(role(page, "colors")).toBeFocused();
+    // Leaving the field writes too; the minus and the dot.
+    await type("color-offset-blue", "-7.5");
+    await page.keyboard.press("Tab");
+    await expect.poll(() => last(request, "cam4")).toEqual({ offset: { blue: -7.5 } });
+    // Beyond the slider's span, inside the camera's range.
+    await type("color-gain-luma-val", "12");
+    await page.keyboard.press("Enter");
+    await expect.poll(() => last(request, "cam4")).toEqual({ gain: { luma: 12 } });
+    await expect(role(page, "color-gain-luma-val")).toHaveValue("12,00");
+    for (const [r, text, body] of [
+      ["color-contrast-val", "1,4", { contrast: { adjust: 1.4 } }],
+      ["color-saturation-val", "0.6", { saturation: 0.6 }],
+      ["color-hue-val", "-0,3", { hue: -0.3 }],
+    ]) {
+      await type(r, text);
+      await page.keyboard.press("Enter");
+      await expect.poll(() => last(request, "cam4")).toEqual(body);
+    }
+
+    // From here nothing may be written: visiting a field, Escape, out of range, no number.
+    const from = await count(request, "cam4");
+    await role(page, "color-gamma-green").click();
+    await page.keyboard.press("Tab");
+    await type("color-gamma-green", "1,5");
+    await page.keyboard.press("Escape");
+    await expect(role(page, "color-gamma-green")).toHaveValue("0,00");
+    await expect(role(page, "colors")).toBeVisible();
+    await type("color-gamma-green", "4,01");
+    await page.keyboard.press("Enter");
+    const range = role(page, "color-gamma-green-range");
+    await expect(range).toHaveText("Zadaj číslo od -4 do 4");
+    await expect(role(page, "color-gamma-green")).toBeFocused();
+    await expect(role(page, "color-gamma-green")).toHaveValue("4,01");
+    const [bubble, sheet] = [await range.boundingBox(), await role(page, "colors").boundingBox()];
+    expect(bubble.x).toBeGreaterThanOrEqual(sheet.x);
+    expect(bubble.x + bubble.width).toBeLessThanOrEqual(sheet.x + sheet.width);
+    // Left with it: the old number is back and the range is named for a while.
+    await page.keyboard.press("Tab");
+    await expect(role(page, "color-gamma-green")).toHaveValue("0,00");
+    await expect(range).toBeVisible();
+    await expect(range).toBeHidden({ timeout: 10000 });
+    await type("color-hue-val", "abc");
+    await page.keyboard.press("Tab");
+    await expect(role(page, "color-hue-val")).toHaveValue("-0,30");
+    expect(await count(request, "cam4")).toBe(from);
+
+    // A new state does not reach the field being typed in, only the others.
+    await type("color-gamma-green", "-0,");
+    await setState(request, "cam4", { color: { ...neutral(true), gamma: { ...wheel(0), green: 1.5, red: 1.1 } } });
+    await expect(role(page, "color-gamma-red")).toHaveValue("1,10", { timeout: 10000 });
+    await expect(role(page, "color-gamma-green")).toHaveValue("-0,");
+    await page.keyboard.type("75");
+    await page.keyboard.press("Enter");
+    await expect.poll(() => last(request, "cam4")).toEqual({ gamma: { green: -0.75 } });
+    await expect(role(page, "color-gamma-green")).toHaveValue("-0,75");
+    gate.assertClean();
+  });
+
+  test(`contrast, saturation and hue have their own reset and "Vrátiť" brings the look back, on ${where}, console clean (shading#83)`, async ({ page, request }) => {
+    const gate = consoleGate(page);
+    await page.setViewportSize(size);
+    const look = {
+      ...neutral(true), lift: { red: 0.2, green: -0.1, blue: -0.1, luma: 0.05 }, gain: { ...wheel(1), luma: 1.5 },
+      contrast: { adjust: 1.4, pivot: 0.4 }, hue: 0.3, saturation: 0.6,
+    };
+    const { active, ...values } = look;
+    await setState(request, "cam4", { color: look });
+    await open(page, "cam4");
+    const undo = role(page, "color-undo");
+    const reset = role(page, "color-reset-all");
+    await expect(role(page, "color-saturation-val")).toHaveValue("0,60", { timeout: 10000 });
+    await expect(undo).toBeHidden();
+    await expect(reset).toHaveText("Vynulovať farby");
+    const place = await role(page, "color-lift-wheel").boundingBox();
+
+    // A second tap does not lose the look, and the camera's own report neither.
+    await reset.click();
+    await expect.poll(() => last(request, "cam4")).toEqual({ reset: true });
+    await expect(role(page, "color-lift-red")).toHaveValue("0,00");
+    await expect(undo).toBeVisible();
+    await reset.click();
+    await page.waitForTimeout(4500);
+    expect(await role(page, "color-lift-wheel").boundingBox()).toEqual(place);
+    await undo.click();
+    await expect.poll(() => last(request, "cam4")).toEqual(values);
+    await expect(role(page, "color-lift-red")).toHaveValue("0,20");
+    await expect(undo).toBeHidden();
+    await expect(role(page, "colors")).toBeFocused();
+
+    // The step back did not get through: it is offered again.
+    await reset.click();
+    await expect.poll(() => last(request, "cam4")).toEqual({ reset: true });
+    await page.waitForTimeout(500);
+    await request.post(`${STUBS.cam4}/__write`, { data: { refuse: true, reason: "camera-kept-value" } });
+    await undo.click();
+    await expect(role(page, "colors-trouble")).not.toHaveText("");
+    await expect(undo).toBeVisible();
+    await request.post(`${STUBS.cam4}/__write`, { data: { refuse: false } });
+    await undo.click();
+    await expect(role(page, "color-lift-red")).toHaveValue("0,20");
+    await expect(role(page, "colors-trouble")).toHaveText("", { timeout: 10000 });
+
+    // The next change ends it, and so does one from elsewhere, and closing the sheet.
+    await reset.click();
+    await expect(undo).toBeVisible();
+    await role(page, "color-hue").fill("0.2");
+    await expect(undo).toBeHidden();
+    await reset.click();
+    await expect(undo).toBeVisible();
+    await expect.poll(() => last(request, "cam4")).toEqual({ reset: true });
+    await page.waitForTimeout(500);
+    await setState(request, "cam4", { color: look });
+    await expect(role(page, "color-saturation-val")).toHaveValue("0,60", { timeout: 10000 });
+
+    for (const [k, body, shown] of [
+      ["contrast", { contrast: { adjust: 1, pivot: 0.5 } }, "1,00"],
+      ["saturation", { saturation: 1 }, "1,00"],
+      ["hue", { hue: 0 }, "0,00"],
+    ]) {
+      await role(page, `color-${k}-reset`).click();
+      await expect.poll(() => last(request, "cam4")).toEqual(body);
+      await expect(role(page, `color-${k}-val`)).toHaveValue(shown);
+    }
+    await expect(role(page, "color-gain-luma-val")).toHaveValue("1,50");
+    await reset.click();
+    await expect(undo).toBeVisible();
+    await page.waitForTimeout(500);
+    await setState(request, "cam4", { color: { ...neutral(true), saturation: 0.9 } });
+    await expect(undo).toBeHidden({ timeout: 10000 });
+    await reset.click();
+    await expect(undo).toBeVisible();
+    await role(page, "colors-close").click();
+    await farby(page, "cam4").click();
+    await expect(role(page, "colors")).toBeVisible();
+    await expect(undo).toBeHidden();
+    gate.assertClean();
+  });
+}
+
+test("a typed number is written before the control that is touched next, also when the browser keeps the focus in the field, console clean (shading#83)", async ({ page, request }) => {
+  const gate = consoleGate(page);
+  await open(page, "cam4");
+  const from = await count(request, "cam4");
+  // An iPhone does not move the focus to a tapped button.
+  await page.evaluate(() => document.addEventListener("mousedown", (e) => e.preventDefault(), true));
+  await role(page, "color-lift-red").focus();
+  await page.keyboard.type("0,6");
+  const g = await geometry(page, "lift");
+  await page.mouse.move(g.x, g.y);
+  await page.mouse.down();
+  await page.mouse.move(g.x, g.y - g.r * 0.1);
+  await page.mouse.up();
+  await expect.poll(async () => (await last(request, "cam4")).lift.green).toBeDefined();
+  // The drag goes on from the typed value: its average (0.2) stays.
+  const { lift } = await last(request, "cam4");
+  expect(Math.abs((lift.red + lift.green + lift.blue) / 3 - 0.2)).toBeLessThan(0.002);
+
+  await role(page, "color-hue-val").focus();
+  await page.keyboard.type("0,5");
+  await role(page, "color-reset-all").click();
+  await expect.poll(() => last(request, "cam4")).toEqual({ reset: true });
+  await expect(role(page, "color-hue-val")).toHaveValue("0,00");
+  await role(page, "color-undo").click();
+  await expect.poll(async () => (await last(request, "cam4")).hue).toBe(0.5);
+  await expect(role(page, "color-hue-val")).toHaveValue("0,50");
+  expect(await count(request, "cam4")).toBeGreaterThan(from);
+
+  // Closing writes it as well.
+  await role(page, "color-saturation-val").focus();
+  await page.keyboard.type("0,7");
+  await role(page, "colors-close").click();
+  await expect.poll(async () => (await last(request, "cam4")).saturation).toBe(0.7);
   gate.assertClean();
 });
 
@@ -301,7 +500,7 @@ test("on a phone the wheels fit without sideways scrolling and no notice moves t
   await open(page, "cam1");
   const over = await role(page, "colors").evaluate((el) => {
     const box = el.getBoundingClientRect();
-    const out = [...el.querySelectorAll("button:not([hidden]), input, .wheel, .wrgb, .kval")]
+    const out = [...el.querySelectorAll("button:not([hidden]), input, .wheel, .wrgb")]
       .filter((c) => c.getBoundingClientRect().right > box.right + 0.5 || c.getBoundingClientRect().left < box.left - 0.5)
       .map((c) => c.getAttribute("data-role"));
     return { sideways: el.scrollWidth - el.clientWidth, out };
@@ -318,6 +517,15 @@ test("on a phone the wheels fit without sideways scrolling and no notice moves t
   const start = await top();
   expect(start.cut).toBe(0);
   await page.screenshot({ path: info.outputPath("wheels-phone.png") });
+  // No number is cut in its field, the longest ones neither.
+  await setState(request, "cam1", {
+    color: { ...neutral(false), lift: { ...wheel(-1.88), luma: -2 }, gamma: wheel(-3.88), gain: wheel(15.88), offset: wheel(-7.88), hue: -0.88 },
+  });
+  await expect(role(page, "color-offset-luma-val")).toHaveValue("-7,88", { timeout: 10000 });
+  const cut = await page.evaluate(() =>
+    [...document.querySelectorAll(".colors .num")].filter((e) => e.scrollWidth > e.clientWidth).map((e) => e.dataset.role),
+  );
+  expect(cut).toEqual([]);
   await role(page, "codec-switch").click();
   await expect(role(page, "codec-switch-yes")).toBeVisible();
   expect(await top()).toEqual(start);
