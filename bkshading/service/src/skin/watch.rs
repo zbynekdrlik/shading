@@ -8,8 +8,10 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
+use bkshading_proto::grade::Picture;
 use bkshading_proto::skin::{SkinColor, SkinReading, SkinStatus, WhiteBalance};
 
+use crate::grade::picture;
 use crate::preview::frame::RawFrame;
 use crate::skin::detector::{Detector, Face, SAME};
 use crate::skin::measure::{median, read_skin};
@@ -38,13 +40,15 @@ pub enum View {
     Not(SkinStatus),
 }
 
-type Outcome = Result<SkinReading, SkinStatus>;
+pub type Outcome = Result<SkinReading, SkinStatus>;
 
 #[derive(Default)]
 struct Camera {
     asked_ms: Option<u64>,
     tried_ms: Option<u64>,
     outcomes: VecDeque<(u64, Outcome)>,
+    /// The whole picture beside each outcome (shading#90).
+    pictures: VecDeque<(u64, Picture)>,
     /// The followed face, and how many faces were in that picture.
     face: Option<(Face, usize)>,
     balance: Option<WhiteBalance>,
@@ -56,6 +60,7 @@ struct Camera {
 impl Camera {
     fn restart(&mut self) {
         self.outcomes.clear();
+        self.pictures.clear();
         self.round += 1;
     }
 
@@ -66,8 +71,9 @@ impl Camera {
 
     /// Drops the outcomes that no longer count (those of a clock that stepped back too).
     fn forget_old(&mut self, now_ms: u64) {
-        self.outcomes
-            .retain(|(at, _)| *at <= now_ms && now_ms - at <= WINDOW_MS);
+        let counts = |at: u64| at <= now_ms && now_ms - at <= WINDOW_MS;
+        self.outcomes.retain(|(at, _)| counts(*at));
+        self.pictures.retain(|(at, _)| counts(*at));
     }
 
     fn view(&self) -> View {
@@ -94,6 +100,17 @@ fn middle(readings: &[SkinReading]) -> Option<SkinReading> {
         color,
         brightness: of(|r| r.brightness)?,
     })
+}
+
+/// What one frame showed.
+#[derive(Debug, Clone)]
+pub struct Seen {
+    pub faces: Result<Vec<Face>, String>,
+    /// The skin of the face that was read, or why there is none.
+    pub skin: Outcome,
+    /// The face that was read, and whether it is the person followed so far.
+    pub face: Option<(Face, bool)>,
+    pub picture: Option<Picture>,
 }
 
 /// The helper's measurements. Cheap to clone.
@@ -173,35 +190,73 @@ impl SkinWatch {
         Some((c.round, c.face))
     }
 
+    /// Something other than the white balance changed the picture of `cam`: the readings start
+    /// again, once the pictures under way are through.
+    pub fn restart(&self, cam: &str, now_ms: u64) {
+        if let Some(c) = self.lock().get_mut(cam) {
+            c.settled_ms = now_ms + SETTLE_MS;
+            c.restart();
+        }
+    }
+
+    /// The numbers of `cam`'s whole picture over the last seconds; `None` with too few of them.
+    pub fn picture(&self, cam: &str, now_ms: u64) -> Option<Picture> {
+        let mut cameras = self.lock();
+        let c = cameras.get_mut(cam)?;
+        c.forget_old(now_ms);
+        let pictures: Vec<Picture> = c.pictures.iter().map(|p| p.1).collect();
+        (pictures.len() >= NEEDED)
+            .then(|| picture::middle(&pictures))
+            .flatten()
+    }
+
     /// The preview worker's raw frame of `cam`: measured when somebody asks and it is time, else
     /// nothing happens. Whether it was measured.
     pub fn look(&self, cam: &str, frame: &RawFrame, now_ms: u64) -> bool {
+        self.look_with(cam, now_ms, |followed| {
+            let faces = self.faces(frame);
+            let pick = faces.as_ref().ok().and_then(|f| follow(f, followed));
+            Seen {
+                skin: match (&faces, &pick) {
+                    (Err(_), _) => Err(SkinStatus::Failed),
+                    (Ok(_), None) => Err(SkinStatus::NoFace),
+                    (Ok(_), Some(p)) => read_skin(frame, &p.face),
+                },
+                face: pick.map(|p| (p.face, p.same)),
+                faces,
+                picture: picture::measure(frame),
+            }
+        })
+    }
+
+    /// [`Self::look`] with the measurement given: when it is due, which readings count and whose
+    /// they are is decided here.
+    pub fn look_with(
+        &self,
+        cam: &str,
+        now_ms: u64,
+        measure: impl FnOnce(Option<&(Face, usize)>) -> Seen,
+    ) -> bool {
         let Some((round, followed)) = self.begin(cam, now_ms) else {
             return false;
         };
         let started = std::time::Instant::now();
-        let found = self.faces(frame);
-        let pick = found
-            .as_ref()
-            .ok()
-            .and_then(|faces| follow(faces, followed.as_ref()));
-        let outcome = match (&found, &pick) {
-            (Err(_), _) => Err(SkinStatus::Failed),
-            (Ok(_), None) => Err(SkinStatus::NoFace),
-            (Ok(_), Some(p)) => read_skin(frame, &p.face),
-        };
-        tracing::debug!(cam, ?outcome, took = ?started.elapsed(), "skin: measured");
+        let seen = measure(followed.as_ref());
+        tracing::debug!(cam, skin = ?seen.skin, picture = ?seen.picture, took = ?started.elapsed(), "skin: measured");
         let mut cameras = self.lock();
         let Some(c) = cameras.get_mut(cam).filter(|c| c.round == round) else {
             return true;
         };
-        if let (Some(p), Ok(faces)) = (pick, &found) {
-            if !p.same {
+        if let (Some((face, same)), Ok(faces)) = (seen.face, &seen.faces) {
+            if !same {
                 c.restart();
             }
-            c.face = Some((p.face, faces.len()));
+            c.face = Some((face, faces.len()));
         }
-        c.add(now_ms, outcome);
+        if let Some(p) = seen.picture {
+            c.pictures.push_back((now_ms, p));
+        }
+        c.add(now_ms, seen.skin);
         true
     }
 

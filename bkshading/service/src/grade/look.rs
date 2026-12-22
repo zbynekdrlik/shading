@@ -1,0 +1,147 @@
+//! What a look asks for (shading#90), pure: the skin's colour and brightness, the black level, and
+//! the corrector's values, taken from a picture a person approved.
+//!
+//! Strength mixes a look with the natural one. White balance is not mixed: the look's own kelvin
+//! and tint are only the middle of what the grader may set, and what a press of "stop" writes.
+
+use bkshading_proto::grade::{LookView, FILM_WARM, MAX_LOOK_NAME, NATURAL};
+use bkshading_proto::skin::{SkinColor, SkinReading, WhiteBalance};
+use serde::{Deserialize, Serialize};
+
+use super::values::{neutral, Values, CONTRAST, SATURATION};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Look {
+    pub name: String,
+    #[serde(default)]
+    pub camera: Option<String>,
+    #[serde(default)]
+    pub saved_at_ms: Option<u64>,
+    pub balance: WhiteBalance,
+    /// Every value of the corrector.
+    pub corrector: Values,
+    pub skin: SkinReading,
+    /// The picture's black level.
+    pub black: f64,
+}
+
+/// What the grader steers to: a look at a strength.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Target {
+    pub balance: WhiteBalance,
+    pub corrector: Values,
+    pub skin: SkinReading,
+    pub black: f64,
+}
+
+/// The natural picture: neutral wheels, and the skin, brightness and black level read on cam5 at
+/// 4500 K and tint 0 (22.12.2026, six frames of one person).
+pub fn natural() -> Look {
+    Look {
+        name: NATURAL.into(),
+        camera: None,
+        saved_at_ms: None,
+        balance: WhiteBalance {
+            kelvin: 4500,
+            tint: 0,
+        },
+        corrector: neutral(),
+        skin: SkinReading {
+            color: SkinColor {
+                hue: 121.5,
+                saturation: 0.14,
+            },
+            brightness: 0.58,
+        },
+        black: 0.035,
+    }
+}
+
+/// The look the pastor approved on cam5, the preset "Filmový teplý" of strih-snv (22.12.2026).
+/// The skin is the natural one moved by the measured response to 4800 K and by saturation 1.10:
+/// 124 / 0.175; the hand reading of two people in this look was 128 / 0.17. The black level under
+/// contrast 1.10 was not measured: assumed a little below the natural one.
+pub fn film_warm() -> Look {
+    let mut corrector = neutral();
+    for (key, v) in [
+        ("lift.red", -0.0025),
+        ("lift.blue", 0.005),
+        ("gamma.red", 0.008),
+        ("gamma.blue", -0.008),
+        ("gain.red", 1.004),
+        ("gain.blue", 0.996),
+        (CONTRAST, 1.10),
+        (SATURATION, 1.10),
+    ] {
+        corrector.set(key, v);
+    }
+    Look {
+        name: FILM_WARM.into(),
+        balance: WhiteBalance {
+            kelvin: 4800,
+            tint: 0,
+        },
+        corrector,
+        skin: SkinReading {
+            color: SkinColor {
+                hue: 124.5,
+                saturation: 0.175,
+            },
+            brightness: 0.58,
+        },
+        black: 0.02,
+        ..natural()
+    }
+}
+
+/// The looks no venue can change or remove.
+pub fn builtin() -> [Look; 2] {
+    [film_warm(), natural()]
+}
+
+impl Look {
+    /// This look at `strength` percent, the rest natural.
+    pub fn at(&self, strength: u8) -> Target {
+        let part = f64::from(strength.min(100)) / 100.0;
+        let from = natural();
+        let mix = |a: f64, b: f64| a + (b - a) * part;
+        let ((cb0, cr0), (cb1, cr1)) = (from.skin.color.cb_cr(), self.skin.color.cb_cr());
+        let mut corrector = from.corrector.clone();
+        for (key, v) in self.corrector.iter() {
+            if let Some(rest) = from.corrector.get(key) {
+                corrector.set(key, mix(rest, v));
+            }
+        }
+        Target {
+            balance: self.balance,
+            corrector,
+            skin: SkinReading {
+                color: SkinColor::from_cb_cr(mix(cb0, cb1), mix(cr0, cr1)),
+                brightness: mix(from.skin.brightness, self.skin.brightness),
+            },
+            black: mix(from.black, self.black),
+        }
+    }
+
+    pub fn view(&self) -> LookView {
+        LookView {
+            name: self.name.clone(),
+            builtin: is_builtin(&self.name),
+            camera: self.camera.clone(),
+            saved_at_ms: self.saved_at_ms,
+        }
+    }
+}
+
+pub fn is_builtin(name: &str) -> bool {
+    [NATURAL, FILM_WARM].contains(&name)
+}
+
+/// `name` as it is stored; `None` when it cannot be a look's name.
+pub fn valid_name(name: &str) -> Option<String> {
+    let name = name.trim();
+    let fits = (1..=MAX_LOOK_NAME).contains(&name.chars().count());
+    let plain = !name.chars().any(|c| c.is_control() || c == '/');
+    (fits && plain && !is_builtin(name)).then(|| name.to_string())
+}

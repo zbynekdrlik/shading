@@ -27,6 +27,7 @@ pub mod bluetooth;
 pub mod ccp;
 pub mod color;
 pub mod control;
+pub mod grade;
 pub mod layout;
 pub mod lifecycle;
 pub mod lut;

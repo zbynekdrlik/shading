@@ -31,6 +31,21 @@ pub fn wall_clock_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// Who wants a camera's frames now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Demand {
+    Nobody,
+    /// Somebody watches: the preview's own rate.
+    Viewer,
+    /// Only the automatic grader (shading#90): one frame per [`GRADE_FRAME_MS`].
+    Grader,
+}
+
+/// How long the grader's wish for frames lasts. It asks once a second.
+pub const GRADE_DEMAND_MS: u64 = 5_000;
+/// One frame in this time is enough for the grader (`skin::watch::EVERY_MS` measures no faster).
+pub const GRADE_FRAME_MS: u64 = 900;
+
 /// One stored, JPEG-encoded preview frame.
 #[derive(Clone)]
 pub struct PreviewFrame {
@@ -66,6 +81,8 @@ pub struct PreviewStore {
     /// The service is switched off (shading#54): nobody's frames are wanted, every receiver
     /// disconnects.
     suspended: Arc<AtomicBool>,
+    /// When the automatic grader last wanted a camera's picture (shading#90), wall-clock ms.
+    graded_ms: Arc<Mutex<HashMap<String, u64>>>,
     /// The skin helper's measurements (shading#85), fed by the same workers.
     skin: SkinWatch,
 }
@@ -134,6 +151,31 @@ impl PreviewStore {
             return true;
         }
         now_ms - seen <= window
+    }
+
+    /// The automatic grader wants `cam_id`'s picture (shading#90): only this camera's receiver runs
+    /// for it, with no viewer connected.
+    pub fn grade_wants(&self, cam_id: &str, now_ms: u64) {
+        let mut graded = self.graded_ms.lock().unwrap_or_else(|e| e.into_inner());
+        graded.insert(cam_id.to_string(), now_ms);
+    }
+
+    /// Who wants `cam_id`'s frames at `now_ms`.
+    pub fn demand(&self, cam_id: &str, now_ms: u64) -> Demand {
+        if self.wanted(now_ms) {
+            return Demand::Viewer;
+        }
+        let mut graded = self.graded_ms.lock().unwrap_or_else(|e| e.into_inner());
+        let wants = graded.get_mut(cam_id).is_some_and(|at| {
+            // A clock that stepped back never stretches the demand.
+            *at = (*at).min(now_ms);
+            now_ms - *at <= GRADE_DEMAND_MS
+        });
+        if wants && !self.suspended() {
+            Demand::Grader
+        } else {
+            Demand::Nobody
+        }
     }
 
     /// Replace `cam_id`'s latest frame, bumping its sequence number.

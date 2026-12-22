@@ -1,0 +1,287 @@
+//! The automatic colour grader (shading#90): what the service tells the panel about it and what
+//! the panel may ask for. Pure wire types; the rules live in the service (`service/src/grade`).
+
+use serde::{Deserialize, Serialize};
+
+use crate::skin::{SkinColor, SkinReading, SkinStatus};
+
+/// What the grader may do on one camera.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GradeMode {
+    #[default]
+    Off,
+    /// It says what it would change, a person presses.
+    Propose,
+    /// It keeps the picture in the look by itself.
+    Auto,
+}
+
+/// The two looks that are always there, by name.
+pub const NATURAL: &str = "natural";
+pub const FILM_WARM: &str = "film-warm";
+
+/// The most looks a venue stores, and the longest name.
+pub const MAX_LOOKS: usize = 20;
+pub const MAX_LOOK_NAME: usize = 40;
+
+/// What the grader does on a camera now, or why it waits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GradeStatus {
+    Off,
+    /// The picture is in the look: nothing to do.
+    InLook,
+    /// Automatic: it has just changed something, or changes more in a moment.
+    Correcting,
+    /// Propose: the values wait for a press.
+    Proposal,
+    /// The picture is off, but the grader may not go further that way.
+    AtLimit,
+    /// Its corrections did not bring the picture nearer, so it stopped them.
+    NotHelping,
+    /// Somebody changed the camera by hand: automatic waits to be resumed.
+    Paused,
+    /// Not enough steady readings yet.
+    Measuring,
+    /// The light or the person has just changed.
+    Changing,
+    NoPicture,
+    NoFace,
+    FaceTooSmall,
+    TooDark,
+    Overexposed,
+    ColouredLight,
+    /// The camera or its relay does not answer.
+    CameraOffline,
+    /// The camera does not report its white balance.
+    NoWhiteBalance,
+    /// The camera did not take the last write; it is tried again later.
+    WriteFailed,
+    /// The shading service is switched off.
+    ServiceOff,
+    /// The chosen look is not there any more.
+    NoLook,
+    /// The measurement itself does not work (the service's log says why).
+    Failed,
+    /// A word this reader does not know. Never sent.
+    #[serde(other)]
+    Unknown,
+}
+
+impl From<SkinStatus> for GradeStatus {
+    /// Why the skin cannot be read. The verdicts of the skin helper never reach the grader.
+    fn from(s: SkinStatus) -> Self {
+        match s {
+            SkinStatus::NoPicture => GradeStatus::NoPicture,
+            SkinStatus::NoFace => GradeStatus::NoFace,
+            SkinStatus::FaceTooSmall => GradeStatus::FaceTooSmall,
+            SkinStatus::TooDark => GradeStatus::TooDark,
+            SkinStatus::Overexposed => GradeStatus::Overexposed,
+            SkinStatus::ColouredLight => GradeStatus::ColouredLight,
+            SkinStatus::NoWhiteBalance => GradeStatus::NoWhiteBalance,
+            SkinStatus::AtLimit => GradeStatus::AtLimit,
+            SkinStatus::Failed => GradeStatus::Failed,
+            SkinStatus::Measuring | SkinStatus::Good | SkinStatus::Proposal => {
+                GradeStatus::Measuring
+            }
+            SkinStatus::Unknown => GradeStatus::Unknown,
+        }
+    }
+}
+
+/// What only a person may change: the grader never writes aperture, ISO or shutter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GradeAdvice {
+    /// The face is darker than the grader can or may lift.
+    MoreLight,
+    LessLight,
+    /// A visible part of the picture is clipped to white.
+    Clipped,
+    #[serde(other)]
+    Unknown,
+}
+
+/// One value the grader changes. `key` is `kelvin`, `tint`, `contrast.adjust`, `contrast.pivot`,
+/// `hue`, `saturation`, `lumaMix`, or `<wheel>.<red|green|blue|luma>`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GradeChange {
+    pub key: String,
+    pub from: f64,
+    pub to: f64,
+}
+
+/// What a log line is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GradeEvent {
+    /// The automatic mode wrote a step.
+    Step,
+    /// A person pressed the proposal.
+    Applied,
+    /// A person took the last proposal back.
+    Undone,
+    /// A person stopped it and the look's own values went to the camera.
+    Restored,
+    /// Somebody changed the camera by hand.
+    Paused,
+    Resumed,
+    /// The mode, look or strength was set.
+    Set,
+    /// A write the camera or its relay did not take.
+    Failed,
+    #[serde(other)]
+    Unknown,
+}
+
+/// One line of a camera's log, the newest last.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GradeLogLine {
+    /// Service wall clock, ms since the epoch.
+    pub at_ms: u64,
+    pub event: GradeEvent,
+    #[serde(default)]
+    pub on_air: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<GradeChange>,
+}
+
+/// The whole picture in numbers: luma and parts 0 to 1, colours as [`SkinColor`].
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Picture {
+    /// The luma under which 1 %, 50 % and 99 % of the picture lie.
+    pub black: f64,
+    pub middle: f64,
+    pub white: f64,
+    /// The parts with a channel at its end.
+    pub clipped_black: f64,
+    pub clipped_white: f64,
+    /// The mean distance from grey.
+    pub saturation: f64,
+    /// The mean colour of the dark, middle and bright third of the luma; `None` with too few
+    /// pixels there.
+    pub shadows: Option<SkinColor>,
+    pub midtones: Option<SkinColor>,
+    pub highlights: Option<SkinColor>,
+}
+
+/// `GET /api/cameras/<id>/grade`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GradeReport {
+    pub mode: GradeMode,
+    pub look: String,
+    /// How much of the look, 0 to 100 %; the rest is the natural picture.
+    pub strength: u8,
+    pub status: GradeStatus,
+    /// The camera is on air, or the tally cannot say that it is not.
+    pub on_air: bool,
+    /// Whether the corrector acts: `false` = the codec is not Blackmagic RAW, only kelvin and tint
+    /// move; `None` = not known.
+    #[serde(default)]
+    pub corrector: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advice: Option<GradeAdvice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reading: Option<SkinReading>,
+    /// The skin the look asks for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<SkinReading>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<Picture>,
+    /// What a press of "apply" writes (only with [`GradeStatus::Proposal`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub proposal: Vec<GradeChange>,
+    /// What a press of "undo" writes back; empty = nothing to take back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub undo: Vec<GradeChange>,
+    /// The values a hand changed ([`GradeStatus::Paused`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paused_by: Vec<String>,
+    pub log: Vec<GradeLogLine>,
+}
+
+/// One camera in `GET /api/grade`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GradeBadge {
+    pub mode: GradeMode,
+    pub status: GradeStatus,
+}
+
+/// A look as the panel lists it (`GET /api/looks`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LookView {
+    pub name: String,
+    pub builtin: bool,
+    /// The camera it was taken from, and when.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_at_ms: Option<u64>,
+}
+
+/// `PUT /api/cameras/<id>/grade`: only what is given changes.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GradePut {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<GradeMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub look: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub strength: Option<u8>,
+    /// Go on after a pause, from the values the camera has now.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub resume: bool,
+}
+
+/// The body of `apply`, `undo` and `stop`: `confirm` = the operator knows that the camera is, or
+/// may be, on air.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GradePress {
+    pub confirm: bool,
+}
+
+/// `PUT /api/looks/<name>`: take the look from this camera's picture.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LookPut {
+    pub camera: String,
+}
+
+/// Why nothing was done. Answered as 200 `{"error": <word>}`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GradeRefusal {
+    UnknownCamera,
+    Malformed,
+    UnknownLook,
+    /// The camera has no preview to measure.
+    NoPreview,
+    /// The camera is in program: `confirm` is needed.
+    OnAir,
+    /// The tally does not say whether the camera is in program: `confirm` is needed.
+    MaybeOnAir,
+    /// There is no proposal (or nothing to undo) now, or the camera has changed since.
+    NothingToDo,
+    /// The camera or its relay did not take the write.
+    NotWritten,
+    /// No steady reading of a face now.
+    NoReading,
+    ColouredLight,
+    /// The camera does not report its white balance.
+    NoValues,
+    InvalidName,
+    /// [`MAX_LOOKS`] are stored.
+    Full,
+    /// A camera still uses this look.
+    InUse,
+    /// The file could not be written; nothing changed.
+    Write,
+    #[serde(other)]
+    Unknown,
+}
