@@ -44,6 +44,7 @@ async fn fake_relay() -> SocketAddr {
         bluetooth: None,
         lut: None,
         color: None,
+        recording: None,
     };
     let body = serde_json::to_string(&state).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

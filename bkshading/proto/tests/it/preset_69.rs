@@ -54,6 +54,7 @@ fn view(id: &str, av: f64, iso: i64, tally: Option<Tally>, online: bool) -> Came
             bluetooth: None,
             lut: None,
             color: None,
+            recording: None,
         }),
         registration: None,
         address: None,
@@ -67,6 +68,7 @@ fn view(id: &str, av: f64, iso: i64, tally: Option<Tally>, online: bool) -> Came
         shutter_mismatch: false,
         expected_display_lut: Default::default(),
         lut_mismatch: false,
+        record: None,
     }
 }
 

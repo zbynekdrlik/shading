@@ -16,6 +16,7 @@
 //!   - [`layout`] — the venue's panel layout: block order and hidden blocks (shading#16).
 //!   - [`lifecycle`] — the panel's page-lifecycle log: why a panel went silent (shading#44).
 //!   - [`mapping`] — pure camera-value conversions (aperture grid, shutter angle, frame rate).
+//!   - [`record`] — recording on the cameras' cards: the state, the calls, the alarms (shading#87).
 //!   - [`rest`] — the Blackmagic camera REST API paths and JSON shapes (shading#6).
 //!   - [`rig`] — the rig-service contract v2: `GET /api/status`, `PUT /api/state` (shading#54).
 //!   - [`skin`] — the skin helper: the face's colour, the proposal, the reference (shading#85).
@@ -37,6 +38,7 @@ pub mod mapping;
 pub mod presence;
 pub mod preset;
 pub mod read;
+pub mod record;
 pub mod rest;
 pub mod rig;
 pub mod skin;

@@ -75,6 +75,7 @@ fn state(online: bool, f: f64, iso: i64) -> RelayState {
         bluetooth: None,
         lut: None,
         color: None,
+        recording: None,
     }
 }
 
@@ -105,6 +106,7 @@ fn view(id: &str, st: RelayState, tally: Option<Tally>) -> CameraView {
         shutter_mismatch: false,
         expected_display_lut: Default::default(),
         lut_mismatch: false,
+        record: None,
     }
 }
 

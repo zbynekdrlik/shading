@@ -56,6 +56,7 @@ pub(crate) fn cam() -> CameraView {
             bluetooth: None,
             lut: None,
             color: None,
+            recording: None,
         }),
         registration: None,
         address: None,
@@ -65,6 +66,7 @@ pub(crate) fn cam() -> CameraView {
         shutter_mismatch: false,
         expected_display_lut: Default::default(),
         lut_mismatch: false,
+        record: None,
     }
 }
 

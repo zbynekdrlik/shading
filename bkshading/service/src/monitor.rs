@@ -15,6 +15,7 @@
 
 use std::collections::HashMap;
 
+use bkshading_proto::record::RecordAlarm;
 use bkshading_proto::wire::{fps_mismatch_note, grab_desync_note, CameraView, FpsSync};
 
 /// Per-camera alert state tracked across pump cycles: `(last fps-sync verdict, last desync flag)`.
@@ -92,6 +93,33 @@ pub fn shutter_alert_transitions(
         }
     }
     prev.retain(|id| views.iter().any(|v| &v.id == id));
+    lines
+}
+
+/// Recording-alarm TRANSITION tracker (shading#87): one line when a camera's alarm starts, changes
+/// (`(true, line)`, WARN) or ends (`(false, line)`, INFO). `prev` holds the alarms under way.
+pub fn record_transitions(
+    prev: &mut HashMap<String, RecordAlarm>,
+    views: &[CameraView],
+) -> Vec<(bool, String)> {
+    let mut lines = Vec::new();
+    for v in views {
+        let alarm = v.record.as_ref().and_then(|r| r.alarm);
+        if prev.get(&v.id).copied() == alarm {
+            continue;
+        }
+        lines.push(match alarm {
+            Some(a) => {
+                prev.insert(v.id.clone(), a);
+                (true, format!("camera {} recording alarm: {a:?}", v.id))
+            }
+            None => {
+                prev.remove(&v.id);
+                (false, format!("camera {} recording alarm ended", v.id))
+            }
+        });
+    }
+    prev.retain(|id, _| views.iter().any(|v| &v.id == id));
     lines
 }
 

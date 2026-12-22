@@ -92,6 +92,15 @@ pub struct Cam {
     pub codec_sticks: bool,
     /// `transports/0/record recording`; `None` = 404.
     pub recording: Option<bool>,
+    /// shading#87: `media/workingset`; `None` = 404.
+    pub working_set: Option<Value>,
+    /// `POST transports/0/{record,stop}` answer 404 (a firmware with the deprecated PUT only).
+    pub no_record_post: bool,
+    /// The camera ACKs a start or stop and does nothing.
+    pub record_ignores: bool,
+    /// How long after a start or stop the camera reports it, and what it is about to report.
+    pub record_latency: Duration,
+    pub record_soon: Option<(bool, std::time::Instant)>,
     /// Requests (`"PUT /lens/focus"`) the camera received but answers only once the test takes them
     /// out again: a slow camera without a guessed pause (shading#74).
     pub hold: HashSet<String>,
@@ -149,6 +158,11 @@ impl Default for Cam {
             codecs: vec!["BRaw:Q0".into()],
             codec_sticks: false,
             recording: None,
+            working_set: None,
+            no_record_post: false,
+            record_ignores: false,
+            record_latency: Duration::ZERO,
+            record_soon: None,
             hold: HashSet::new(),
             down: false,
         }
@@ -376,6 +390,25 @@ pub fn pocket_4k_color() -> Cam {
     }
 }
 
+/// `media/workingset` of cam5 with one card in the second slot (its swagger, 22.12.2026).
+pub fn one_card(seconds: i64, bytes: i64) -> Value {
+    json!({ "size": 3, "workingset": [null, {
+        "index": 1, "activeDisk": true, "volume": "CAM5", "deviceName": "sd1",
+        "remainingRecordTime": seconds, "totalSpace": 512_000_000_000_i64,
+        "remainingSpace": bytes, "clipCount": 0
+    }, null] })
+}
+
+/// cam5 with a 512 GB card, not recording.
+pub fn pocket_4k_card() -> Cam {
+    Cam {
+        recording: Some(false),
+        working_set: Some(one_card(7560, 500_000_000_000)),
+        record_latency: Duration::from_millis(200),
+        ..Cam::default()
+    }
+}
+
 fn nearest(stops: &[f64], want: f64) -> f64 {
     stops
         .iter()
@@ -448,6 +481,23 @@ async fn handle(State(sh): State<Arc<Shared>>, method: Method, uri: Uri, body: B
         }
         return put(&sh, &path, parsed);
     }
+    if method == Method::POST && path.starts_with("/transports/0/") {
+        let delay = sh.cam.lock().unwrap().put_delay.get(&path).copied();
+        if let Some(d) = delay {
+            tokio::time::sleep(d).await;
+        }
+        let mut cam = sh.cam.lock().unwrap();
+        if let Some((status, text)) = cam.refuse.get(&path).cloned() {
+            return (StatusCode::from_u16(status).unwrap(), text).into_response();
+        }
+        return match path.as_str() {
+            _ if cam.no_record_post || cam.recording.is_none() => StatusCode::NOT_FOUND,
+            "/transports/0/record" => record(&mut cam, true),
+            "/transports/0/stop" => record(&mut cam, false),
+            _ => StatusCode::NOT_FOUND,
+        }
+        .into_response();
+    }
     if method != Method::GET {
         return StatusCode::METHOD_NOT_ALLOWED.into_response();
     }
@@ -462,6 +512,11 @@ async fn handle(State(sh): State<Arc<Shared>>, method: Method, uri: Uri, body: B
             if at.elapsed() >= cam.iris_latency {
                 cam.aperture = to;
                 cam.iris_travel = None;
+            }
+        }
+        if let Some((to, at)) = cam.record_soon {
+            if at.elapsed() >= cam.record_latency {
+                (cam.recording, cam.record_soon) = (Some(to), None);
             }
         }
     }
@@ -498,6 +553,10 @@ async fn handle(State(sh): State<Arc<Shared>>, method: Method, uri: Uri, body: B
     match path.as_str() {
         "/transports/0/record" => match cam.recording {
             Some(r) => ok(json!({ "recording": r })),
+            None => StatusCode::NOT_FOUND.into_response(),
+        },
+        "/media/workingset" => match &cam.working_set {
+            Some(w) => ok(w.clone()),
             None => StatusCode::NOT_FOUND.into_response(),
         },
         "/monitoring/display" => match &cam.displays {
@@ -589,6 +648,14 @@ async fn handle(State(sh): State<Arc<Shared>>, method: Method, uri: Uri, body: B
     }
 }
 
+/// Swagger of cam5, 22.12.2026: 204, and the camera follows a moment later.
+fn record(cam: &mut Cam, on: bool) -> StatusCode {
+    if !cam.record_ignores {
+        cam.record_soon = Some((on, std::time::Instant::now()));
+    }
+    StatusCode::NO_CONTENT
+}
+
 fn put(sh: &Shared, path: &str, body: Option<Value>) -> Response {
     let mut cam = sh.cam.lock().unwrap();
     if let Some((status, text)) = cam.refuse.get(path).cloned() {
@@ -610,6 +677,10 @@ fn put(sh: &Shared, path: &str, body: Option<Value>) -> Response {
     }
     let int = |k: &str| b.get(k).and_then(Value::as_i64);
     match path {
+        "/transports/0/record" => match b.get("recording").and_then(Value::as_bool) {
+            Some(on) if cam.recording.is_some() => return record(&mut cam, on).into_response(),
+            _ => return StatusCode::BAD_REQUEST.into_response(),
+        },
         "/video/iso" => match int("iso") {
             Some(v) => cam.iso = v,
             None => return StatusCode::BAD_REQUEST.into_response(),

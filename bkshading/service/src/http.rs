@@ -21,6 +21,7 @@ use bkshading_proto::bluetooth::{
     BleActionAnswer, BleNameRequest, BlePairRequest, BlePinRequest, TransportRequest,
 };
 use bkshading_proto::layout::{LayoutDoc, LayoutPut};
+use bkshading_proto::record::{START_URL, STOP_URL};
 use bkshading_proto::rig::{parse_state, ChangeError, PowerState};
 use bkshading_proto::wire::{
     Aggregate, NotAppliedReason, ServerMsg, SetRequest, CAMERA_STATUS_HEADER,
@@ -49,6 +50,7 @@ mod color;
 mod grade;
 mod presence;
 mod presets;
+mod record;
 mod skin;
 
 pub use presence::viewer_beat;
@@ -151,6 +153,8 @@ pub fn router(state: AppState) -> Router {
             put(presets::save_preset).delete(presets::delete_preset),
         )
         .route("/api/presets/:name/recall", post(presets::recall_preset))
+        .route(START_URL, post(record::start))
+        .route(STOP_URL, post(record::stop))
         .route("/api/relays/register", post(register_relay))
         .route("/api/layout", get(get_layout).put(put_layout))
         .route("/api/usage", get(get_usage).post(post_usage))

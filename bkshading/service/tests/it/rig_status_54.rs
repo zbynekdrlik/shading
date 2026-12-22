@@ -44,6 +44,7 @@ fn online() -> RelayState {
         bluetooth: None,
         lut: None,
         color: None,
+        recording: None,
     }
 }
 

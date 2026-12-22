@@ -18,6 +18,7 @@ pub mod power;
 pub mod presence;
 pub mod presets;
 pub mod preview;
+pub mod record;
 pub mod registry;
 pub mod skin;
 pub mod tally;

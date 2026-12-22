@@ -165,6 +165,7 @@ The full text of this rule is in `.claude/rules-reference/bkshading.md`, which i
 - 2620: The service's own HTTPS — `[tls]`, in-process ACME, `Aggregate.tls` (shading#41, v0.2.18)
 - 2661: Rig-service contract v2: `GET /api/status`, `PUT /api/state` (shading#54, v0.2.28)
 - 2698: The PP grading notebook `win-grading-pp` (shading#44)
+- 2710: Recording on the cameras' cards: what no real camera has shown yet, unknown is never idle (shading#87, v0.2.48)
 
 <!-- rules-split 7c80cf63 2bd1a956 ffbffdd8 a3d8ae03 9ce6bc9e 7ede7e6f 3d0a1c93 eff5ee34 74e1a845 9515a611 75a0d478 4892d0c3 addc05f2 42b55aa9 b8036db9 e25d6d6f 66018eb2 7b04f41e c534445a 60e114dc 359fd641 7194cc4d -->
 

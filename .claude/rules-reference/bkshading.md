@@ -2706,3 +2706,18 @@ cert info, token file, TlsState, start), acme.rs (+ acme/double.rs, acme/tests.r
   divide the snapshot's screen coordinates by 1.25.
 - The collection's NDI sources come in PP/SNV pairs (each scene holds both venues' variant), so at
   one venue the other's receivers search. They are not dead: never delete them.
+
+## Recording on the cameras' cards (shading#87, v0.2.48)
+- Known only from cam5's swagger and answers without a card (22.12.2026). NOT seen on a real camera: a start
+  over REST at all, how long `recording` lags behind it (the relay allows 3 s), whether HDMI stays
+  undisturbed, `workingset` with a card in it, how a full card reads, a 6K's firmware 8.6.
+- Unknown is its own state everywhere: `recording: null` is never shown as idle. The relay drops a value at the
+  second failed read and asks again every 2 s; the service alarms after 6 s of silence of a camera that should record or did.
+- The record lane has its own read floor on purpose: each write's read-back renews the exposure cache, so with
+  the grader or a drag running a read hung on it would not come for minutes.
+- A start's outcome is judged by the read-back alone, also when its POST got no answer. What was asked for is in the
+  service (`RecordBook`), written before the relay is asked; the alarm comes from comparing the two.
+- A press ends in ONE publish with the relay's state (`Aggregator::finish_record`): ending it first and
+  publishing the state after would show an alarm on every start.
+- `GET /api/cameras` must not teach the book anything (`Learn::Nobody`): its polls are not merged with the
+  last write, so an old "idle" would reset the running time.

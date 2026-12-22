@@ -141,6 +141,7 @@ fn relay_state_capture_fps_is_camel_case_and_defaults_none() {
         bluetooth: None,
         lut: None,
         color: None,
+        recording: None,
     };
     let json = serde_json::to_string(&st).unwrap();
     assert!(
@@ -176,6 +177,7 @@ fn camera_view_carries_grab_fps_desync_camel_case() {
         shutter_mismatch: false,
         expected_display_lut: Default::default(),
         lut_mismatch: false,
+        record: None,
     };
     let json = serde_json::to_string(&view).unwrap();
     assert!(

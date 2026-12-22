@@ -199,7 +199,9 @@ UseDomains=no
 | `colorCorrection/contrast` | `{pivot, adjust}` | read + set (v0.2.44, shading#83) | — |
 | `colorCorrection/color` | `{hue, saturation}` | read + set (v0.2.44, shading#83) | — |
 | `colorCorrection/lumaContribution` | `{lumaContribution}` | read + set (v0.2.44, shading#83) | — |
-| `transports/0/record` | `{recording}` | read only, right before a switch to Blackmagic RAW (v0.2.44, shading#83) | — |
+| `transports/0/record` | `{recording}` | read right before a switch to Blackmagic RAW (v0.2.44, shading#83), and at the read floor (v0.2.48, shading#87); `POST` without a body starts a recording, `PUT {recording}` only where the POST answers 404 or 405 (v0.2.48) | — |
+| `transports/0/stop` | no body | `POST` stops the recording (v0.2.48, shading#87) | — |
+| `media/workingset` | `{workingset: [null \| {activeDisk, volume, deviceName, remainingRecordTime, remainingSpace, totalSpace}]}` | read only, with the recording state (v0.2.48, shading#87) | — |
 | `monitoring/display` | `{displays: [name]}` | read only: once per camera link for the displays whose LUT state is read (v0.2.31, shading#47), and once more, repeated until it names a display, for `GET /api/focus-assist` (v0.2.40, shading#74) | — |
 | `monitoring/{display}/focusAssist` | `{enabled}` | read only, and only for `GET /api/focus-assist` (v0.2.40, shading#74); the name percent-encoded | — |
 | `monitoring/{display}/displayLUT` | `{enabled}` | read only (v0.2.31, shading#47): whether the display LUT is applied on that output; the name percent-encoded | — |
@@ -456,6 +458,26 @@ UseDomains=no
     `no-raw-codec`, `camera-refused`, `camera-kept-codec`, `camera-not-answering`,
     `camera-offline`, `not-supported` (Bluetooth), `relay-off`. The relay does not know the tally;
     the service adds that rule. More words may come: read an unknown one as "not switched".
+- **Recording on the camera's card (since v0.2.48, shading#87, additive).** No existing key, status or
+  asset changes; nothing for camera-box to change beyond the pin. The relay never starts or stops a
+  recording on its own.
+  - **State field `recording`:** `{state: "recording"|"idle", card: {name, remainingSeconds,
+    remainingBytes, totalBytes} | null, noCard}`. `card` is the one the camera writes to, else the first
+    one; a number the camera does not give is `null`. `noCard: true` = the camera lists its slots and
+    all are empty; `card: null` with `noCard: false` = it does not say. **The whole field is `null` or
+    absent when nobody knows whether the camera records:** not served (404/501), not answering twice in a
+    row, offline, Bluetooth, an older relay. Read `null` as "unknown", never as "idle".
+  - Read at its own read floor (10 s), also while writes go on.
+  - **`POST /api/record/start`** and **`POST /api/record/stop`** (no body). Always 200: `{"ok": true,
+    "state": {…}}` only after the camera itself said that it records (or stopped), else `{"ok": false,
+    "refusal": <word>, "cameraStatus"?, "state"?: {…}}`. Words: `already-recording`, `not-recording`,
+    `no-card`, `card-full` (every card in the camera; both checked before anything is sent),
+    `camera-refused` (with `cameraStatus`), `camera-did-not-follow`, `camera-not-answering`,
+    `camera-offline`, `not-supported`, `bluetooth`, `busy`, `relay-off`. After `camera-not-answering`
+    the camera may still have done it; the next state tells. An answer may take up to 20 s. More words may
+    come: read an unknown one as "not done".
+  - A start waits up to 2 s for a codec or frame-rate change under way, and none begins during a start.
+    A stop waits for neither. The codec switch stays refused while the camera records.
 - **Focus for autofocus on the same box: `PUT` / `GET /api/focus`, `GET /api/focus-assist` (since
   v0.2.40, shading#74, additive).** Agreed with autofocus. autofocus sets only focus, shading everything else.
   - **Loopback only.** Any other client gets 403, because the relay's API has no login on the rig
@@ -929,6 +951,36 @@ UseDomains=no
     proxy, and it runs without a viewer as well.
   - The NEW file `bkshading-chart.json` lives beside `bkshading-presets.json` by the same rule (`--chart-file`
     moves it). For camera-box: one more file in the strih unit's state directory, nothing to provision.
+- **Recording on the cameras' cards (since v0.2.48, shading#87, additive).** Every existing route keeps its
+  shape. These two routes are also meant for a Stream Deck or any other client on the rig LAN.
+  - `POST /api/record/start {"cameras"?: [id]}` and `POST /api/record/stop {"cameras"?: [id], "confirm":
+    true}`. Without `cameras` (or with an empty body on a start) they are for every camera: a start for
+    those shown on the panel, a stop for those that say whether they record and those that should, hidden
+    ones too. One camera = a list
+    with its id. **A stop without `confirm: true` does nothing** (`{"error": "confirm"}`): a client sends
+    it on the second press.
+  - Answer, 200, when the last camera is done (up to 20 s, and as long again when a camera first has to
+    finish the opposite press): `{"press": "start"|"stop", "ok": bool, "cameras": [{"id", "ok",
+    "refusal"?, "cameraStatus"?}]}`. `ok` of a camera = it records (or does not) now, also when it did
+    so before. `ok` of the answer = no camera failed, and a start needs one that records. The relay's words, and
+    `relay-unreachable`, `relay-too-old` (older than 0.2.48), `service-off`, `unknown-camera`, and two
+    that are no failure: `hidden` and `bluetooth` (left out). The cameras run side by side; a slow one
+    holds up neither the others nor their state on `/ws`. The same press again while it runs shares its
+    outcome and sends nothing. A caller that hangs up stops nothing.
+  - A press that is not understood does nothing: 200 `{"error": "malformed"|"confirm"|"too-large"}`. An
+    unknown key, an empty list or a bad id never means "every camera".
+  - **`cameras[].record`** in `GET /api/cameras` and `/ws`: `{wanted, expected, working: "start"|"stop"|null,
+    elapsedSeconds, atLeast, alarm}`, beside the camera's own word in `cameras[].state.recording`.
+    `wanted` = the last press asked for it; `expected` = that, or it recorded when it was last heard.
+    `atLeast` = nobody saw it begin, so it records at least this long.
+    `alarm`: `not-recording`, `no-card`, `card-full` (it should record and does not), `silent` (it should,
+    or did, and for 6 s nothing says whether it does), `card-low` (it records and less than 15 minutes are
+    left). Read an unknown word as an alarm.
+  - `wanted` stays until a stop, also for a camera whose start failed. It ends as well when the camera is
+    reached over Bluetooth, where recording is not driven. A restart starts and stops nothing.
+  - The NEW file `bkshading-record.json` lives beside `bkshading-presets.json` by the same rule
+    (`--record-file` moves it). For camera-box: one more file in the strih unit's state directory, nothing
+    to provision.
 
 ## Not shading's
 

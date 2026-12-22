@@ -26,6 +26,7 @@ use bkshading_proto::wire::{NotAppliedReason, CAMERA_STATUS_HEADER, NOT_APPLIED_
 use crate::config::{CameraConfig, ServiceConfig};
 use crate::power::ServicePower;
 use crate::preview::store::{wall_clock_ms, PreviewStore};
+use crate::record::{Learn, Moment, RecordBook};
 use crate::registry::RelayRegistry;
 use crate::tally::{apply_tally, TallyState};
 
@@ -102,6 +103,7 @@ pub fn camera_view(
         shutter_mismatch,
         expected_display_lut,
         lut_mismatch,
+        record: None,
     }
 }
 
@@ -242,6 +244,8 @@ pub struct Aggregator {
     tls: Arc<Mutex<Option<Arc<crate::tls::TlsState>>>>,
     /// The service's on/off (shading#54): while off no relay is polled or written.
     power: Arc<ServicePower>,
+    /// Which cameras should record on their cards, and since when they do (shading#87).
+    record: Arc<RecordBook>,
 }
 
 impl Aggregator {
@@ -273,6 +277,7 @@ impl Aggregator {
             tally: Arc::new(Mutex::new(None)),
             tls: Arc::new(Mutex::new(None)),
             power: Arc::new(ServicePower::default()),
+            record: Arc::new(RecordBook::default()),
         })
     }
 
@@ -280,6 +285,27 @@ impl Aggregator {
     pub fn with_power(mut self, power: Arc<ServicePower>) -> Self {
         self.power = power;
         self
+    }
+
+    /// This aggregator with the stored record of the recordings (shading#87).
+    pub fn with_record(mut self, record: Arc<RecordBook>) -> Self {
+        self.record = record;
+        self
+    }
+
+    pub fn record(&self) -> &Arc<RecordBook> {
+        &self.record
+    }
+
+    pub(crate) fn write_client(&self) -> &reqwest::Client {
+        &self.write_client
+    }
+
+    /// Where the camera's relay is reached now.
+    pub(crate) fn address_of(&self, cam: &CameraConfig) -> Option<String> {
+        let fallback = cam.fallback_address.as_deref();
+        self.registry
+            .resolve_camera(&cam.address, fallback, Instant::now())
     }
 
     /// The service's on/off (shading#54).
@@ -310,7 +336,46 @@ impl Aggregator {
                 return;
             }
             let merged = merge_fresher(current, snapshot, polled_from, &self.last_writes());
-            *current = Arc::new(apply_tally(&merged, self.tally().as_ref()));
+            let mut next = apply_tally(&merged, self.tally().as_ref());
+            self.record.apply(&mut next, Moment::now(), Learn::All);
+            *current = Arc::new(next);
+        });
+    }
+
+    /// Shows what the service itself knows about the recordings now (shading#87): a press began.
+    pub fn republish(&self, live_tx: &watch::Sender<Arc<Aggregate>>) {
+        live_tx.send_modify(|current| {
+            let mut next = Aggregate::clone(current);
+            self.record.apply(&mut next, Moment::now(), Learn::Nobody);
+            *current = Arc::new(next);
+        });
+    }
+
+    /// The press on `cam` is over (shading#87), with the state its relay answered. `began` = it began to record on it. Both land in one
+    /// publish, so no view judges the camera by what it said before the press.
+    pub fn finish_record(
+        &self,
+        live_tx: &watch::Sender<Arc<Aggregate>>,
+        cam: &CameraConfig,
+        began: bool,
+        relay_state: Option<RelayState>,
+    ) {
+        if relay_state.is_some() {
+            self.note_write_done(&cam.id);
+        }
+        let says = relay_state.as_ref().and_then(|s| s.recording.as_ref());
+        let still_records = says.is_some_and(|r| r.is_recording());
+        live_tx.send_modify(|current| {
+            self.record.finish(&cam.id, began, still_records);
+            let (mut next, learn) = match relay_state {
+                Some(state) if self.power.is_on() => (
+                    aggregate_with_camera_update(current, cam, state),
+                    Learn::One(cam.id.as_str()),
+                ),
+                _ => (Aggregate::clone(current), Learn::Nobody),
+            };
+            self.record.apply(&mut next, Moment::now(), learn);
+            *current = Arc::new(next);
         });
     }
 
@@ -331,7 +396,10 @@ impl Aggregator {
             if !self.power.is_on() {
                 return;
             }
-            *current = Arc::new(aggregate_with_camera_update(current, cam, relay_state));
+            let mut next = aggregate_with_camera_update(current, cam, relay_state);
+            self.record
+                .apply(&mut next, Moment::now(), Learn::One(&cam.id));
+            *current = Arc::new(next);
         });
     }
 
@@ -404,7 +472,8 @@ impl Aggregator {
                     .registry
                     .view_for(&cam.address, now)
                     .or_else(|| self.registry.status(&cam.id, now));
-                camera_listed(cam, present.as_ref())
+                // shading#87: a camera that should record is never dropped from the page.
+                camera_listed(cam, present.as_ref()) || self.record.expects(&cam.id)
             })
             .collect();
         // Poll every relay CONCURRENTLY: /api/cameras latency is bounded by the SLOWEST relay
@@ -440,7 +509,9 @@ impl Aggregator {
             tls: self.tls_status(),
             off,
         };
-        (apply_tally(&agg, self.tally().as_ref()), polled_from)
+        let mut agg = apply_tally(&agg, self.tally().as_ref());
+        self.record.apply(&mut agg, Moment::now(), Learn::Nobody);
+        (agg, polled_from)
     }
 
     /// Reads one relay's `/api/state`, returning `None` if unreachable / malformed.
