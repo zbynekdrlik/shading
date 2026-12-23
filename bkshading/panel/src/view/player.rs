@@ -19,7 +19,7 @@ use wasm_bindgen_futures::JsFuture;
 use super::webcodecs::{self, object, Canvas2d, EncodedVideoChunk, VideoDecoder, VideoFrame};
 use super::Shown;
 use crate::behave::view::{
-    notice, Clock, Decoder, Drawn, Facts, Flow, Link, Recent, Step, MOST_WAITING, SILENT_MS,
+    is_silent, notice, Clock, Decoder, Drawn, Facts, Flow, Link, Recent, Step, MOST_WAITING,
     WORKS_AFTER,
 };
 use crate::store::conn::{reconnect_delay, socket_url};
@@ -46,6 +46,8 @@ pub struct Player {
     link: Link,
     /// When the last message came.
     heard: f64,
+    /// Questions about the clock since then.
+    unanswered: u32,
     attempts: u32,
     state: State,
     other_format: bool,
@@ -116,6 +118,7 @@ pub fn start(canvas: web_sys::HtmlCanvasElement, shown: Shown) {
         socket: None,
         link: Link::Connecting,
         heard: 0.0,
+        unanswered: 0,
         attempts: 0,
         state: State::Starting,
         other_format: false,
@@ -147,7 +150,7 @@ pub fn start(canvas: web_sys::HtmlCanvasElement, shown: Shown) {
 fn leave_a_silent_service(player: &Shared) {
     let socket = {
         let mut p = player.borrow_mut();
-        if p.link != Link::Open || perf_now() - p.heard < SILENT_MS {
+        if p.link != Link::Open || !is_silent(perf_now() - p.heard, p.unanswered) {
             return;
         }
         p.socket.take()
@@ -188,6 +191,7 @@ fn connect(player: &Shared) {
             leptos::logging::log!("[view] connected");
             p.link = Link::Open;
             p.heard = perf_now();
+            p.unanswered = 0;
             p.attempts = 0;
             p.ticks = 0;
         }
@@ -261,6 +265,7 @@ fn message(player: &Shared, bytes: &js_sys::Uint8Array, came: f64) {
     };
     let mut p = player.borrow_mut();
     p.heard = came;
+    p.unanswered = 0;
     match Message::decode(&all) {
         Ok(Message::Picture(head, stream)) => p.picture(player, &head, stream, bytes, came),
         Ok(Message::Status(state, detail)) => {
@@ -502,6 +507,7 @@ impl Player {
             && (self.ticks < CLOCK_EVERY || self.ticks.is_multiple_of(CLOCK_EVERY))
         {
             self.ask(Ask::Clock((perf_now() * 1000.0) as u64));
+            self.unanswered += 1;
         }
         self.ticks = self.ticks.wrapping_add(1);
         if self.shown.open.get_untracked() {

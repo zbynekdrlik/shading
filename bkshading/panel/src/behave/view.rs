@@ -11,9 +11,10 @@ use bkshading_picture::message::{PictureHead, State};
 pub const MOST_WAITING: usize = 8;
 /// No picture for so long is told, ms.
 pub const STALLED_MS: f64 = 1000.0;
-/// The clock is asked every 2 s; when nothing at all came for so long, the service is gone and its
-/// machine could not say so, ms.
-pub const SILENT_MS: f64 = 6000.0;
+/// Nothing at all came for so long, ms, ...
+const SILENT_MS: f64 = 6000.0;
+/// ... and so many questions about the clock have no answer.
+const UNANSWERED: u32 = 3;
 /// A hardware decoder that gave back so many pictures works: what failed before is forgotten.
 pub const WORKS_AFTER: u32 = 90;
 /// The numbers are of this many last pictures (3 s).
@@ -199,6 +200,12 @@ impl Recent {
     }
 }
 
+/// Whether the service is gone and its machine could not say so. A page in the background asks rarely,
+/// so the time alone says nothing.
+pub fn is_silent(heard_ago: f64, unanswered: u32) -> bool {
+    heard_ago >= SILENT_MS && unanswered >= UNANSWERED
+}
+
 /// How the page's socket stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Link {
@@ -373,6 +380,13 @@ mod tests {
         assert_eq!(n.delay, Some((18.0, 58.0)));
         assert_eq!((n.card_ms, n.way_ms, n.decode_ms), (10.0, Some(3.0), 5.0));
         assert!((n.per_second - 25.0).abs() < 1e-9 && (n.mbit - 25.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_service_is_silent_when_it_was_asked_and_time_went_by() {
+        assert!(is_silent(6000.0, 3));
+        assert!(!is_silent(5999.0, 24), "it was asked quickly");
+        assert!(!is_silent(60_000.0, 1), "a page in the background");
     }
 
     #[test]

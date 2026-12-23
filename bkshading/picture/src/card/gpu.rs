@@ -6,8 +6,10 @@ use card_share::vulkan::ash::{self, vk};
 use card_share::vulkan::{CardDevice, REQUIRED_EXTENSIONS};
 
 /// The first card of the machine that encodes, one of its own before one inside the processor: the
-/// switcher draws on such a card, and a share is only read on the card it is on. It is never destroyed: the crates that use it ask
-/// that it outlives everything made with it, and the program ends with it.
+/// switcher draws on such a card, and a share is only read on the card it is on.
+///
+/// It is never destroyed: the crates that use it ask that it outlives everything made with it, and
+/// the program ends with it.
 pub struct Gpu {
     pub(super) instance: ash::Instance,
     pub(super) physical: vk::PhysicalDevice,
