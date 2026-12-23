@@ -19,8 +19,8 @@ use wasm_bindgen_futures::JsFuture;
 use super::webcodecs::{self, object, Canvas2d, EncodedVideoChunk, VideoDecoder, VideoFrame};
 use super::Shown;
 use crate::behave::view::{
-    is_silent, notice, Clock, Decoder, Drawn, Facts, Flow, Link, Recent, Step, MOST_WAITING,
-    WORKS_AFTER,
+    is_silent, notice, Clock, Decoder, Drawn, Facts, Flow, Link, Recent, Step, CONNECT_MS,
+    MOST_WAITING, WORKS_AFTER,
 };
 use crate::store::conn::{reconnect_delay, socket_url};
 use crate::store::net::{fetch_within, perf_now};
@@ -44,7 +44,9 @@ pub struct Player {
 
     socket: Option<Socket>,
     link: Link,
-    /// When the last message came.
+    /// The socket is there and neither open nor closed yet.
+    trying: bool,
+    /// When the last message came, or the connection was begun.
     heard: f64,
     /// Questions about the clock since then.
     unanswered: u32,
@@ -117,6 +119,7 @@ pub fn start(canvas: web_sys::HtmlCanvasElement, shown: Shown) {
         shown,
         socket: None,
         link: Link::Connecting,
+        trying: false,
         heard: 0.0,
         unanswered: 0,
         attempts: 0,
@@ -140,22 +143,24 @@ pub fn start(canvas: web_sys::HtmlCanvasElement, shown: Shown) {
     set_interval(
         move || {
             player.borrow_mut().tick();
-            leave_a_silent_service(&player);
+            leave_a_dead_connection(&player);
         },
         Duration::from_millis(TICK_MS),
     );
 }
 
 /// The browser itself notices only after minutes that the other machine is gone.
-fn leave_a_silent_service(player: &Shared) {
+fn leave_a_dead_connection(player: &Shared) {
     let socket = {
         let mut p = player.borrow_mut();
-        if p.link != Link::Open || !is_silent(perf_now() - p.heard, p.unanswered) {
+        let ago = perf_now() - p.heard;
+        let gone = p.link == Link::Open && is_silent(ago, p.unanswered);
+        if !gone && !(p.trying && ago >= CONNECT_MS) {
             return;
         }
         p.socket.take()
     };
-    leptos::logging::log!("[view] the service is silent");
+    leptos::logging::log!("[view] no answer from the service");
     if let Some(Socket { ws, .. }) = &socket {
         // its close would come as late, and this page does not wait for it
         ws.set_onopen(None);
@@ -190,6 +195,7 @@ fn connect(player: &Shared) {
             let mut p = player.borrow_mut();
             leptos::logging::log!("[view] connected");
             p.link = Link::Open;
+            p.trying = false;
             p.heard = perf_now();
             p.unanswered = 0;
             p.attempts = 0;
@@ -212,7 +218,10 @@ fn connect(player: &Shared) {
     ws.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
     ws.set_onclose(Some(on_close.as_ref().unchecked_ref()));
     // the one before has closed, so nothing of it calls any more
-    player.borrow_mut().socket = Some(Socket {
+    let mut p = player.borrow_mut();
+    p.trying = true;
+    p.heard = perf_now();
+    p.socket = Some(Socket {
         ws,
         _on_open: on_open,
         _on_message: on_message,
@@ -225,6 +234,7 @@ fn closed(player: &Shared) {
     leptos::logging::log!("[view] not connected");
     let was_open = {
         let mut p = player.borrow_mut();
+        p.trying = false;
         p.stop_decoder();
         std::mem::replace(&mut p.link, Link::Lost) == Link::Open
     };

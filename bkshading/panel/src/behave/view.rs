@@ -15,6 +15,9 @@ pub const STALLED_MS: f64 = 1000.0;
 const SILENT_MS: f64 = 6000.0;
 /// ... and so many questions about the clock have no answer.
 const UNANSWERED: u32 = 3;
+/// A connection not made within so long is tried anew, ms: the machine was dark when it was begun,
+/// and the browser would hold on to it long after the machine is back.
+pub const CONNECT_MS: f64 = 5000.0;
 /// A hardware decoder that gave back so many pictures works: what failed before is forgotten.
 pub const WORKS_AFTER: u32 = 90;
 /// The numbers are of this many last pictures (3 s).

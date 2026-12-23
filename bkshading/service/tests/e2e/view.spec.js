@@ -1,6 +1,7 @@
 // @ts-check
 // The page /view (shading#82) with a real H.264 stream through the real service. In Google Chrome:
 // Playwright's own Chromium has no H.264 decoder.
+const net = require("net");
 const { test, expect } = require("@playwright/test");
 const { consoleGate } = require("./next-helpers");
 const { VIEW, playFilm, shownNumber } = require("./view-helpers");
@@ -63,7 +64,8 @@ test("goes on by itself when the program or the service was away", async ({ page
   await page.routeWebSocket(/\/api\/view\/ws$/, (ws) => {
     const service = ws.connectToServer();
     service.onMessage((message) => (lose > 0 ? lose-- : ws.send(message)));
-    sockets.push(ws);
+    // the third is the one after the silence, and it gets everything
+    if (sockets.push(ws) === 3) lose = 0;
   });
   await page.goto(`${VIEW}/view?stats`);
   await expectMoving(page);
@@ -93,7 +95,6 @@ test("goes on by itself when the program or the service was away", async ({ page
   lose = Infinity;
   await expect(page.getByTestId("view-notice")).toHaveAttribute("data-why", "stalled");
   await expect.poll(() => sockets.length, { timeout: 15000 }).toBe(3);
-  lose = 0;
   await expectMoving(page);
 
   film.assertPlays();
@@ -123,4 +124,59 @@ test("goes over to the software decoder when the hardware one fails", async ({ p
   expect(await page.evaluate(() => window.brokenDecoders)).toBe(2);
   film.assertPlays();
   gate.assertClean();
+});
+
+test("starts a decoder anew that does not keep up", async ({ page }) => {
+  const gate = consoleGate(page);
+  // the first decoder takes the pictures and gives none back
+  await page.addInitScript(() => {
+    const Real = window.VideoDecoder;
+    window.decoders = 0;
+    window.VideoDecoder = class extends Real {
+      constructor(init) {
+        super(init);
+        this.stuck = ++window.decoders === 1;
+      }
+      decode(chunk) {
+        if (!this.stuck) super.decode(chunk);
+      }
+    };
+  });
+  await page.goto(`${VIEW}/view?stats`);
+  await expect.poll(() => page.evaluate(() => window.decoders)).toBeGreaterThan(1);
+  await expectMoving(page);
+  const lost = async () => Number(await page.getByTestId("view-lost").innerText());
+  await expect.poll(lost).toBeGreaterThan(8);
+  film.assertPlays();
+  gate.assertClean();
+});
+
+test("gives up a connection that is never answered", async ({ page }) => {
+  const gate = consoleGate(page);
+  const held = [];
+  const mute = net.createServer((socket) => held.push(socket.on("error", () => {})));
+  await new Promise((resolve) => mute.listen(0, "127.0.0.1", () => resolve(null)));
+  try {
+    const { port } = /** @type {net.AddressInfo} */ (mute.address());
+    await page.addInitScript((port) => {
+      const Real = window.WebSocket;
+      let first = true;
+      window.WebSocket = class extends Real {
+        constructor(url) {
+          super(first ? `ws://127.0.0.1:${port}/` : url);
+          first = false;
+        }
+      };
+    }, port);
+    await page.goto(`${VIEW}/view`);
+    await expect.poll(() => held.length).toBe(1);
+    await expect(page.getByTestId("view-notice")).toHaveCount(0, { timeout: 15000 });
+    await expectMoving(page);
+  } finally {
+    held.forEach((socket) => socket.destroy());
+    mute.close();
+  }
+  film.assertPlays();
+  // the browser's own line about the connection that was given up, and nothing else
+  expect(gate.problems).toEqual([expect.stringContaining("closed before the connection is established")]);
 });
