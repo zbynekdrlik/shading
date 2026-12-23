@@ -22,6 +22,7 @@ test.beforeEach(async ({ page, request }) => {
   await neutraliseServiceWorker(page);
   for (const url of Object.values(STUBS)) await request.post(`${url}/__reset`);
   await request.delete(`${SVC}/api/skin/reference`);
+  await request.put(`${SVC}/api/cameras/cam1/grade`, { data: { mode: "off" } });
 });
 
 test.afterEach(stopPlaying);
@@ -240,5 +241,105 @@ test("on a phone it fits without sideways scrolling and no text moves the button
   await status(page, "proposal");
   expect(await place()).toEqual(start);
   await page.screenshot({ path: info.outputPath("skin-phone.png") });
+  gate.assertClean();
+});
+
+test("the sheet shows the camera's picture with a square round the measured face, which goes with the face and with the picture, console clean (shading#85)", async ({ page, request }, info) => {
+  const gate = consoleGate(page);
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await setBalance(request, "cam1", 4500, 0);
+  const light = play(request);
+  await open(page, "cam1");
+  const view = role(page, "skin-view");
+  const face = role(page, "skin-face");
+  // On the sheet, and only there.
+  await expect(view.locator('[data-role="preview-img"]')).toHaveClass(/ready/, { timeout: 10000 });
+  await expect(face).toBeVisible({ timeout: 20000 });
+  await expect(block(page, "cam1").locator('[data-role="skin-face"]')).toHaveCount(0);
+  // Read off the portrait by eye: the face goes from 515 to 695 and from the brows at 185 to the chin at
+  // 420 of 960 x 540; the detector's box takes little of the forehead.
+  const inPicture = async () => {
+    const [p, f] = [await view.boundingBox(), await face.boundingBox()];
+    if (!p || !f) return null;
+    const part = (v, whole) => v / whole;
+    return {
+      x: part(f.x + f.width / 2 - p.x, p.width), y: part(f.y + f.height / 2 - p.y, p.height),
+      width: part(f.width, p.width), height: part(f.height, p.height), shape: p.width / p.height,
+    };
+  };
+  await expect(async () => {
+    const at = await inPicture();
+    expect(at).not.toBeNull();
+    expect(Math.abs(at.x - 0.63)).toBeLessThan(0.03);
+    expect(Math.abs(at.y - 0.53)).toBeLessThan(0.05);
+    expect(Math.abs(at.width - 0.19)).toBeLessThan(0.05);
+    expect(Math.abs(at.height - 0.43)).toBeLessThan(0.08);
+    expect(Math.abs(at.shape - 16 / 9)).toBeLessThan(0.02);
+  }).toPass({ timeout: 10000 });
+
+  // The sheet fits, the buttons are in reach, in both themes and on every screen.
+  const root = page.locator("html");
+  for (const [name, width, height] of [["1920", 1920, 1080], ["1280", 1280, 800], ["tablet", 1024, 768], ["upright", 768, 1024], ["phone", 390, 844], ["small", 360, 740]]) {
+    await page.setViewportSize({ width, height });
+    await status(page, "good");
+    await expect(face).toBeVisible();
+    const fits = await role(page, "skin").evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      const inner = [...el.querySelectorAll('.sbody > :not([hidden]), .sscope > *, [data-role="skin-advice"]')].map((c) => c.getBoundingClientRect());
+      const [pic, scope, say] = [".sview", ".sscope", ".ssay:not([hidden])"].map((s) => el.querySelector(s).getBoundingClientRect());
+      const over = (a, b) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
+      const undo = el.querySelector('[data-role="skin-undo"]').getBoundingClientRect();
+      return {
+        sideways: el.scrollWidth - el.clientWidth,
+        out: inner.filter((r) => r.right > box.right + 0.5 || r.left < box.left - 0.5).length,
+        over: [over(pic, scope), over(pic, say), over(scope, say)],
+        picture: pic.width > 150,
+        undo: undo.top >= box.top && undo.bottom <= window.innerHeight,
+      };
+    });
+    expect({ name, ...fits }).toEqual({ name, sideways: 0, out: 0, over: [false, false, false], picture: true, undo: true });
+    for (const theme of ["dark", "light"]) {
+      await root.evaluate((el, t) => el.setAttribute("data-mode", t), theme);
+      await role(page, "skin").screenshot({ path: info.outputPath(`skin-view-${name}-${theme}.png`) });
+    }
+  }
+
+  // The face goes, and its square with it; the picture stays and nothing moves.
+  const before = await view.boundingBox();
+  light.cam1 = [0, 0, 0];
+  await status(page, "no-face");
+  await expect(face).toHaveCount(0);
+  await expect(view.locator('[data-role="preview-img"]')).toHaveClass(/ready/);
+  light.cam1 = [1, 1, 1];
+  await expect(face).toBeVisible({ timeout: 20000 });
+  // Without a picture there is the placeholder in the same place, and no square on it.
+  await page.route("**/preview.jpg", (route) => route.fulfill({ status: 204 }));
+  await expect(view.locator('[data-role="preview-placeholder"]')).toBeVisible({ timeout: 10000 });
+  await expect(face).toBeHidden();
+  expect(await view.boundingBox()).toEqual(before);
+  await page.unroute("**/preview.jpg");
+  await expect(face).toBeVisible({ timeout: 20000 });
+
+  // The grader measures the same face.
+  await role(page, "grade-mode-propose").click();
+  await expect(role(page, "grade-headline")).toBeVisible();
+  // Longer than the helper's last question keeps the camera measured and its square alive.
+  await page.waitForTimeout(9000);
+  await expect(face).toBeVisible();
+  for (const [name, width, height] of [["tablet", 1024, 768], ["phone", 390, 844]]) {
+    await page.setViewportSize({ width, height });
+    await expect(face).toBeVisible();
+    const fits = await role(page, "skin").evaluate((el) => {
+      const [pic, say] = [".sview", ".gsay"].map((s) => el.querySelector(s).getBoundingClientRect());
+      const text = el.querySelector(".gsay");
+      const apply = el.querySelector('[data-role="grade-apply"]').getBoundingClientRect();
+      return {
+        sideways: el.scrollWidth - el.clientWidth, cut: text.scrollHeight - text.clientHeight,
+        over: say.left < pic.right - 0.5 && say.top < pic.bottom - 0.5, apply: apply.bottom <= window.innerHeight,
+      };
+    });
+    expect({ name, ...fits }).toEqual({ name, sideways: 0, cut: 0, over: false, apply: true });
+    await role(page, "skin").screenshot({ path: info.outputPath(`skin-grade-${name}.png`) });
+  }
   gate.assertClean();
 });

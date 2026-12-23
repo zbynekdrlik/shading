@@ -164,9 +164,15 @@ async fn load(id: String, frame: Frame, live: Signal<bool>, busy: RwSignal<bool>
     busy.try_set(false);
 }
 
-/// A block's preview area.
+/// A block's preview area. `children` lie over the picture, `.ready ~` in the CSS hides them
+/// without one.
 #[component]
-pub fn Preview(id: String, live: Signal<bool>, busy: RwSignal<bool>) -> impl IntoView {
+pub fn Preview(
+    id: String,
+    live: Signal<bool>,
+    busy: RwSignal<bool>,
+    #[prop(optional)] children: Option<Children>,
+) -> impl IntoView {
     let store = expect_context::<Store>();
     let img = NodeRef::<html::Img>::new();
     let frame = Frame {
@@ -220,6 +226,7 @@ pub fn Preview(id: String, live: Signal<bool>, busy: RwSignal<bool>) -> impl Int
                 on:load=move |_| frame.loaded()
                 on:error=move |_| frame.placeholder()
             />
+            {children.map(|c| c())}
             // The view's closures read with `try_`: one can still run while the block is removed.
             <div class="none" data-role="preview-placeholder" hidden=move || frame.ready.try_get().unwrap_or(false)>
                 {move || placeholder_text(frame.seen.try_get().unwrap_or(false))}

@@ -1,8 +1,9 @@
 //! shading#85: the skin helper's wire shape as `docs/CONTRACT.md` writes it, and its colour maths.
 
+use bkshading_proto::grade::GradeReport;
 use bkshading_proto::skin::{
-    cb_cr_of, hue_past, SkinColor, SkinProposal, SkinReading, SkinReference, SkinReport,
-    SkinStatus, WhiteBalance,
+    cb_cr_of, hue_past, FaceBox, FaceSource, SkinColor, SkinProposal, SkinReading, SkinReference,
+    SkinReport, SkinStatus, WhiteBalance,
 };
 use serde_json::json;
 
@@ -34,6 +35,13 @@ fn the_report_has_the_contract_s_shape_and_leaves_out_what_it_does_not_know() {
             color,
             saved_at_ms: 7,
         }),
+        faces: Some(FaceSource::Autofocus),
+        face: Some(FaceBox {
+            x: 0.25,
+            y: 0.5,
+            width: 0.125,
+            height: 0.25,
+        }),
     };
     let wire = json!({
         "status": "proposal",
@@ -41,6 +49,8 @@ fn the_report_has_the_contract_s_shape_and_leaves_out_what_it_does_not_know() {
         "target": {"hue": 140.5, "saturation": 0.25},
         "proposal": {"from": {"kelvin": 5600, "tint": 0}, "to": {"kelvin": 4700, "tint": 6}},
         "reference": {"camera": "cam1", "hue": 140.5, "saturation": 0.25, "savedAtMs": 7},
+        "faces": "autofocus",
+        "face": {"x": 0.25, "y": 0.5, "width": 0.125, "height": 0.25},
     });
     assert_eq!(serde_json::to_value(&report).unwrap(), wire);
     assert_eq!(serde_json::from_value::<SkinReport>(wire).unwrap(), report);
@@ -84,4 +94,18 @@ fn a_colour_survives_the_way_to_rgb_and_the_exposure_does_not_change_it() {
 fn the_angle_between_hues_goes_the_short_way_round() {
     assert_eq!(hue_past(10.0, 350.0), 20.0);
     assert_eq!(hue_past(350.0, 10.0), -20.0);
+}
+
+#[test]
+fn the_grader_s_report_names_who_found_the_face_too() {
+    let wire = |faces: &str| {
+        json!({"mode": "auto", "look": "natural", "strength": 100, "status": "in-look",
+               "onAir": null, "corrector": null, "faces": faces,
+               "face": {"x": 0.0, "y": 0.5, "width": 0.25, "height": 0.5}, "log": []})
+    };
+    let read = |v| serde_json::from_value::<GradeReport>(v).unwrap();
+    let report = read(wire("own"));
+    assert_eq!(report.faces, Some(FaceSource::Own));
+    assert_eq!(serde_json::to_value(&report).unwrap(), wire("own"));
+    assert_eq!(read(wire("a-new-one")).faces, Some(FaceSource::Unknown));
 }

@@ -178,6 +178,8 @@ async fn main() -> Result<()> {
     let previews = bkshading::preview::start_all(&config);
     // An off service never connects a preview receiver (shading#54).
     power.apply_to_previews(&previews);
+    // shading#90: the faces of the cameras whose autofocus finds them anyway.
+    bkshading::skin::autofocus::start(&config.cameras, &previews)?;
     let preview_workers = config
         .cameras
         .iter()

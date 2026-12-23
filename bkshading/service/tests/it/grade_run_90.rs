@@ -31,7 +31,7 @@ use bkshading_proto::grade::{
     GradeEvent, GradeMode, GradeRefusal, GradeReport, GradeStatus, Picture,
 };
 use bkshading_proto::rig::PowerState;
-use bkshading_proto::skin::{SkinColor, SkinReading};
+use bkshading_proto::skin::{FaceSource, SkinColor, SkinReading};
 use bkshading_proto::wire::{RelayState, SetRequest};
 use serde_json::{json, Value};
 
@@ -383,6 +383,8 @@ async fn automatic_writes_small_steps_of_white_balance_and_the_corrector_and_log
     // With no tally the camera counts as on air, and the panel says that nobody knows.
     let report = rig.report().await;
     assert!(report.on_air.is_none() && report.corrector == Some(true));
+    let faces = bkshading::grade::run::report(&rig.state, "cam1", rig.now).faces;
+    assert_eq!(faces, Some(FaceSource::Own));
     assert_eq!(report.status, GradeStatus::Correcting);
     let steps: Vec<_> = report
         .log

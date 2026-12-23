@@ -716,6 +716,24 @@ dialog.presets .presults li[data-outcome="failed"] { color: var(--bad-text); }
 .skin .sdo .sapply { min-height: 56px; min-width: 150px; font-size: 18px; border-color: var(--accent); }
 .skin .sref { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 8px 12px; border-radius: 12px; background: var(--row); }
 .skin .sref span { flex: 1; min-width: 0; font-size: 14px; color: var(--label); }
+/* The camera's picture with the measured face (a second behind it, so it glides). */
+.skin .sbody.pic { grid-template: "view scope say do" / 300px auto minmax(0, 1fr) auto; }
+.skin .pic .sview { grid-area: view; --s: 1px; min-width: 0; border-radius: 10px; overflow: hidden; }
+.skin .pic .sscope { grid-area: scope; }
+.skin .pic .ssay { grid-area: say; }
+.skin .pic .ssay:not(.gsay) { min-height: 190px; }
+.skin .pic .sdo { grid-area: do; }
+.sface {
+    display: none; position: absolute; border: 2px solid #ffe14d; border-radius: 4px;
+    box-shadow: 0 0 0 1px #000, inset 0 0 0 1px #000; pointer-events: none;
+    transition: left 0.3s, top 0.3s, width 0.3s, height 0.3s;
+}
+.prev .preview-img.ready ~ .sface { display: block; }
+@media (prefers-reduced-motion: reduce) { .sface { transition: none; } }
+/* Narrower, the text would need more lines than its place has and move the buttons. */
+@media (max-width: 1100px) {
+    .skin .sbody.pic { grid-template: "view say" "scope do" / 300px minmax(0, 1fr); }
+}
 /* shading#90: the automatic grader in the same sheet. */
 .farby[data-grade="runs"] { border-color: var(--ok); color: var(--ok); }
 .farby[data-grade="waits"] { border-color: var(--warn-text); color: var(--warn-text); }
@@ -754,6 +772,13 @@ dialog.presets .presults li[data-outcome="failed"] { color: var(--bad-text); }
     .skin .sbody { grid-template-columns: minmax(0, 1fr); gap: 10px; }
     .skin .sscope { justify-content: center; }
     .skin .sdisc { width: 104px; }
+    /* The picture and the scope side by side, so the buttons stay in reach. */
+    .skin .sbody.pic { grid-template: "view scope" "say say" "do do" / minmax(0, 1fr) auto; }
+    .skin .pic .sscope { gap: 8px; }
+    .skin .pic .sdisc { width: 84px; }
+    .skin .pic .sswatch { grid-template-columns: 44px; gap: 2px; text-align: center; }
+    .skin .pic .sswatch span { height: 26px; }
+    .skin .pic .ssay:not(.gsay) { min-height: 156px; }
     .skin .ssay { min-height: 156px; }
     .skin .sdo { grid-template-columns: 1fr 1fr; }
     .skin .sdo .sapply { min-width: 0; }

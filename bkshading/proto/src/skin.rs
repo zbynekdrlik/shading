@@ -139,6 +139,29 @@ pub struct SkinReference {
     pub saved_at_ms: u64,
 }
 
+/// Where the face is, in parts of the picture (0 to 1): `x`, `y` is the top left corner, cut at the
+/// picture's edges.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct FaceBox {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// Who found the face that was read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FaceSource {
+    /// The autofocus service on the camera.
+    Autofocus,
+    /// The shading service's own detector.
+    Own,
+    /// A word this reader does not know. Never sent.
+    #[serde(other)]
+    Unknown,
+}
+
 /// `GET /api/cameras/<id>/skin`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SkinReport {
@@ -152,6 +175,12 @@ pub struct SkinReport {
     pub proposal: Option<SkinProposal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference: Option<SkinReference>,
+    /// `None` = nothing was measured in the last seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub faces: Option<FaceSource>,
+    /// The face of the last measurement, also when its skin could not be read; `None` without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub face: Option<FaceBox>,
 }
 
 impl SkinReport {
@@ -163,6 +192,8 @@ impl SkinReport {
             target: None,
             proposal: None,
             reference: None,
+            faces: None,
+            face: None,
         }
     }
 }

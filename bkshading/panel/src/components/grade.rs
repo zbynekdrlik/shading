@@ -5,6 +5,7 @@
 use bkshading_proto::grade::{
     GradeMode, GradePress, GradePut, GradeReport, LookView, MAX_LOOK_NAME,
 };
+use bkshading_proto::skin::FaceBox;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
@@ -31,6 +32,14 @@ pub struct Grading {
     /// A press that waits for "yes, although it is in program", and the question.
     pending: RwSignal<Option<(&'static str, GradePress, &'static str)>>,
     asking: StoredValue<bool>,
+}
+
+/// Takes the square off a report that is no longer true.
+pub fn forget_face<R: Send + Sync + 'static>(
+    report: RwSignal<Option<R>>,
+    face: fn(&mut R) -> &mut Option<FaceBox>,
+) {
+    report.maybe_update(|r| r.as_mut().is_some_and(|r| face(r).take().is_some()));
 }
 
 impl Grading {
@@ -75,8 +84,11 @@ impl Grading {
                 return;
             }
             // While a press is under way its own answer is the newer one.
-            if let (Ok(r), false) = (got, self.busy.get_untracked()) {
-                self.show(r);
+            match got {
+                Ok(r) if !self.busy.get_untracked() => self.show(r),
+                Ok(_) => {}
+                // Nobody knows where the face is now.
+                Err(_) => forget_face(self.report, |r| &mut r.face),
             }
         });
     }
