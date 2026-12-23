@@ -414,6 +414,35 @@ async fn off_air_it_goes_there_in_one_step() {
     assert_eq!(writes[0]["color"]["saturation"], 1.1);
 }
 
+/// shading#100: the camera was switched off and on. Its neutral corrector is no change by hand.
+#[tokio::test]
+async fn a_power_cycle_does_not_pause_it() {
+    let mut rig = Rig::new(4500, true, TALLY, Grader::default()).await;
+    rig.in_program(2);
+    rig.set(json!({ "mode": "auto" })).await;
+    rig.run(14).await;
+    rig.poll().await;
+    let tuned = rig.relay.state.lock().unwrap().color;
+    let keep = |rig: &Rig| {
+        let (agg, live) = (rig.state.agg.clone(), rig.state.live_tx.clone());
+        let (cam, now) = (rig.cam.clone(), rig.now);
+        async move { bkshading::keep::tick(&agg, &live, &cam, now).await }
+    };
+    rig.now += bkshading::keep::QUIET_MS + 1_000;
+    keep(&rig).await;
+    rig.relay.state.lock().unwrap().color = camera(4500, true).color;
+    rig.poll().await;
+    for _ in 0..6 {
+        rig.run(1).await;
+        assert!(rig.report().await.paused_by.is_empty());
+        keep(&rig).await;
+    }
+    let now = rig.relay.state.lock().unwrap().color;
+    assert_eq!(now.unwrap().saturation, tuned.unwrap().saturation);
+    rig.run(3).await;
+    assert!(rig.report().await.paused_by.is_empty());
+}
+
 #[tokio::test]
 async fn a_hand_change_from_anywhere_pauses_it_until_somebody_resumes() {
     // At the camera itself, on the panel or a Stream Deck, by a preset, and the codec switch.

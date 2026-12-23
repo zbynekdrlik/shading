@@ -1,0 +1,199 @@
+//! shading#100: a camera that was switched off comes back with its corrector at rest; the service
+//! gives it its last colours, and only then. Against the fake relay that keeps what is written.
+
+use std::sync::Arc;
+
+use bkshading::aggregator::Aggregator;
+use bkshading::config::ServiceConfig;
+use bkshading::keep::{tick, ColorKeep, QUIET_MS, SETTLE_MS, TRIES};
+use bkshading::preview::store::{wall_clock_ms, PreviewStore};
+use bkshading_proto::color::{ColorSet, ColorState};
+use bkshading_proto::wire::{Aggregate, SetRequest};
+use tokio::sync::watch;
+
+use crate::grade_run_90::Relay;
+
+struct Rig {
+    relay: Relay,
+    config: ServiceConfig,
+    agg: Aggregator,
+    live: watch::Sender<Arc<Aggregate>>,
+    previews: PreviewStore,
+    now: u64,
+}
+
+impl Rig {
+    async fn new(keep: ColorKeep) -> Rig {
+        let (relay, address) = Relay::serve(4700, true).await;
+        relay.state.lock().unwrap().camera = Some("Pocket 6K".into());
+        let toml = format!(
+            "bind = \"127.0.0.1:0\"\n[[camera]]\nid = \"cam1\"\nlabel = \"Cam 1\"\n\
+             transport = \"cambox-relay\"\naddress = \"{address}\"\n"
+        );
+        let config = ServiceConfig::from_toml_str(&toml).unwrap();
+        let agg = Aggregator::new("test").unwrap().with_keep(keep);
+        let previews = PreviewStore::on_demand(10_000);
+        let first = agg.snapshot(&config, &previews).await;
+        Rig {
+            relay,
+            config,
+            agg,
+            live: watch::channel(Arc::new(first)).0,
+            previews,
+            now: wall_clock_ms(),
+        }
+    }
+
+    /// `ms` of the service, a look and a poll of the relay every second.
+    async fn run(&mut self, ms: u64) {
+        for _ in 0..ms / 1_000 {
+            self.now += 1_000;
+            let next = self.agg.snapshot(&self.config, &self.previews).await;
+            self.live.send_replace(Arc::new(next));
+            tick(&self.agg, &self.live, &self.config.cameras[0], self.now).await;
+        }
+    }
+
+    /// A press in the panel.
+    async fn press(&mut self, color: ColorSet) {
+        let request = SetRequest {
+            color: Some(Box::new(color)),
+            ..SetRequest::default()
+        };
+        let _ = self
+            .agg
+            .forward_set(&self.config.cameras[0], &request)
+            .await;
+    }
+
+    fn color(&self) -> ColorState {
+        self.relay.state.lock().unwrap().color.unwrap()
+    }
+
+    fn turn(&self, f: impl FnOnce(&mut ColorState)) {
+        f(self.relay.state.lock().unwrap().color.as_mut().unwrap());
+    }
+
+    /// The corrector as after a power cycle.
+    fn lose(&self) {
+        self.turn(|c| {
+            c.saturation = Some(1.0);
+            c.gamma.as_mut().unwrap().luma = 0.0;
+        });
+    }
+
+    /// The colours of a look, set outside the panel.
+    fn tune(&self) {
+        self.turn(|c| {
+            c.saturation = Some(1.2);
+            c.gamma.as_mut().unwrap().luma = -0.05;
+        });
+    }
+
+    fn tuned(&self) -> bool {
+        let c = self.color();
+        c.saturation == Some(1.2) && c.gamma.unwrap().luma == -0.05
+    }
+}
+
+#[tokio::test]
+async fn a_camera_back_from_a_power_cycle_gets_its_colours_and_only_them() {
+    let mut rig = Rig::new(ColorKeep::default()).await;
+    rig.tune();
+    rig.run(3_000).await;
+    assert_eq!(rig.relay.written(), 0);
+    rig.lose();
+    rig.run(SETTLE_MS - 1_000).await;
+    assert_eq!(rig.relay.written(), 0, "a camera may still be starting");
+    rig.run(3_000).await;
+    assert!(rig.tuned(), "{:?}", rig.color());
+    let writes = rig.relay.writes.lock().unwrap().clone();
+    assert_eq!(writes.len(), 1);
+    let given = writes[0].as_object().unwrap().iter();
+    let given: Vec<_> = given.filter(|(_, v)| !v.is_null()).collect();
+    assert!(given.len() == 1 && given[0].0 == "color", "{given:?}");
+}
+
+#[tokio::test]
+async fn it_knows_them_after_its_own_restart_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("colors.json");
+    let doc = serde_json::json!({ "cam1": { "camera": "Pocket 6K",
+        "color": { "saturation": 1.2, "gamma": { "luma": -0.05 } } } });
+    std::fs::write(&path, doc.to_string()).unwrap();
+    let mut rig = Rig::new(ColorKeep::open(Some(path))).await;
+    rig.run(6_000).await;
+    assert!(rig.tuned(), "{:?}", rig.color());
+}
+
+#[tokio::test]
+async fn the_file_follows_what_the_camera_has() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("colors.json");
+    let keep = ColorKeep::open(Some(path.clone()));
+    let mut rig = Rig::new(keep.clone()).await;
+    rig.tune();
+    rig.run(1_000).await;
+    keep.save();
+    let again = ColorKeep::open(Some(path)).kept("cam1").unwrap();
+    assert_eq!(again.camera.as_deref(), Some("Pocket 6K"));
+    assert_eq!(again.color.saturation, Some(1.2));
+}
+
+#[tokio::test]
+async fn a_reset_in_the_panel_stays_a_reset() {
+    let mut rig = Rig::new(ColorKeep::default()).await;
+    rig.tune();
+    rig.run(2_000).await;
+    rig.press(ColorSet {
+        reset: true,
+        ..ColorSet::neutral()
+    })
+    .await;
+    rig.run(QUIET_MS + SETTLE_MS + 5_000).await;
+    assert_eq!(rig.relay.written(), 1);
+    assert_eq!(rig.color().saturation, Some(1.0));
+}
+
+#[tokio::test]
+async fn another_body_does_not_get_them() {
+    let mut rig = Rig::new(ColorKeep::default()).await;
+    rig.tune();
+    rig.run(2_000).await;
+    rig.lose();
+    rig.relay.state.lock().unwrap().camera = Some("Pocket 4K".into());
+    rig.run(10_000).await;
+    assert_eq!(rig.relay.written(), 0);
+}
+
+#[tokio::test]
+async fn a_camera_that_does_not_take_them_is_left_alone_until_it_was_away() {
+    let mut rig = Rig::new(ColorKeep::default()).await;
+    rig.tune();
+    rig.run(2_000).await;
+    rig.lose();
+    *rig.relay.broken.lock().unwrap() = true;
+    rig.run(QUIET_MS * 6).await;
+    assert_eq!(rig.relay.written(), usize::from(TRIES));
+    *rig.relay.broken.lock().unwrap() = false;
+    rig.relay.state.lock().unwrap().online = false;
+    rig.run(2_000).await;
+    rig.relay.state.lock().unwrap().online = true;
+    rig.run(QUIET_MS).await;
+    assert!(rig.tuned(), "{:?}", rig.color());
+}
+
+#[tokio::test]
+async fn a_failed_press_is_not_made_up_for_later() {
+    let mut rig = Rig::new(ColorKeep::default()).await;
+    rig.run(2_000).await;
+    *rig.relay.broken.lock().unwrap() = true;
+    rig.press(ColorSet {
+        saturation: Some(1.4),
+        ..ColorSet::default()
+    })
+    .await;
+    *rig.relay.broken.lock().unwrap() = false;
+    rig.run(QUIET_MS + 10_000).await;
+    assert_eq!(rig.relay.written(), 1);
+}

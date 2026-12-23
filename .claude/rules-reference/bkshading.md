@@ -1003,6 +1003,9 @@ goes onto one camera, all, or the cameras selected on the cards, each camera get
 - **The corrector acts only with a `BRaw:*` codec** (cam5, 22.12.2026); with ProRes the camera takes
   and reads back every value and the picture stays the same. "The write landed" proves nothing about
   the picture: look at `color.active`.
+- **A power cycle empties the corrector**, kelvin and tint stay (cam3, 23.12.2026). `service/src/keep.rs` gives
+  the last colours back since v0.2.52 (shading#100), so neutral wheels set past the service (curl to a relay or
+  the camera) do not stay: reset them through the service.
 - The switch of the codec disturbs the HDMI output for a few frames, so it is only ever the
   operator's own press (`POST …/raw-codec`), never a side effect of a colour write.
 - The panel's wheels are deliberately slow (owner, 23.12.2026): a rim of 0.1 or 0.2, the point at half

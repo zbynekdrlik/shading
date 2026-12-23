@@ -24,6 +24,7 @@ use bkshading_proto::wire::{
 use bkshading_proto::wire::{NotAppliedReason, CAMERA_STATUS_HEADER, NOT_APPLIED_REASON_HEADER};
 
 use crate::config::{CameraConfig, ServiceConfig};
+use crate::keep::ColorKeep;
 use crate::power::ServicePower;
 use crate::preview::store::{wall_clock_ms, PreviewStore};
 use crate::record::{Learn, Moment, RecordBook};
@@ -250,6 +251,8 @@ pub struct Aggregator {
     record: Arc<RecordBook>,
     /// The venue's settings (shading#98): the shutter each camera is checked against.
     settings: SettingsStore,
+    /// Each camera's last colours (shading#100).
+    keep: ColorKeep,
 }
 
 impl Aggregator {
@@ -283,6 +286,7 @@ impl Aggregator {
             power: Arc::new(ServicePower::default()),
             record: Arc::new(RecordBook::default()),
             settings: SettingsStore::default(),
+            keep: ColorKeep::default(),
         })
     }
 
@@ -310,6 +314,16 @@ impl Aggregator {
 
     pub fn settings(&self) -> &SettingsStore {
         &self.settings
+    }
+
+    /// This aggregator with the cameras' kept colours (shading#100).
+    pub fn with_keep(mut self, keep: ColorKeep) -> Self {
+        self.keep = keep;
+        self
+    }
+
+    pub fn keep(&self) -> &ColorKeep {
+        &self.keep
     }
 
     /// The last step of every view before it is published: what the service itself holds against
@@ -577,6 +591,22 @@ impl Aggregator {
     /// immediate confirmation to the panel. A 202 queued write (or a body without `state`) yields
     /// `Ok(None)` — no immediate state; the pump's next snapshot / burst-close read covers it.
     pub async fn forward_set(
+        &self,
+        cam: &CameraConfig,
+        req: &SetRequest,
+    ) -> anyhow::Result<Option<RelayState>> {
+        let Some(color) = &req.color else {
+            return self.send_set(cam, req).await;
+        };
+        let before = self.keep.asked(&cam.id, color, wall_clock_ms());
+        let result = self.send_set(cam, req).await;
+        if result.is_err() {
+            self.keep.failed(&cam.id, before);
+        }
+        result
+    }
+
+    async fn send_set(
         &self,
         cam: &CameraConfig,
         req: &SetRequest,

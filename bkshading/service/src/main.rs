@@ -100,6 +100,11 @@ struct Args {
     #[arg(long, value_name = "FILE")]
     settings_file: Option<PathBuf>,
 
+    /// Each camera's last colours (shading#100, JSON). Default: `bkshading-colors.json` next to
+    /// `--layout-file`, else next to `--config`; with none of the three they live in memory only.
+    #[arg(long, value_name = "FILE")]
+    colors_file: Option<PathBuf>,
+
     /// mediabox's machine identity file (shading#54): when it is there it names the machine in
     /// `GET /api/status`; else the config's `[machine]` table.
     #[arg(long, value_name = "FILE", default_value = bkshading_proto::rig::MACHINE_FILE)]
@@ -108,7 +113,7 @@ struct Args {
     /// Load this config file, print `ok: <N> cameras` and exit 0, or exit non-zero naming the
     /// file and the reason. Starts nothing and binds no port: camera-box runs it from the pinned
     /// release on its generated strih seed (shading#1, docs/CONTRACT.md).
-    #[arg(long, value_name = "FILE", conflicts_with_all = ["config", "bind", "layout_file", "state_file", "usage_file", "presets_file", "skin_file", "grade_file", "chart_file", "record_file", "settings_file"])]
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["config", "bind", "layout_file", "state_file", "usage_file", "presets_file", "skin_file", "grade_file", "chart_file", "record_file", "settings_file", "colors_file"])]
     check_config: Option<PathBuf>,
 }
 
@@ -174,11 +179,18 @@ async fn main() -> Result<()> {
         ),
         &config,
     );
+    // shading#100: what each camera's corrector had last.
+    let keep = bkshading::keep::ColorKeep::open(bkshading::keep::colors_path(
+        args.colors_file.as_deref(),
+        args.layout_file.as_deref(),
+        args.config.as_deref(),
+    ));
     let agg = Arc::new(
         Aggregator::with_registry(VERSION, registry.clone())?
             .with_power(power.clone())
             .with_record(record)
-            .with_settings(settings),
+            .with_settings(settings)
+            .with_keep(keep),
     );
     // shading#41: the HTTPS state exists before the first snapshot, so every push (the first
     // included) carries `tls`; its listener starts below, once the router exists.
@@ -428,6 +440,11 @@ async fn main() -> Result<()> {
     };
 
     bkshading::grade::run::start(&state);
+    bkshading::keep::start(
+        state.agg.clone(),
+        state.config.clone(),
+        state.live_tx.clone(),
+    );
 
     tracing::info!(
         version = VERSION,

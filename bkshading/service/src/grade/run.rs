@@ -277,6 +277,11 @@ pub async fn tick(state: &AppState, cam: &CameraConfig, now: u64) {
     let Some(relay) = relay_state(state, id) else {
         return wait(GradeStatus::CameraOffline);
     };
+    // shading#100: back from a power cycle without its colours, which come back in a moment. Not a
+    // change by hand.
+    if state.agg.keep().restoring(id, &relay, now) {
+        return wait(GradeStatus::Measuring);
+    }
     let values = Values::of(&relay);
     if settings.mode == GradeMode::Auto {
         // The camera's state may be older than a write under way: then it is asked the next time.
