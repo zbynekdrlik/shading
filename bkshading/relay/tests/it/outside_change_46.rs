@@ -83,6 +83,38 @@ fn iris_and_iso_changed_on_the_camera_are_reported_46() {
     assert_eq!(keys(&read(&s)).len(), 2);
 }
 
+/// A zoom lens moves its f-number by itself (cam5, 23.12.2026: f/4.43 to f/4.8 by zooming).
+#[test]
+fn an_f_number_that_moved_with_the_zoom_is_no_outside_change_97() {
+    let cam = FakeCamera::start(Cam {
+        aperture: 4.0,
+        lens_stops: vec![4.0, 4.4, 4.8, 5.6],
+        focal_length: Some(70.0),
+        ..Cam::default()
+    });
+    let s = session(&cam);
+    read(&s);
+    let to = |focal: f64, stop: f64| {
+        let mut c = cam.cam();
+        c.focal_length = Some(focal);
+        c.aperture = stop;
+    };
+    to(177.0, 4.4);
+    assert_eq!(keys(&read(&s)), vec![], "zoomed in");
+    // The iris is read before the zoom: its last part shows up one read later.
+    to(177.0, 4.8);
+    assert_eq!(keys(&read(&s)), vec![], "the end of the zoom");
+    read(&s);
+    // An iris turned at a still zoom is reported, and so is another value during a zoom.
+    to(177.0, 5.6);
+    let iris = ("aperture".to_string(), 4.8, 5.6);
+    assert_eq!(keys(&read(&s)), vec![iris.clone()]);
+    to(70.0, 4.0);
+    cam.cam().iso = 1600;
+    let iso = ("iso".to_string(), 400.0, 1600.0);
+    assert_eq!(keys(&read(&s)), vec![iris, iso]);
+}
+
 #[test]
 fn a_value_the_relay_wrote_is_no_outside_change_46() {
     let cam = FakeCamera::start(Cam::default());
