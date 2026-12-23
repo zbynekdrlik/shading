@@ -291,9 +291,10 @@ impl Talk<'_> {
                 }
                 self.tell()
             }
+            // also while the whole state is owed, at the beginning or after a gap: it may be lost
             Said::Alive { rev } => match &self.followed {
-                Some(f) if !f.asked && f.rev != rev => self.ask_again(rev).await,
-                _ => Ok(()),
+                Some(f) if !f.asked && f.rev == rev => Ok(()),
+                _ => self.ask_again(rev).await,
             },
             Said::Result { id, ok, error } => {
                 if let Some(answer) = self.waiting.remove(&id) {
