@@ -1,5 +1,5 @@
-//! The skin helper of one camera (shading#85), docked at the bottom like the colour wheels: what
-//! the service reads on the face, what is wrong with it in a sentence, the proposal with its
+//! The skin helper of one camera (shading#85), docked at the bottom like the colour wheels: the
+//! camera's picture with a square round the measured face, what the service reads on it, what is wrong with it in a sentence, the proposal with its
 //! button, the way back and the venue's reference. While it is open it asks once a second, and
 //! only that keeps the camera measured. The rules are `behave::skin`, the IO `store::skin_io`.
 
@@ -13,11 +13,12 @@ use leptos::task::spawn_local;
 
 use crate::behave::skin::{
     advice, applicable, brightness_text, can_be_reference, css, day_text, headline, line_end,
-    not_taken, place, reference_text, undo_text, APPLY_TEXT, ASK_MS, NOT_SAVED, NO_ANSWER,
-    REFERENCE_CLEAR_TEXT, REFERENCE_TEXT, REFERENCE_TITLE, UNDO_TEXT,
+    not_taken, place, reference_text, square_style, undo_text, APPLY_TEXT, ASK_MS, NOT_SAVED,
+    NO_ANSWER, REFERENCE_CLEAR_TEXT, REFERENCE_TEXT, REFERENCE_TITLE, UNDO_TEXT,
 };
 use crate::components::color::focus;
 use crate::components::grade::{GradeDo, GradeLook, GradeModes, GradeSay, Grading};
+use crate::components::preview::Preview;
 use crate::store::{net, skin_io, Store};
 
 /// The helper of the camera whose "Pleť" was pressed, or nothing.
@@ -124,6 +125,20 @@ fn Sheet(id: String) -> impl IntoView {
             report.with(|r| r.as_ref()?.target)
         }
     });
+    // While the service does not answer nobody knows where the face is.
+    let face = Memo::new(move |_| {
+        if graded.get() {
+            g.report.with(|r| r.as_ref()?.face)
+        } else if silent.get() {
+            None
+        } else {
+            report.with(|r| r.as_ref()?.face)
+        }
+    });
+    let live = Signal::derive(move || {
+        cam.with(|c| c.as_ref().is_some_and(|c| c.has_preview && c.preview_live))
+    });
+    let loading = RwSignal::new(false);
     let proposal =
         Memo::new(move |_| report.with(|r| cam.with(|c| applicable(r.as_ref(), c.as_ref()))));
     let back = Memo::new(move |_| store.skin_back(&id.get_value()));
@@ -201,7 +216,14 @@ fn Sheet(id: String) -> impl IntoView {
                 <button type="button" data-role="skin-close" on:click=move |_| close()>"Zavrieť"</button>
             </div>
             <GradeModes g=g />
-            <div class="sbody">
+            <div class="sbody pic">
+                <div class="sview" data-role="skin-view">
+                    <Preview id=id.get_value() live=live busy=loading>
+                        {move || face.get().map(|f| view! {
+                            <span class="sface" data-role="skin-face" style=square_style(&f)></span>
+                        })}
+                    </Preview>
+                </div>
                 <Scope reading=reading target=target />
                 <div class="ssay gsay" role="status" hidden=move || !graded.get()><GradeSay g=g /></div>
                 <div class="sdo" hidden=move || !graded.get()><GradeDo g=g /></div>

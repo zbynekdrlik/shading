@@ -17,6 +17,7 @@ use bkshading::preview::store::{wall_clock_ms, PreviewStore};
 use bkshading::preview::worker::{run_source, RepeatGate};
 use bkshading::preview::PreviewConfig;
 use bkshading::registry::RelayRegistry;
+use bkshading::skin::detector::Detector;
 use bkshading::skin::reference::{skin_path, ReferenceStore};
 use bkshading::skin::watch::{SkinWatch, View, DEMAND_MS, EVERY_MS, NEEDED, SETTLE_MS};
 use bkshading_proto::skin::{
@@ -383,6 +384,10 @@ async fn the_routes_report_and_keep_the_reference_the_service_measured() {
     let report = rig.skin().await;
     assert_eq!(report.status, SkinStatus::NoWhiteBalance);
     assert_eq!(report.faces, Some(FaceSource::Own));
+    let face = report.face.expect("a square");
+    let (x, y) = (face.x + face.width / 2.0, face.y + face.height / 2.0);
+    let found = Detector::new().unwrap().find(&bluford()).unwrap()[0];
+    assert!((x - found.x / 320.0).abs() < 0.02 && (y - found.y / 180.0).abs() < 0.02);
     assert!(report.proposal.is_none() && report.reading.unwrap().color.past_line() > 10.0);
 
     let (status, stored) = rig.call("PUT", url, Some(&put("cam1"))).await;

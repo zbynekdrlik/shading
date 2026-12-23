@@ -494,7 +494,8 @@ pub fn report(state: &AppState, id: &str, now: u64) -> GradeReport {
     let c = state.grade.store.camera(id);
     let values = relay_state(state, id).map(|s| Values::of(&s));
     let on_air = air_now(state, id).word();
-    let faces = state.previews.skin().source(id, now);
+    let skin = state.previews.skin();
+    let (faces, face) = (skin.source(id, now), skin.square(id, now));
     state.grade.live(id, |l| {
         l.asked_ms = Some(now);
         let status = shown(&c, l.status);
@@ -512,6 +513,7 @@ pub fn report(state: &AppState, id: &str, now: u64) -> GradeReport {
             advice: l.advice,
             reading: l.reading,
             faces,
+            face,
             target: l.target,
             picture: l.picture,
             proposal: proposal.map(|p| p.1.clone()).unwrap_or_default(),

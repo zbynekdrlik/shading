@@ -2,7 +2,7 @@
 
 use bkshading_proto::grade::GradeReport;
 use bkshading_proto::skin::{
-    cb_cr_of, hue_past, FaceSource, SkinColor, SkinProposal, SkinReading, SkinReference,
+    cb_cr_of, hue_past, FaceBox, FaceSource, SkinColor, SkinProposal, SkinReading, SkinReference,
     SkinReport, SkinStatus, WhiteBalance,
 };
 use serde_json::json;
@@ -36,6 +36,12 @@ fn the_report_has_the_contract_s_shape_and_leaves_out_what_it_does_not_know() {
             saved_at_ms: 7,
         }),
         faces: Some(FaceSource::Autofocus),
+        face: Some(FaceBox {
+            x: 0.25,
+            y: 0.5,
+            width: 0.125,
+            height: 0.25,
+        }),
     };
     let wire = json!({
         "status": "proposal",
@@ -44,6 +50,7 @@ fn the_report_has_the_contract_s_shape_and_leaves_out_what_it_does_not_know() {
         "proposal": {"from": {"kelvin": 5600, "tint": 0}, "to": {"kelvin": 4700, "tint": 6}},
         "reference": {"camera": "cam1", "hue": 140.5, "saturation": 0.25, "savedAtMs": 7},
         "faces": "autofocus",
+        "face": {"x": 0.25, "y": 0.5, "width": 0.125, "height": 0.25},
     });
     assert_eq!(serde_json::to_value(&report).unwrap(), wire);
     assert_eq!(serde_json::from_value::<SkinReport>(wire).unwrap(), report);
@@ -93,7 +100,8 @@ fn the_angle_between_hues_goes_the_short_way_round() {
 fn the_grader_s_report_names_who_found_the_face_too() {
     let wire = |faces: &str| {
         json!({"mode": "auto", "look": "natural", "strength": 100, "status": "in-look",
-               "onAir": null, "corrector": null, "faces": faces, "log": []})
+               "onAir": null, "corrector": null, "faces": faces,
+               "face": {"x": 0.0, "y": 0.5, "width": 0.25, "height": 0.5}, "log": []})
     };
     let read = |v| serde_json::from_value::<GradeReport>(v).unwrap();
     let report = read(wire("own"));

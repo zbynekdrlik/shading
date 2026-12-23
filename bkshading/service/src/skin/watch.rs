@@ -10,7 +10,9 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use bkshading_proto::grade::Picture;
-use bkshading_proto::skin::{FaceSource, SkinColor, SkinReading, SkinStatus, WhiteBalance};
+use bkshading_proto::skin::{
+    FaceBox, FaceSource, SkinColor, SkinReading, SkinStatus, WhiteBalance,
+};
 
 use crate::grade::picture;
 use crate::preview::frame::RawFrame;
@@ -29,6 +31,8 @@ const WINDOW_MS: u64 = 7_000;
 pub const NEEDED: usize = 3;
 /// After a change of the white balance the pictures under way still show the old one.
 pub const SETTLE_MS: u64 = 1_500;
+/// A square older than this is not shown. Longer than the pause after a new white balance.
+const SQUARE_MS: u64 = 4_000;
 /// Half of the readings within this distance of the middle one, or the colour is still changing.
 const STEADY: f64 = 0.03;
 /// So many failures in a row are the state; fewer are a turned head.
@@ -63,6 +67,8 @@ struct Camera {
     autofocus: Option<Ear>,
     /// Whose faces the last measurement used, and when that was.
     source: Option<(u64, FaceSource)>,
+    /// Where the face of the last measurement was, and when.
+    square: Option<(u64, FaceBox)>,
 }
 
 /// A measurement that is due.
@@ -233,6 +239,12 @@ impl SkinWatch {
         recent(at, now_ms, WINDOW_MS).then_some(source)
     }
 
+    /// Where the face of the last measurement of `cam` is, whether its skin could be read or not.
+    pub fn square(&self, cam: &str, now_ms: u64) -> Option<FaceBox> {
+        let (at, square) = self.lock().get(cam)?.square?;
+        recent(at, now_ms, SQUARE_MS).then_some(square)
+    }
+
     /// Marks `cam` as being measured now, if it is due.
     fn begin(&self, cam: &str, now_ms: u64) -> Option<Due> {
         let mut cameras = self.lock();
@@ -299,7 +311,8 @@ impl SkinWatch {
             };
             let seen = faces.as_ref().ok().filter(|_| !hidden);
             let pick = seen.and_then(|f| follow(f, locked, due.followed.as_ref()));
-            Seen {
+            let square = pick.as_ref().map(|p| square(&p.face, frame));
+            let seen = Seen {
                 skin: match (&faces, &pick) {
                     (Err(_), _) => Err(SkinStatus::Failed),
                     (Ok(_), None) => Err(SkinStatus::NoFace),
@@ -308,7 +321,8 @@ impl SkinWatch {
                 face: pick.map(|p| (p.face, p.same)),
                 faces,
                 picture: picture::measure(frame),
-            }
+            };
+            (seen, square)
         })
     }
 
@@ -319,21 +333,31 @@ impl SkinWatch {
         now_ms: u64,
         measure: impl FnOnce(Option<&(Face, usize)>) -> Seen,
     ) -> bool {
-        self.measure(cam, now_ms, |due| measure(due.followed.as_ref()))
+        self.measure(cam, now_ms, |due| (measure(due.followed.as_ref()), None))
     }
 
     /// When a measurement is due, which readings count and whose they are is decided here.
-    fn measure(&self, cam: &str, now_ms: u64, measure: impl FnOnce(&Due) -> Seen) -> bool {
+    fn measure(
+        &self,
+        cam: &str,
+        now_ms: u64,
+        measure: impl FnOnce(&Due) -> (Seen, Option<FaceBox>),
+    ) -> bool {
         let Some(due) = self.begin(cam, now_ms) else {
             return false;
         };
         let started = std::time::Instant::now();
-        let seen = measure(&due);
+        let (seen, square) = measure(&due);
         tracing::debug!(cam, skin = ?seen.skin, picture = ?seen.picture, took = ?started.elapsed(), "skin: measured");
         let mut cameras = self.lock();
-        let Some(c) = cameras.get_mut(cam).filter(|c| c.round == due.round) else {
+        let Some(c) = cameras.get_mut(cam) else {
             return true;
         };
+        // The square is true whatever became of the readings meanwhile.
+        c.square = square.map(|s| (now_ms, s));
+        if c.round != due.round {
+            return true;
+        }
         if let (Some((face, same)), Ok(faces)) = (seen.face, &seen.faces) {
             if !same {
                 c.restart();
@@ -366,6 +390,23 @@ impl SkinWatch {
             tracing::warn!(error = %e, "skin: measurement failed");
         }
         found
+    }
+}
+
+/// `face` in parts of `frame`, cut at its edges.
+fn square(face: &Face, frame: &RawFrame) -> FaceBox {
+    let side = |middle: f64, size: f64, whole: u32| {
+        let part = |at: f64| (at / f64::from(whole)).clamp(0.0, 1.0);
+        let start = part(middle - size / 2.0);
+        (start, part(middle + size / 2.0) - start)
+    };
+    let (x, width) = side(face.x, face.width, frame.width);
+    let (y, height) = side(face.y, face.height, frame.height);
+    FaceBox {
+        x,
+        y,
+        width,
+        height,
     }
 }
 

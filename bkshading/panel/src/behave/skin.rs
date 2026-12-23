@@ -2,7 +2,8 @@
 //! somebody who is not a colourist; where the reading sits on the drawn scope; the way back.
 
 use bkshading_proto::skin::{
-    SkinColor, SkinProposal, SkinReading, SkinReport, SkinStatus, WhiteBalance, SKIN_LINE_HUE,
+    FaceBox, SkinColor, SkinProposal, SkinReading, SkinReport, SkinStatus, WhiteBalance,
+    SKIN_LINE_HUE,
 };
 use bkshading_proto::wire::CameraView;
 
@@ -217,6 +218,12 @@ pub fn place(color: &SkinColor) -> (f64, f64) {
     (50.0 + part * cos, 50.0 - part * sin)
 }
 
+/// Where the square round the face lies over the picture, as CSS.
+pub fn square_style(face: &FaceBox) -> String {
+    let [x, y, width, height] = [face.x, face.y, face.width, face.height].map(|v| v * 100.0);
+    format!("left: {x:.2}%; top: {y:.2}%; width: {width:.2}%; height: {height:.2}%")
+}
+
 /// The skin line from the middle to the rim.
 pub fn line_end() -> (f64, f64) {
     place(&SkinColor {
@@ -341,6 +348,20 @@ mod tests {
         assert!(x < 1.0 && (y - 50.0).abs() < 5.0, "{x} {y}");
         assert_eq!(place(&color(0.0, 9.0)), (100.0, 50.0));
         assert_eq!(css(&color(0.0, 0.0), 0.5), "rgb(128, 128, 128)");
+    }
+
+    #[test]
+    fn the_square_lies_over_the_face_in_percent_of_the_picture() {
+        let face = FaceBox {
+            x: 0.25,
+            y: 1.0 / 3.0,
+            width: 0.125,
+            height: 0.5,
+        };
+        assert_eq!(
+            square_style(&face),
+            "left: 25.00%; top: 33.33%; width: 12.50%; height: 50.00%"
+        );
     }
 
     fn camera(kelvin: i64, tint: i64) -> CameraView {

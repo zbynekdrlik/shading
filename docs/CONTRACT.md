@@ -879,9 +879,11 @@ UseDomains=no
   every existing route keeps its shape, the relay is not involved.
   - `GET /api/cameras/<id>/skin` -> `{status, reading?: {hue, saturation, brightness}, target?:
     {hue, saturation}, proposal?: {from: {kelvin, tint}, to: {kelvin, tint}}, reference?: {camera,
-    hue, saturation, savedAtMs}, faces?: "autofocus"|"own"}`. `faces` (since v0.2.49, shading#90, additive)
-    = who found the face, the camera's autofocus or the service itself; absent when nothing was measured
-    in the last seconds. `status`: `no-picture`, `no-face`, `face-too-small`, `too-dark`,
+    hue, saturation, savedAtMs}, faces?: "autofocus"|"own", face?: {x, y, width, height}}`. `faces`
+    (since v0.2.49, shading#90, additive) = who found the face, the camera's autofocus or the service itself;
+    absent when nothing was measured in the last seconds. `face` (since v0.2.49, additive) = where the face
+    of the last measurement is, also when its skin could not be read: the top left corner and the size in
+    parts of the picture, 0 to 1, cut at its edges; absent without a face. `status`: `no-picture`, `no-face`, `face-too-small`, `too-dark`,
     `overexposed`, `coloured-light`, `measuring`, `good`, `proposal` (the only one with a
     `proposal`), `no-white-balance`, `at-limit`, `failed`. `hue` is in degrees on the Rec.709
     vectorscope, `saturation` the distance from grey over the luma. **The question itself is the
@@ -906,8 +908,8 @@ UseDomains=no
   - `GET /api/cameras/<id>/grade` -> `{mode: "off"|"propose"|"auto", look, strength: 0..100, status,
     onAir: true|false|null, corrector: true|false|null, advice?: "more-light"|"less-light"|"clipped", reading?,
     target?: {hue, saturation, brightness}, picture?, proposal?: [{key, from, to}], undo?: [...],
-    pausedBy?: [key], log: [{atMs, event, onAir, changes?}], faces?: "autofocus"|"own"}`. `faces` as with the
-    skin helper (since v0.2.49). `status`: `off`, `in-look`,
+    pausedBy?: [key], log: [{atMs, event, onAir, changes?}], faces?: "autofocus"|"own", face?}`. `faces` and `face`
+    as with the skin helper (since v0.2.49). `status`: `off`, `in-look`,
     `correcting`, `proposal`, `at-limit`, `not-helping`, `paused`, `measuring`, `changing`,
     `no-picture`, `no-face`, `face-too-small`, `too-dark`, `overexposed`, `coloured-light`,
     `camera-offline`, `no-white-balance`, `write-failed`, `service-off`, `no-look`, `failed`. `key`:

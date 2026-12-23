@@ -13,7 +13,7 @@ use bkshading::preview::store::{wall_clock_ms, PreviewStore};
 use bkshading::skin::autofocus::{self, parse, Heard, MAX_AGE_MS};
 use bkshading::skin::detector::{Detector, Face};
 use bkshading::skin::watch::{SkinWatch, View, DEMAND_MS, NEEDED};
-use bkshading_proto::skin::{cb_cr_of, FaceSource, SkinColor, SkinReading, SkinStatus};
+use bkshading_proto::skin::{cb_cr_of, FaceBox, FaceSource, SkinColor, SkinReading, SkinStatus};
 use serde_json::{json, Value};
 
 use crate::skin_pictures::bluford;
@@ -301,6 +301,59 @@ fn a_clock_read_just_before_the_answer_came_is_no_step_of_the_clock() {
     watch.ask("cam1", None, back);
     assert!(watch.look("cam1", &stage(), back));
     assert_eq!(watch.source("cam1", back), Some(FaceSource::Own));
+}
+
+fn square(x: f64, y: f64, width: f64, height: f64) -> Option<FaceBox> {
+    let k = |v: f64, whole: f64| v / whole;
+    Some(FaceBox {
+        x: k(x, 1920.0),
+        y: k(y, 1080.0),
+        width: k(width, 1920.0),
+        height: k(height, 1080.0),
+    })
+}
+
+fn near(a: Option<FaceBox>, b: Option<FaceBox>) -> bool {
+    let parts = |f: FaceBox| [f.x, f.y, f.width, f.height];
+    let (Some(a), Some(b)) = (a.map(parts), b.map(parts)) else {
+        return a == b;
+    };
+    a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-9)
+}
+
+#[test]
+fn the_square_is_the_face_that_is_measured_and_goes_with_it() {
+    let watch = listening();
+    // Known from the first measurement on, long before there is a reading.
+    let (view, t) = seconds(&watch, &both(Some(0)), T0, 1);
+    assert_eq!(view, View::Not(SkinStatus::Measuring));
+    assert!(near(
+        watch.square("cam1", t),
+        square(360.0, 400.0, 240.0, 300.0)
+    ));
+    let (_, t) = seconds(&watch, &both(Some(1)), t, 1);
+    assert!(near(
+        watch.square("cam1", t),
+        square(1320.0, 400.0, 300.0, 360.0)
+    ));
+    // A place without a face, or nobody: no square.
+    let (_, t) = seconds(&watch, &with(both(Some(1)), "back", json!(true)), t, 1);
+    assert_eq!(watch.square("cam1", t), None);
+    // A face too small to read is shown, and one half out of the picture is cut at its edge.
+    let small = json!({"x": -20, "y": 1060, "width": 60, "height": 40});
+    let answer = json!({"activity": "holding", "faces": [small], "locked": 0});
+    let (view, t) = seconds(&watch, &answer, t, 2);
+    assert_eq!(view, View::Not(SkinStatus::FaceTooSmall));
+    assert!(near(
+        watch.square("cam1", t),
+        square(0.0, 1060.0, 40.0, 20.0)
+    ));
+    // Through the pause after a new white balance it stays; without new pictures it goes.
+    watch.restart("cam1", t);
+    assert!(watch.square("cam1", t + 1500).is_some());
+    assert_eq!(watch.square("cam1", t + 5000), None);
+    let (_, t) = seconds(&watch, &nobody(), t + 5000, 1);
+    assert_eq!(watch.square("cam1", t), None);
 }
 
 /// An autofocus on loopback: `None` = it takes the question and never answers.
