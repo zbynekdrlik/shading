@@ -1,0 +1,26 @@
+/* The page /view (shading#82): the picture from edge to edge on black. Always dark, whatever the
+   panel's mode: colours are judged on it. */
+.view { position: fixed; inset: 0; background: #000; color: #e3e8ee; user-select: none; }
+.view canvas { display: block; width: 100%; height: 100%; object-fit: contain; }
+/* A picture that stands is not one to grade by. */
+.view-off canvas { opacity: 0.25; }
+.view-notice {
+    position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+    width: max-content; max-width: min(36rem, 90vw); margin: 0; padding: 1rem 1.4rem;
+    border-radius: 8px; background: rgba(15, 18, 22, 0.92);
+    font-size: 1.2rem; text-align: center;
+}
+.view-info {
+    position: absolute; right: 12px; bottom: 12px; width: 44px; height: 44px;
+    border: 1px solid #2c333d; border-radius: 50%; background: rgba(15, 18, 22, 0.7);
+    font-weight: 700; cursor: pointer; opacity: 0.35;
+}
+.view-info:hover, .view-info:focus-visible, .view-info[aria-expanded="true"] { opacity: 1; }
+.view-stats {
+    position: absolute; right: 12px; bottom: 68px; margin: 0; padding: 0.8rem 1rem;
+    display: grid; grid-template-columns: auto auto; gap: 0.2rem 1.2rem;
+    border-radius: 8px; background: rgba(15, 18, 22, 0.88);
+    font-size: 0.95rem; font-variant-numeric: tabular-nums;
+}
+.view-stats dt { color: #aab4c0; }
+.view-stats dd { margin: 0; text-align: right; }

@@ -1,9 +1,10 @@
 //! The service's place and the program's, for a measurement and for the tests.
 //!
 //! - `film measure SOCKET PICTURES`: watch the program and print what its pictures cost.
-//! - `film record SOCKET PICTURES FILE`: write them down, with a key picture twice a second.
+//! - `film record SOCKET PICTURES FILE`: write them down.
 //! - `film replay FILE SOCKET`: be the program without a card: the film's pictures round and round,
-//!   30 a second, with numbers that go on and with the time of now.
+//!   30 a second, with numbers that go on and with the time of now. Only its first is a key picture,
+//!   so it begins again when one is asked for.
 //!
 //! A film is the socket's own bytes: each message behind its length.
 
@@ -38,7 +39,7 @@ mod film {
 
     #[tokio::main(flavor = "current_thread")]
     async fn watch(socket: &str, count: usize, file: Option<&str>) -> Outcome {
-        let (mut messages, mut asks) = connect(Path::new(socket)).await?;
+        let (mut messages, _asks) = connect(Path::new(socket)).await?;
         let (mut encoded, mut arrived, mut sizes) = (Vec::new(), Vec::new(), Vec::new());
         let (mut film, mut last, mut missed) = (Vec::new(), None::<PictureHead>, 0);
         let mut first_ns = 0;
@@ -68,9 +69,6 @@ mod film {
             if file.is_some() {
                 film.extend((message.len() as u32).to_le_bytes());
                 film.extend_from_slice(&message);
-                if sizes.len() % 15 == 14 {
-                    asks.key().await?;
-                }
             }
         }
         if let Some(file) = file {
@@ -116,13 +114,18 @@ mod film {
             let client = server.accept()?;
             client.send(&Message::Status(State::Live, ""));
             let start = Instant::now();
+            let mut at = 0;
             for n in 0u32.. {
                 let due = start + Duration::from_secs(1) * n / 30;
                 std::thread::sleep(due.saturating_duration_since(Instant::now()));
                 if client.gone() {
                     break;
                 }
-                let (head, stream) = film[n as usize % film.len()];
+                if at == film.len() || client.take_key_wish() {
+                    at = 0;
+                }
+                let (head, stream) = film[at];
+                at += 1;
                 let now = unix_ns();
                 let head = PictureHead {
                     number: u64::from(n) + 1,

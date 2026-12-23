@@ -6,7 +6,8 @@
 //!   (`cargo test -p bkshading-panel`): steppers, holds, ARRANGE, popup texts, preview decisions;
 //! - `store`: the live state (signals), the connection rules (`store::conn`) and the browser IO
 //!   (`store::net`: the `/ws` push, the HTTP fallback poll, the PUTs);
-//! - `components` + `app`: the view.
+//! - `components` + `app`: the panel's face;
+//! - `view`: the page `/view`, the switcher's picture in a window of its own (shading#82).
 //!
 //! The panel speaks the service's own wire types (`bkshading-proto`), so there is no hand-written
 //! mirror of them.
@@ -15,6 +16,7 @@ pub mod app;
 pub mod behave;
 pub mod components;
 pub mod store;
+pub mod view;
 
 use wasm_bindgen::prelude::*;
 
@@ -30,7 +32,12 @@ pub fn main() {
     // A panic shows in the console (the E2E's zero-console gate catches it), before the mount so a
     // panic during mount is captured.
     console_error_panic_hook::set_once();
-    leptos::mount::mount_to_body(app::App);
+    if view::is_here() {
+        leptos::prelude::document().set_title("Shading — obraz zo strižne");
+        leptos::mount::mount_to_body(view::ViewPage);
+    } else {
+        leptos::mount::mount_to_body(app::App);
+    }
     // Remove the pre-WASM loading shell now that the app is mounted.
     if let Some(shell) = web_sys::window()
         .and_then(|w| w.document())

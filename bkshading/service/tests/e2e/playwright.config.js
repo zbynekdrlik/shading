@@ -37,6 +37,9 @@ const PRESET_SVC_PORT = 8775;
 // shading#85: the skin helper on the binary built without `ndi`, whose cameras show picture files.
 const SKIN_STUB_PORTS = [8776, 8789];
 const SKIN_SVC_PORT = 8777;
+// shading#82: a service with `[vswitcher]`, whose picture the view specs give it themselves
+// (view-helpers.js): each starts and stops the program's stand-in on this socket.
+const VIEW_SVC_PORT = 8783;
 const LAYOUT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "bkshading-e2e-layout-"));
 const layout = (name) => path.join(LAYOUT_DIR, `${name}.json`);
 // shading#43: each instance its own usage log (the default would be ONE file beside every layout).
@@ -58,6 +61,18 @@ const freshConfig = path.resolve(__dirname, "e2e-fresh-config.toml");
 const bleConfig = path.resolve(__dirname, "e2e-ble-config.toml");
 const presetsConfig = path.resolve(__dirname, "e2e-presets-config.toml");
 const skinConfig = path.resolve(__dirname, "e2e-skin-config.toml");
+
+// The workers inherit it; they load this file again and would make a directory of their own.
+process.env.VIEW_SOCKET ||= path.join(LAYOUT_DIR, "picture.sock");
+const viewConfig = path.join(LAYOUT_DIR, "view.toml");
+fs.writeFileSync(
+  viewConfig,
+  `bind = "127.0.0.1:${VIEW_SVC_PORT}"
+[vswitcher]
+address = "http://127.0.0.1:9"
+picture_socket = ${JSON.stringify(process.env.VIEW_SOCKET)}
+`
+);
 
 module.exports = defineConfig({
   testDir: ".",
@@ -146,6 +161,12 @@ module.exports = defineConfig({
     {
       command: `${PICTURE_BIN} --config ${skinConfig} --layout-file ${layout("skin")} --usage-file ${usage("skin")}`,
       url: `http://127.0.0.1:${SKIN_SVC_PORT}/api/version`,
+      reuseExistingServer: false,
+      timeout: 30000,
+    },
+    {
+      command: `${BIN} --config ${viewConfig} --layout-file ${layout("view")} --usage-file ${usage("view")}`,
+      url: `http://127.0.0.1:${VIEW_SVC_PORT}/api/version`,
       reuseExistingServer: false,
       timeout: 30000,
     },
