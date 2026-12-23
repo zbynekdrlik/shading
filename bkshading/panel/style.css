@@ -534,6 +534,11 @@ dialog.ble .dfoot button { margin-left: auto; }
 }
 /* The name of the page makes room for the last key (shading#98). */
 @media (min-width: 701px) and (max-width: 800px) { .bar .title { display: none; } }
+/* shading#82: with the key of /view the connection is its dot; a lost one has the banner too. */
+@media (min-width: 701px) and (max-width: 1200px) {
+    .bar:has(.view-key:not([hidden])) .conn { font-size: 0; }
+    .bar:has(.view-key:not([hidden])) .conn::before { font-size: 15px; }
+}
 @media (max-width: 700px) {
     .ver, .tls, .note { display: none; }
     .burger { display: inline-block; }

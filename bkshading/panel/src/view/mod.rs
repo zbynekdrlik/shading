@@ -164,7 +164,7 @@ pub fn ViewPage() -> impl IntoView {
                 </dl>
             </Show>
             <div class="view-notes">
-                <Show when=move || !editor.is_open()>{failure(editor)}</Show>
+                <Show when=move || editor.is_closed()>{failure(editor)}</Show>
                 {move || {
                     let why = editor.away.get()?;
                     Some(view! { <p role="status" data-testid="view-away">{why}</p> })

@@ -66,9 +66,9 @@ impl Editor {
             .update(|now| *now = place.filter(|_| *now != place));
     }
 
-    /// Whether the settings of a field are on the screen.
-    pub fn is_open(self) -> bool {
-        self.state.with(Option::is_some) && self.chosen.get().is_some()
+    /// Whether the layout is on the screen without the settings of a field.
+    pub fn is_closed(self) -> bool {
+        self.state.with(Option::is_some) && self.chosen.get().is_none()
     }
 
     /// Asks for a change at `place`. One at a time: what the next one means depends on this one.

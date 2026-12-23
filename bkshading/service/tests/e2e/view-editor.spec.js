@@ -170,12 +170,16 @@ test("says when a change was not done and never shows it as done", async ({ page
 
   // it says nothing more: the change waits, then the layout is not known any more
   await switcher.mode("silent");
+  const answered = page.waitForResponse(/\/api\/view\/command$/);
   await choice(page, "3 × 3").click();
   await expect(choice(page, "3 × 3")).toHaveAttribute("aria-busy", "true");
   await expect(chosen(page, "view-divide")).toHaveText("2 × 2");
   await expect(page.getByTestId("view-away")).toHaveText("vswitcher neodpovedá, rozloženie sa teraz nedá meniť.");
   await expect(page.getByTestId("view-field")).toHaveCount(0);
   await expect(menu(page)).toHaveCount(0);
+  // its failure speaks of the layout, and there is none
+  await answered;
+  await expect(page.getByTestId("view-failure")).toHaveCount(0);
 
   // and back, with what it really has
   await switcher.mode("well");
