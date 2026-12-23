@@ -458,6 +458,9 @@ test("a phone without a saved layout starts in a row; a saved choice wins after 
 test("the top bar never scrolls the page sideways at any width, console clean (shading#24 version D)", async ({ page }) => {
   const gate = consoleGate(page);
   await openWith(page, 8, 1920, 1080);
+  // with the key of the page /view (shading#82)
+  await pushState(page, { ...cams(8), view: { secureUrl: null } });
+  await expect(page.locator('[data-role="view-open"]')).toBeVisible();
   // A hidden camera adds its chip to the bar, ARRANGE its "podľa čísel" (shading#98 review).
   for (const [hidden, arranging] of [[[], false], [["cam1"], false], [["cam1"], true]]) {
     const order = cams(8).cameras.map((c) => c.id);

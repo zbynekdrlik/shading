@@ -3,7 +3,8 @@
 //! `color_io` holds the colour wheels' writes (shading#83), `skin_io` the skin helper's (shading#85),
 //! `grade_io` the automatic grader's calls (shading#90),
 //! `conn` the connection's pure rules, `net` the browser IO that feeds the store, `usage_io`
-//! the per-control usage recorder (shading#43), `lifecycle_io` the page-lifecycle log (shading#44).
+//! the per-control usage recorder (shading#43), `lifecycle_io` the page-lifecycle log (shading#44), `view_window` the
+//! window of the page `/view` (shading#82).
 
 pub mod chart_io;
 pub mod color_io;
@@ -17,6 +18,7 @@ pub mod presets_io;
 pub mod settings_io;
 pub mod skin_io;
 pub mod usage_io;
+pub mod view_window;
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -26,7 +28,7 @@ use bkshading_proto::layout::{hidden_count, LayoutDoc};
 use bkshading_proto::preset::{Preset, RecallAnswer};
 use bkshading_proto::settings::VenueSettings;
 use bkshading_proto::skin::WhiteBalance;
-use bkshading_proto::wire::{Aggregate, CameraView, ServerMsg, TlsStatus};
+use bkshading_proto::wire::{Aggregate, CameraView, ServerMsg, TlsStatus, ViewLink};
 use leptos::prelude::*;
 
 use crate::behave::arrange_drag::{Arrange, Note, NoteTimer, NOTE_MS};
@@ -81,6 +83,8 @@ pub struct Store {
     pub tls: RwSignal<Option<TlsStatus>>,
     /// The service is switched off in dcontroller (shading#54): it polls no camera.
     pub service_off: RwSignal<bool>,
+    /// The page `/view` of this service (shading#82), `None` without `[vswitcher]`.
+    pub view: RwSignal<Option<ViewLink>>,
     /// The cameras the operator selected on the cards (shading#69), in block order; per page.
     pub selected: RwSignal<Vec<String>>,
     /// Whether the preset dialog is open (shading#69).
@@ -130,6 +134,7 @@ impl Store {
             theme_mode: RwSignal::new(ThemeMode::default()),
             tls: RwSignal::new(None),
             service_off: RwSignal::new(false),
+            view: RwSignal::new(None),
             selected: RwSignal::new(Vec::new()),
             presets_open: RwSignal::new(false),
             presets: RwSignal::new(Vec::new()),
@@ -256,6 +261,9 @@ impl Store {
         self.settle_colors();
         if self.tls.with_untracked(|t| *t != agg.tls) {
             self.tls.set(agg.tls);
+        }
+        if self.view.with_untracked(|v| *v != agg.view) {
+            self.view.set(agg.view);
         }
         if self.service_off.get_untracked() != agg.off {
             self.service_off.set(agg.off);

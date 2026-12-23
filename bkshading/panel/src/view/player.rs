@@ -23,7 +23,7 @@ use crate::behave::view::{
     MOST_WAITING, WORKS_AFTER,
 };
 use crate::store::conn::{reconnect_delay, socket_url};
-use crate::store::net::{fetch_within, perf_now};
+use crate::store::net::perf_now;
 
 const SOCKET_PATH: &str = "/api/view/ws";
 /// The longest pause between two attempts to connect, ms.
@@ -243,8 +243,7 @@ fn closed(player: &Shared) {
     }
     let player = player.clone();
     spawn_local(async move {
-        let answer = fetch_within("GET", "/api/version", None, 2000).await;
-        if answer.is_ok_and(|a| a.status == 200) {
+        if super::service_answers().await {
             player.borrow_mut().link = Link::NotSetUp;
         }
         again(&player);
@@ -454,6 +453,7 @@ impl Player {
         if (self.canvas.width(), self.canvas.height()) != (width, height) {
             self.canvas.set_width(width);
             self.canvas.set_height(height);
+            self.shown.picture.set(Some((width, height)));
         }
         let drawn = self.context.draw(frame, 0.0, 0.0);
         frame.close();

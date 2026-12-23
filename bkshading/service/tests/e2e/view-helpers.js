@@ -35,6 +35,38 @@ function playFilm() {
   };
 }
 
+/** Starts vswitcher's stand-in (bkshading/service/tests/it/fake_vswitcher.rs) with a fresh layout. */
+async function startSwitcher() {
+  const bin = process.env.BKSHADING_FAKE_VSWITCHER_BIN;
+  if (!bin) {
+    throw new Error("BKSHADING_FAKE_VSWITCHER_BIN must point to the built example `fake_vswitcher` of bkshading");
+  }
+  const address = String(process.env.VSWITCHER_ADDRESS);
+  const program = spawn(bin, [address], { stdio: "inherit" });
+  const exit = new Promise((resolve) => program.on("close", resolve));
+  const post = async (path, body) => {
+    const answer = await fetch(`http://${address}/test/${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    expect(answer.status).toBe(200);
+  };
+  const look = async () => (await fetch(`http://${address}/test/said`)).json();
+  await expect.poll(() => look().then(() => true, () => false)).toBe(true);
+  return {
+    /** What it was told, how many are connected, and its layout. */
+    look,
+    /** A command of another client, such as the Stream Deck. */
+    command: (name, args) => post("command", { name, args }),
+    mode: (mode) => post("mode", mode),
+    async stop() {
+      program.kill("SIGKILL");
+      await exit;
+    },
+  };
+}
+
 /** The number in the picture on the canvas: 32 squares, white for 1 (bkshading/picture/src/pattern.rs). */
 function shownNumber(page) {
   return page.getByTestId("view-canvas").evaluate((canvas) => {
@@ -49,4 +81,4 @@ function shownNumber(page) {
   });
 }
 
-module.exports = { VIEW, playFilm, shownNumber };
+module.exports = { VIEW, playFilm, startSwitcher, shownNumber };

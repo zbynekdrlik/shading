@@ -163,8 +163,9 @@ test("gives up a connection that is never answered", async ({ page }) => {
       let first = true;
       window.WebSocket = class extends Real {
         constructor(url) {
-          super(first ? `ws://127.0.0.1:${port}/` : url);
-          first = false;
+          const isHeld = first && String(url).endsWith("/api/view/ws");
+          super(isHeld ? `ws://127.0.0.1:${port}/` : url);
+          if (isHeld) first = false;
         }
       };
     }, port);
