@@ -458,19 +458,25 @@ test("a phone without a saved layout starts in a row; a saved choice wins after 
 test("the top bar never scrolls the page sideways at any width, console clean (shading#24 version D)", async ({ page }) => {
   const gate = consoleGate(page);
   await openWith(page, 8, 1920, 1080);
-  for (const w of [390, 701, 761, 800, 1000, 1001, 1101, 1280, 1341, 1920]) {
-    await page.setViewportSize({ width: w, height: 900 });
-    const m = await page.evaluate(() => {
-      const bar = document.querySelector(".bar");
-      return {
-        page: document.documentElement.scrollWidth - document.documentElement.clientWidth,
-        bar: bar.scrollWidth - bar.clientWidth,
-        barH: bar.getBoundingClientRect().height,
-      };
-    });
-    expect(m.page, `page at ${w}px`).toBeLessThanOrEqual(0);
-    expect(m.bar, `bar at ${w}px`).toBeLessThanOrEqual(0);
-    expect(m.barH, `one-line bar at ${w}px`).toBeLessThan(80);
+  // A hidden camera adds its chip to the bar (shading#98 review).
+  for (const hidden of [[], ["cam1"]]) {
+    const order = cams(8).cameras.map((c) => c.id);
+    await page.evaluate((l) => window.shadingPush({ type: "layout", ...l }), { rev: 1 + hidden.length, order, hidden });
+    await expect(page.locator('[data-role="hidden-chip"]')).toBeVisible({ visible: hidden.length > 0 });
+    for (const w of [390, 701, 800, 801, 1000, 1001, 1101, 1280, 1341, 1920]) {
+      await page.setViewportSize({ width: w, height: 900 });
+      const m = await page.evaluate(() => {
+        const bar = document.querySelector(".bar");
+        return {
+          page: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+          bar: bar.scrollWidth - bar.clientWidth,
+          barH: bar.getBoundingClientRect().height,
+        };
+      });
+      expect(m.page, `page at ${w}px, ${hidden.length} hidden`).toBeLessThanOrEqual(0);
+      expect(m.bar, `bar at ${w}px, ${hidden.length} hidden`).toBeLessThanOrEqual(0);
+      expect(m.barH, `one-line bar at ${w}px`).toBeLessThan(80);
+    }
   }
   gate.assertClean();
 });

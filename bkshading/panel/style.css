@@ -94,8 +94,9 @@ button { font: inherit; color: inherit; }
     flex: none; min-width: 48px; min-height: 48px; border-radius: 12px; border: 1px solid var(--line);
     background: var(--btn); color: var(--btn-text); font-size: 22px; cursor: pointer;
 }
+/* It gives way in a narrow bar, down to its number; the title says the rest. */
 .hidden-chip {
-    flex: none; padding: 8px 12px; border-radius: 999px; border: 1px dashed var(--dim);
+    flex: 0 1 auto; min-width: 44px; overflow: hidden; text-overflow: ellipsis; padding: 8px 12px; border-radius: 999px; border: 1px dashed var(--dim);
     background: transparent; color: var(--label); font-size: 14px; font-weight: 600; cursor: pointer;
 }
 .note { font-size: 14px; font-weight: 600; color: var(--label); min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: right; }
@@ -532,7 +533,7 @@ dialog.ble .dfoot button { margin-left: auto; }
     .seg button { padding: 0 8px; font-size: 15px; }
 }
 /* The name of the page makes room for the last key (shading#98). */
-@media (min-width: 701px) and (max-width: 760px) { .bar .title { display: none; } }
+@media (min-width: 701px) and (max-width: 800px) { .bar .title { display: none; } }
 @media (max-width: 700px) {
     .ver, .tls, .note { display: none; }
     .burger { display: inline-block; }
