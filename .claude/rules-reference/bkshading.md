@@ -1017,7 +1017,7 @@ goes onto one camera, all, or the cameras selected on the cards, each camera get
   Film + the HDMI LUT on cam5; another LUT needs a new measurement if proposals crawl or overshoot.
 - The measurement runs in the preview worker's own thread on the frame before the JPEG. The open
   sheet's GET is the demand: a new reader of that route makes the service measure. Frames need a
-  preview viewer as well (shading#19); alone the route answers `no-picture`.
+  preview viewer as well (shading#19); alone the route answers `no-picture`. With `autofocus` in the config the faces come from there (`skin/autofocus.rs`, #90); autofocus 0.9.2 answers `noface` and an empty list also when its own pictures stopped, which reads as an empty stage.
 - Never commit a frame of the rig with a person: the repo is public. Fixtures are NASA portraits.
 - E2E `skin.spec.js` (:8777, stubs :8776 and :8789) runs a second binary built with
   `--no-default-features` (`BKSHADING_PICTURE_BIN`), whose `ndi_preview = "picture:<file>"` shows a

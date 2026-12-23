@@ -678,6 +678,15 @@ UseDomains=no
   is ignored; the service logs `shutter check: expected 1/N` or `off` per camera at start.
   `CameraView.state.outsideChanges` is the relay's field (shading#46) passed through; the panel
   shows the newest one in the card with its age (`pred 3 min`).
+- **Service config `autofocus` (since v0.2.49, shading#90, optional, additive).** In a `[[camera]]` block:
+  `autofocus = "http://cam5.lan:8797"`, the autofocus service of THAT camera, `http://<host>:<port>` and
+  nothing more (another scheme, a path or a password is refused at load, `--check-config` reports it). The
+  skin helper and the grader then take the faces from its `GET /api/faces`, asked about twice a second and
+  only while they measure that camera. Absent, or while it is off, silent or not understood = the service
+  looks for the faces itself, as before.
+  - **camera-box:** the strih seed (`strih_bkshading_config_text`) adds the key for each camera whose box
+    runs autofocus (today cam5). The host is the box that grabs the camera's video. It is NOT derived from
+    `address`: a wireless camera's relay runs on another machine. An older service ignores the key.
 - **Service config `expected_display_lut` (v0.2.31, shading#47, optional, additive).** Whether the
   display LUT must be on or off, per display the camera names: `expected_display_lut = { HDMI =
   true }` in a `[[camera]]` block, or top-level (before the first table) as the venue-wide table;
@@ -867,7 +876,9 @@ UseDomains=no
   every existing route keeps its shape, the relay is not involved.
   - `GET /api/cameras/<id>/skin` -> `{status, reading?: {hue, saturation, brightness}, target?:
     {hue, saturation}, proposal?: {from: {kelvin, tint}, to: {kelvin, tint}}, reference?: {camera,
-    hue, saturation, savedAtMs}}`. `status`: `no-picture`, `no-face`, `face-too-small`, `too-dark`,
+    hue, saturation, savedAtMs}, faces?: "autofocus"|"own"}`. `faces` (since v0.2.49, shading#90, additive)
+    = who found the face, the camera's autofocus or the service itself; absent when nothing was measured
+    in the last seconds. `status`: `no-picture`, `no-face`, `face-too-small`, `too-dark`,
     `overexposed`, `coloured-light`, `measuring`, `good`, `proposal` (the only one with a
     `proposal`), `no-white-balance`, `at-limit`, `failed`. `hue` is in degrees on the Rec.709
     vectorscope, `saturation` the distance from grey over the luma. **The question itself is the
@@ -892,7 +903,8 @@ UseDomains=no
   - `GET /api/cameras/<id>/grade` -> `{mode: "off"|"propose"|"auto", look, strength: 0..100, status,
     onAir: true|false|null, corrector: true|false|null, advice?: "more-light"|"less-light"|"clipped", reading?,
     target?: {hue, saturation, brightness}, picture?, proposal?: [{key, from, to}], undo?: [...],
-    pausedBy?: [key], log: [{atMs, event, onAir, changes?}]}`. `status`: `off`, `in-look`,
+    pausedBy?: [key], log: [{atMs, event, onAir, changes?}], faces?: "autofocus"|"own"}`. `faces` as with the
+    skin helper (since v0.2.49). `status`: `off`, `in-look`,
     `correcting`, `proposal`, `at-limit`, `not-helping`, `paused`, `measuring`, `changing`,
     `no-picture`, `no-face`, `face-too-small`, `too-dark`, `overexposed`, `coloured-light`,
     `camera-offline`, `no-white-balance`, `write-failed`, `service-off`, `no-look`, `failed`. `key`:
