@@ -9,7 +9,8 @@ use bkshading_picture::message::{PictureHead, State};
 /// Pictures given to the decoder and not back yet. With these it is behind and gets no more until it
 /// has only [`DRAINED`] left; then it goes on at a new key picture, so the delay stays bounded.
 const MOST_WAITING: usize = 8;
-/// The same before its first picture: a new decoder needs its time (190 ms were measured on a strih).
+/// The same before its first picture: a new decoder needs its time (190 ms were measured on a strih),
+/// and one that was flushed may need it again.
 /// Half a second. It works these off too, so they are also what a slow start can cost in delay.
 const MOST_AT_START: usize = 16;
 /// It works on these while the key picture is on its way.
@@ -103,6 +104,8 @@ pub struct Flow {
     limit: usize,
     /// How many pictures this decoder gave back.
     given: u32,
+    /// The same since it began, or went on after it was behind.
+    since: u32,
     /// How long pictures have been coming and it gave none back, ms.
     quiet: f64,
     /// Decoders replaced since one worked.
@@ -119,6 +122,7 @@ impl Default for Flow {
             drains: false,
             limit: MOST_AT_START,
             given: 0,
+            since: 0,
             quiet: 0.0,
             replaced: 0,
             lost: 0,
@@ -144,7 +148,10 @@ impl Flow {
         }
         if head.key && (!self.drains || waiting <= DRAINED) {
             self.going = true;
-            self.drains = false;
+            if std::mem::take(&mut self.drains) {
+                self.limit = MOST_AT_START;
+                self.since = 0;
+            }
         }
         if self.going && waiting >= self.limit {
             self.going = false;
@@ -164,11 +171,16 @@ impl Flow {
     pub fn gave_back(&mut self, left: usize) -> bool {
         self.quiet = 0.0;
         self.given = self.given.saturating_add(1);
+        self.since = self.since.saturating_add(1);
         if self.works() {
             self.replaced = 0;
         }
         // what came during its start may still wait, but it has to become less, and soon be gone
-        let start = if self.works() { 0 } else { left + 2 };
+        let start = if self.since >= WORKS_AFTER {
+            0
+        } else {
+            left + 2
+        };
         self.limit = self.limit.min(MOST_WAITING.max(start));
         self.drains && left <= DRAINED
     }
@@ -185,6 +197,7 @@ impl Flow {
         self.drains = false;
         self.limit = MOST_AT_START;
         self.given = 0;
+        self.since = 0;
         self.quiet = 0.0;
     }
 
@@ -457,16 +470,42 @@ mod tests {
         late: u32,
     }
 
-    /// A page for so many `seconds`: 30 pictures a second, a key picture 60 ms after it is asked for,
-    /// and decoders that need `start` ms before their first picture and `each` ms for every one, and
-    /// that hold the last `kept` back until more come or they are flushed.
-    fn watch(seconds: u32, start: u32, each: u32, kept: usize) -> Seen {
+    /// How the decoders of a machine are. Times in ms.
+    #[derive(Debug, Clone, Copy, Default)]
+    struct Machine {
+        /// Before the first picture, and for every one.
+        start: u32,
+        each: u32,
+        /// So many last ones it holds back until more come or it is flushed.
+        kept: usize,
+        /// It needs its start again after a flush.
+        starts_again: bool,
+        /// Once, after five seconds, it stands still for so long.
+        hangs: u32,
+    }
+
+    fn machine(start: u32, each: u32) -> Machine {
+        Machine {
+            start,
+            each,
+            ..Machine::default()
+        }
+    }
+
+    /// A page for so many `seconds`: 30 pictures a second, a key picture 60 ms after it is asked for.
+    fn watch(seconds: u32, machine: Machine) -> Seen {
+        let Machine {
+            start, each, kept, ..
+        } = machine;
         let mut flow = Flow::default();
         let mut seen = Seen::default();
         let mut decoder: VecDeque<u32> = VecDeque::new();
         let (mut ready, mut made, mut flushed) = (0, false, false);
         let (mut key_at, mut number, mut last) = (Some(0), 0, 0);
         for now in 0..seconds * 1000 {
+            if now == 5000 {
+                ready += machine.hangs;
+            }
             if decoder.len() > (if flushed { 0 } else { kept }) && now >= ready {
                 let came = decoder.pop_front().unwrap();
                 seen.shown += 1;
@@ -491,13 +530,12 @@ mod tests {
             }
             match flow.came(&head(number, key), decoder.len(), f64::from(now)) {
                 Step::Decode => {
-                    if !made {
+                    if !made || (std::mem::take(&mut flushed) && machine.starts_again) {
                         (made, ready) = (true, now + start + each);
                     } else if decoder.is_empty() {
                         ready = ready.max(now + each);
                     }
                     decoder.push_back(now);
-                    flushed = false;
                 }
                 Step::Skip => {}
                 Step::Drain => flushed = true,
@@ -517,14 +555,14 @@ mod tests {
     #[test]
     fn a_decoder_that_starts_slowly_is_waited_for() {
         for start in [190, 300, 450] {
-            let seen = watch(20, start, 15, 0);
+            let seen = watch(20, machine(start, 15));
             assert_eq!((seen.restarts, seen.lost), (0, 0), "{start}: {seen:?}");
         }
         // longer, and it leaves some out once
-        let seen = watch(20, 1500, 15, 0);
+        let seen = watch(20, machine(1500, 15));
         assert!(seen.restarts == 0 && seen.lost < 60, "{seen:?}");
         // one that just keeps up gets rid of what its start has cost
-        let seen = watch(20, 500, 33, 0);
+        let seen = watch(20, machine(500, 33));
         assert!(seen.restarts == 0 && seen.late < 350, "{seen:?}");
     }
 
@@ -532,23 +570,46 @@ mod tests {
     fn a_decoder_that_is_too_slow_shows_what_it_can() {
         // it can do 10 a second
         for kept in [0, 4] {
-            let seen = watch(20, 300, 100, kept);
+            let seen = watch(
+                20,
+                Machine {
+                    kept,
+                    ..machine(300, 100)
+                },
+            );
             assert_eq!(seen.restarts, 0, "{seen:?}");
             assert!(seen.shown >= 160, "{seen:?}");
             assert!(seen.delay < 1500 && seen.still < 500, "{seen:?}");
         }
         // four a second after a slow start
-        let seen = watch(20, 900, 250, 0);
+        let seen = watch(20, machine(900, 250));
         assert_eq!(seen.restarts, 0, "{seen:?}");
-        assert!(seen.delay < 5000 && seen.late < 2500, "{seen:?}");
+        assert!(seen.delay < 5000 && seen.late < 3500, "{seen:?}");
+    }
+
+    #[test]
+    fn a_decoder_that_hung_once_is_as_before() {
+        for start in [190, 400] {
+            let seen = watch(
+                20,
+                Machine {
+                    starts_again: true,
+                    hangs: 600,
+                    ..machine(start, 15)
+                },
+            );
+            assert_eq!(seen.restarts, 0, "{start}: {seen:?}");
+            assert!(seen.lost > 0 && seen.lost < 40, "{start}: {seen:?}");
+            assert!(seen.late < 50, "{start}: {seen:?}");
+        }
     }
 
     #[test]
     fn a_decoder_that_gives_nothing_back_is_replaced_ever_more_rarely() {
-        let never = watch(60, 1_000_000, 0, 0);
+        let never = watch(60, machine(1_000_000, 0));
         assert!((3..=5).contains(&never.restarts), "{never:?}");
         // so one that needs long gets its time (a hardware one twice, then the page takes the software)
-        let late = watch(60, 5000, 15, 0);
+        let late = watch(60, machine(5000, 15));
         assert!(late.restarts <= 2 && late.shown > 1000, "{late:?}");
     }
 
