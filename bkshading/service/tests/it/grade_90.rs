@@ -438,6 +438,34 @@ fn a_face_made_brighter_or_darker_keeps_its_colour() {
     }
 }
 
+/// People's skins differ in hue: a child on cam5 stood 10 degrees from the adult the look was read
+/// with (23.12.2026), and the tint went to its limit for it.
+#[test]
+fn a_person_of_another_hue_does_not_turn_the_picture() {
+    let own = film_warm().balance;
+    for hue in [-10.0, 0.0, 10.0] {
+        for (kelvin, tint) in [(4800.0, 0.0), (4000.0, -8.0), (5800.0, 8.0)] {
+            for on_air in [false, true] {
+                let what = format!("hue {hue:+}, from {kelvin} {tint:+}, on air {on_air}");
+                let mut sim = Sim::new(&warm(), kelvin);
+                sim.values[0].1.set(TINT, tint);
+                let mut scene = Scene::usual();
+                scene.skin.hue += hue;
+                sim.run(&scene, on_air, HOUR);
+                let has = |key: &str| sim.has().get(key).unwrap();
+                let mired = 1e6 / has(KELVIN) - 1e6 / own.kelvin as f64;
+                assert!(mired.abs() < 15.0, "{what}: ended at {} K", has(KELVIN));
+                assert!(
+                    (has(TINT) - own.tint as f64).abs() < 4.0,
+                    "{what}: ended at tint {}",
+                    has(TINT)
+                );
+                assert_eq!(sim.last.status, GradeStatus::InLook, "{what}");
+            }
+        }
+    }
+}
+
 #[test]
 fn it_follows_a_slow_change_of_the_light_and_of_the_exposure_all_evening() {
     for (kelvin_gain, wheel_gain) in CAMERAS {
