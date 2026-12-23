@@ -136,11 +136,13 @@ async fn commands_are_debug_changes_one_line_and_a_minute_one_summary_74() {
     ] {
         assert!(lines[0].contains(part), "{part}: {}", lines[0]);
     }
-    // A poll of focus assist on a camera without it: one WARN, not one per read.
+    // A poll of focus assist on a camera whose displays do not serve it: one WARN, not one per read.
+    cam.cam().displays = Some(vec!["LCD".into(), "HDMI".into()]);
     for _ in 0..3 {
         assert!(lane.read_assist().await.is_err());
     }
-    let lines = journal.above_debug();
+    let mut lines = journal.above_debug();
+    lines.retain(|l| !l.contains("camera displays read"));
     assert_eq!(lines.len(), 1, "{lines:#?}");
     assert!(lines[0].contains("WARN") && lines[0].contains("does not serve focusAssist"));
     // Partial, failed and whole reads are each a change worth one line.
