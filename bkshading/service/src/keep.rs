@@ -135,6 +135,17 @@ pub(crate) enum Outcome<'a> {
     Unknown,
 }
 
+/// A camera's reading beside the colours that are kept.
+enum Seen {
+    /// These are its colours.
+    Own,
+    /// It lost them: every part it had is at rest, or (`owed`) is back already. What to write.
+    Lost(Box<ColorSet>),
+    /// Some parts are at rest, others are not: somebody put a wheel to rest outside shading, or the
+    /// relay's first reading after a power cycle broke off and the rest of it is old.
+    Mixed,
+}
+
 /// One camera's colours over time.
 #[derive(Debug, Clone, Default)]
 struct Keeper {
@@ -152,6 +163,8 @@ struct Keeper {
     /// It lost them and does not have all of them back.
     owed: bool,
     tries: u8,
+    /// A [`Seen::Mixed`] reading, and since when it stands.
+    mixed: Option<(ColorSet, u64)>,
 }
 
 /// Whether `now` is less than `span` from `at`, either way: a write may be stamped behind the look
@@ -161,13 +174,17 @@ fn within(at: Option<u64>, now: u64, span: u64) -> bool {
 }
 
 impl Keeper {
-    /// The colours the camera should have back, when `state` shows that it lost them: parts nobody
-    /// wrote to are at rest, and every other such part is too, or (`owed`) is back already.
-    fn lost(&self, state: &RelayState) -> Option<ColorSet> {
-        let kept = self.kept.as_ref().filter(|k| k.camera == state.camera)?;
-        let (kept, now) = (numbers(&kept.color), numbers(&read(state)?));
+    /// What `state` says about the colours that are kept.
+    fn seen(&self, state: &RelayState) -> Seen {
+        let kept = self.kept.as_ref().filter(|k| k.camera == state.camera);
+        let (Some(kept), Some(now)) = (kept, read(state)) else {
+            return Seen::Own;
+        };
+        let all_rest = at_rest(&now);
+        let (kept, now) = (numbers(&kept.color), numbers(&now));
         let rest = numbers(&ColorSet::neutral());
-        let mut out = now;
+        // A part that was not read stays as it is kept.
+        let mut out: Numbers = std::array::from_fn(|i| now[i].or(kept[i]));
         let (mut missing, mut held) = (false, false);
         for i in 0..now.len() {
             let (Some(k), Some(v), Some(r)) = (kept[i], now[i], rest[i]) else {
@@ -179,6 +196,7 @@ impl Keeper {
                 // Somebody put it to rest, or the camera took another value: that is what it has.
                 if gone && !written.any(|w| resting(w, r)) {
                     out[i] = Some(k);
+                    missing |= all_rest;
                 }
             } else if gone {
                 // A camera that has only what was just written to it has lost the rest.
@@ -186,12 +204,16 @@ impl Keeper {
                 out[i] = Some(k);
             } else if !same(v, k) {
                 // Set outside shading.
-                return None;
+                return Seen::Own;
             } else {
                 held |= !resting(v, r) && !self.fresh[i];
             }
         }
-        (missing && (self.owed || !held)).then(|| color_of(&out))
+        match (missing, held && !self.owed) {
+            (false, _) => Seen::Own,
+            (true, false) => Seen::Lost(Box::new(color_of(&out))),
+            (true, true) => Seen::Mixed,
+        }
     }
 
     fn away(&mut self) {
@@ -252,10 +274,27 @@ impl Keeper {
         if within(self.wrote_ms, now, QUIET_MS) {
             return None;
         }
-        let Some(lost) = self.lost(state) else {
-            self.learn(state);
-            return None;
+        let lost = match self.seen(state) {
+            Seen::Lost(color) => *color,
+            Seen::Own => {
+                self.learn(state);
+                return None;
+            }
+            Seen::Mixed => {
+                // The relay reads the camera anew well within this time.
+                let color = read(state)?;
+                let since = match self.mixed {
+                    Some((before, since)) if before == color => since,
+                    _ => now,
+                };
+                self.mixed = Some((color, since));
+                if !within(Some(since), now, QUIET_MS) {
+                    self.learn(state);
+                }
+                return None;
+            }
         };
+        self.mixed = None;
         self.owed = true;
         self.forget_presses();
         if let Some(kept) = &mut self.kept {
@@ -280,6 +319,10 @@ impl Keeper {
         }
         self.away();
         self.owed = false;
+        self.mixed = None;
+        let before = self.kept.take().filter(|k| k.camera == state.camera);
+        // A part that was not read stays as it is kept.
+        let color = before.map_or(color, |k| k.color.then(&color));
         self.kept = Some(Kept {
             camera: state.camera.clone(),
             color,
@@ -340,10 +383,15 @@ impl ColorKeep {
         lock(&self.cameras).get(id)?.kept.clone()
     }
 
-    /// Whether camera `id` lost its colours and gets them back soon.
+    /// Whether camera `id` lost its colours, or may have, and gets them back soon.
     pub fn restoring(&self, id: &str, state: &RelayState, now: u64) -> bool {
         lock(&self.cameras).get(id).is_some_and(|k| {
-            k.lost(state).is_some() && (k.tries < TRIES || within(k.wrote_ms, now, QUIET_MS))
+            match k.seen(state) {
+                Seen::Own => false,
+                Seen::Lost(_) => k.tries < TRIES || within(k.wrote_ms, now, QUIET_MS),
+                // Not for long: it is the look then, or a loss.
+                Seen::Mixed => true,
+            }
         })
     }
 
