@@ -26,7 +26,7 @@ use bkshading::skin::detector::Face;
 use bkshading::skin::watch::Seen;
 use bkshading::tally::TallyState;
 use bkshading_proto::chart::ChartError;
-use bkshading_proto::color::{ColorState, Contrast, Wheel};
+use bkshading_proto::color::{ColorSet, ColorState, Contrast, Wheel};
 use bkshading_proto::grade::{
     GradeEvent, GradeMode, GradeRefusal, GradeReport, GradeStatus, Picture,
 };
@@ -44,6 +44,11 @@ pub struct Relay {
     pub writes: Arc<Mutex<Vec<Value>>>,
     /// The next writes fail.
     pub broken: Arc<Mutex<bool>>,
+    /// The camera takes no colour (`Some(false)`), or only the gamma of it (`Some(true)`); the relay
+    /// names the colour then.
+    pub gamma_only: Arc<Mutex<Option<bool>>>,
+    /// The relay only queues the next writes: no state in the answer.
+    pub queues: Arc<Mutex<bool>>,
     /// So many of the next writes leave the kelvin as it is; the relay reads that back and names it.
     stuck: Arc<Mutex<u32>>,
     /// Somebody else's kelvin, written right behind the next write and in its answer already.
@@ -86,7 +91,7 @@ impl Relay {
         if *self.broken.lock().unwrap() {
             return None;
         }
-        let req: SetRequest = serde_json::from_value(body).unwrap();
+        let mut req: SetRequest = serde_json::from_value(body).unwrap();
         let mut s = self.state.lock().unwrap();
         let mut stuck = self.stuck.lock().unwrap();
         s.not_applied.clear();
@@ -99,6 +104,13 @@ impl Relay {
         s.params.kelvin = self.newer.lock().unwrap().take().or(s.params.kelvin);
         s.params.tint = req.tint.or(s.params.tint);
         s.params.iso = req.iso.or(s.params.iso);
+        if let (Some(gamma), Some(set)) = (*self.gamma_only.lock().unwrap(), &mut req.color) {
+            s.not_applied.push("color".into());
+            **set = ColorSet {
+                gamma: set.gamma.filter(|_| gamma),
+                ..ColorSet::default()
+            };
+        }
         if let (Some(set), Some(c)) = (req.color, s.color.as_mut()) {
             c.saturation = set.saturation.or(c.saturation);
             if let (Some(k), Some(to)) = (c.contrast.as_mut(), set.contrast) {
@@ -118,6 +130,9 @@ impl Relay {
                 }
             }
         }
+        if *self.queues.lock().unwrap() {
+            return Some(json!({ "applied": 0 }));
+        }
         Some(json!({ "applied": 1, "state": *s }))
     }
 
@@ -127,6 +142,8 @@ impl Relay {
             state: Arc::new(Mutex::new(camera(kelvin, raw))),
             writes: Arc::default(),
             broken: Arc::default(),
+            gamma_only: Arc::default(),
+            queues: Arc::default(),
             stuck: Arc::default(),
             newer: Arc::default(),
             during: Arc::default(),

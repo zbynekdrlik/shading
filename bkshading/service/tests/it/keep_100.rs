@@ -197,3 +197,113 @@ async fn a_failed_press_is_not_made_up_for_later() {
     rig.run(QUIET_MS + 10_000).await;
     assert_eq!(rig.relay.written(), 1);
 }
+
+fn saturation(v: f64) -> ColorSet {
+    ColorSet {
+        saturation: Some(v),
+        ..ColorSet::default()
+    }
+}
+
+#[tokio::test]
+async fn a_colour_the_camera_did_not_take_is_not_written_later() {
+    for queued in [false, true] {
+        let mut rig = Rig::new(ColorKeep::default()).await;
+        rig.run(2_000).await;
+        *rig.relay.gamma_only.lock().unwrap() = Some(false);
+        *rig.relay.queues.lock().unwrap() = queued;
+        rig.press(saturation(1.4)).await;
+        *rig.relay.gamma_only.lock().unwrap() = None;
+        rig.run(QUIET_MS + 10_000).await;
+        assert_eq!(rig.relay.written(), 1, "queued: {queued}");
+    }
+}
+
+#[tokio::test]
+async fn a_restore_that_broke_off_is_finished_and_the_half_look_not_learned() {
+    let mut rig = Rig::new(ColorKeep::default()).await;
+    rig.tune();
+    rig.run(2_000).await;
+    rig.lose();
+    *rig.relay.gamma_only.lock().unwrap() = Some(true);
+    rig.run(5_000).await;
+    assert_eq!(rig.relay.written(), 1);
+    assert!(rig.color().gamma.unwrap().luma == -0.05 && !rig.tuned());
+    // The camera goes away in between, too.
+    rig.relay.state.lock().unwrap().online = false;
+    rig.run(2_000).await;
+    rig.relay.state.lock().unwrap().online = true;
+    *rig.relay.gamma_only.lock().unwrap() = None;
+    rig.run(QUIET_MS + SETTLE_MS + 2_000).await;
+    assert!(rig.tuned(), "{:?}", rig.color());
+}
+
+#[tokio::test]
+async fn a_press_before_the_restore_does_not_cost_the_rest_of_the_look() {
+    // The loss was seen already, or the view still shows the look.
+    for seen in [true, false] {
+        let mut rig = Rig::new(ColorKeep::default()).await;
+        rig.tune();
+        rig.run(2_000).await;
+        rig.lose();
+        if seen {
+            rig.run(1_000).await;
+        }
+        rig.press(saturation(1.4)).await;
+        rig.run(QUIET_MS + SETTLE_MS + 2_000).await;
+        let c = rig.color();
+        assert_eq!(c.saturation, Some(1.4), "seen: {seen}");
+        assert_eq!(c.gamma.unwrap().luma, -0.05, "seen: {seen}");
+    }
+}
+
+#[tokio::test]
+async fn a_press_at_a_camera_that_is_off_changes_nothing_that_is_kept() {
+    let keep = ColorKeep::default();
+    let mut rig = Rig::new(keep.clone()).await;
+    rig.tune();
+    rig.run(2_000).await;
+    let kept = keep.kept("cam1");
+    // Nothing listens there.
+    let mut gone = rig.config.cameras[0].clone();
+    gone.address = "127.0.0.1:9".into();
+    for color in [saturation(1.4), ColorSet::neutral()] {
+        let request = SetRequest {
+            color: Some(Box::new(color)),
+            ..SetRequest::default()
+        };
+        assert!(rig.agg.forward_set(&gone, &request).await.is_err());
+        assert_eq!(keep.kept("cam1"), kept);
+    }
+}
+
+#[tokio::test]
+async fn a_view_from_before_a_reset_is_not_learned() {
+    let mut rig = Rig::new(ColorKeep::default()).await;
+    rig.tune();
+    rig.run(2_000).await;
+    let old = rig.live.borrow().clone();
+    rig.press(ColorSet::neutral()).await;
+    // The look a moment before the press, by its clock, and one a while behind it.
+    for at in [wall_clock_ms() - 5, wall_clock_ms() + 5_000] {
+        rig.live.send_replace(old.clone());
+        tick(&rig.agg, &rig.live, &rig.config.cameras[0], at).await;
+    }
+    rig.now = wall_clock_ms() + 5_000;
+    rig.run(QUIET_MS + SETTLE_MS + 5_000).await;
+    assert_eq!(rig.relay.written(), 1);
+}
+
+#[tokio::test]
+async fn another_model_at_rest_does_not_wipe_them() {
+    let mut rig = Rig::new(ColorKeep::default()).await;
+    let name = |rig: &Rig, n: &str| rig.relay.state.lock().unwrap().camera = Some(n.into());
+    rig.tune();
+    rig.run(2_000).await;
+    rig.lose();
+    name(&rig, "Pocket 4K");
+    rig.run(5_000).await;
+    name(&rig, "Pocket 6K");
+    rig.run(6_000).await;
+    assert!(rig.tuned(), "{:?}", rig.color());
+}
