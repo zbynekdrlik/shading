@@ -10,6 +10,7 @@ use crate::components::color::ColorWheels;
 use crate::components::control_info::ControlInfo;
 use crate::components::header::Header;
 use crate::components::presets::Presets;
+use crate::components::settings::Settings;
 use crate::components::skin::SkinHelper;
 use crate::store::{conn, look_io, net, Store};
 
@@ -76,6 +77,7 @@ pub fn App() -> impl IntoView {
             <ControlInfo />
             <BluetoothDialog />
             <Presets />
+            <Settings />
             <ColorWheels />
             <SkinHelper />
             <ChartMatcher />

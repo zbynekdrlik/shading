@@ -41,7 +41,8 @@ pub struct ServiceConfig {
     #[serde(default)]
     pub tls: Option<TlsConfig>,
     /// The venue-wide expected shutter (shading#47): a denominator, `100` = 1/100 s. A camera's
-    /// own `expected_shutter` wins. Absent = no venue-wide expectation (no alert).
+    /// own `expected_shutter` wins, and so does a value chosen in the panel (`crate::settings`).
+    /// Absent = no venue-wide expectation (no alert).
     #[serde(default)]
     pub expected_shutter: Option<i64>,
     /// The venue-wide expected display LUT state (shading#47): `{ HDMI = true }` = the display LUT
@@ -252,8 +253,7 @@ pub struct CameraConfig {
     pub visiting: bool,
     /// The shutter this camera must run (shading#47): a denominator, `100` = 1/100 s. When the
     /// camera reads another one, the panel shows a red alert and the service logs it. Absent =
-    /// the venue-wide `expected_shutter`, else no alert. After loading it holds the EFFECTIVE value
-    /// (the venue-wide one filled in).
+    /// the venue's (`crate::settings`), else no alert.
     #[serde(default)]
     pub expected_shutter: Option<i64>,
     /// Whether the display LUT must be on or off, per display the camera names (shading#47):
@@ -274,12 +274,8 @@ impl ServiceConfig {
     pub fn from_toml_str(s: &str) -> anyhow::Result<Self> {
         let mut cfg: ServiceConfig = toml::from_str(s)?;
         cfg.validate()?;
-        // shading#47: a camera without its own expected shutter takes the venue-wide one.
-        let venue = cfg.expected_shutter;
-        for cam in &mut cfg.cameras {
-            cam.expected_shutter = cam.expected_shutter.or(venue);
-        }
-        // shading#47: the same for the display LUT, the camera's own table winning whole.
+        // shading#47: a camera without its own display LUT table takes the venue-wide one. The
+        // expected shutter is not filled in: the panel may change the venue's (`crate::settings`).
         let venue_lut = cfg.expected_display_lut.clone();
         for cam in &mut cfg.cameras {
             if cam.expected_display_lut.is_none() {
@@ -289,13 +285,14 @@ impl ServiceConfig {
         Ok(cfg)
     }
 
-    /// shading#47: one problem per camera whose shutter is not checked (no `expected_shutter`, own
-    /// or venue-wide). `GET /api/status` lists them, so an unarmed check is a visible `warn` on
-    /// dcontroller's map instead of silence (12.12.2026: the alert existed, nobody had armed it).
+    /// shading#47: one problem per camera whose shutter this config does not check (no
+    /// `expected_shutter`, own or venue-wide). `GET /api/status` lists them, so an unarmed check is
+    /// a visible `warn` on dcontroller's map instead of silence (12.12.2026: the alert existed,
+    /// nobody had armed it).
     pub fn shutter_check_problems(&self) -> Vec<String> {
         self.cameras
             .iter()
-            .filter(|c| c.expected_shutter.is_none())
+            .filter(|c| c.expected_shutter.or(self.expected_shutter).is_none())
             .map(|c| {
                 format!(
                     "shutter check off for {}: no expected_shutter in the service config",
@@ -321,7 +318,8 @@ impl ServiceConfig {
             .collect()
     }
 
-    /// Every config problem `/api/status` lists: the shutter check, then the LUT check.
+    /// Every problem of the config's own checks, the shutter's first. `/api/status` asks
+    /// `SettingsStore::check_problems`, which knows the panel's choice too.
     pub fn check_problems(&self) -> Vec<String> {
         let mut p = self.shutter_check_problems();
         p.extend(self.lut_check_problems());

@@ -10,6 +10,7 @@ pub mod grade;
 pub mod header;
 pub mod presets;
 pub mod preview;
+pub mod settings;
 pub mod skin;
 pub mod stepper_row;
 

@@ -4,7 +4,8 @@
 .arrange-key:disabled { opacity: 0.45; cursor: default; }
 .arrange-key.selected { border-color: transparent; color: var(--text); box-shadow: inset 0 -3px 0 var(--solo); }
 .reset-num {
-    flex: none; min-height: 48px; padding: 0 14px; border: 1px solid var(--line); border-radius: 12px;
+    flex: 0 1 auto; min-width: 44px; overflow: hidden; text-overflow: ellipsis;
+    min-height: 48px; padding: 0 14px; border: 1px solid var(--line); border-radius: 12px;
     background: transparent; color: var(--label); font-size: 15px; font-weight: 600; cursor: pointer;
 }
 

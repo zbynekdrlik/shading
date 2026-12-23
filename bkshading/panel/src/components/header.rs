@@ -201,11 +201,24 @@ pub fn Header() -> impl IntoView {
                     aria-haspopup="dialog"
                     title="Presety: uložiť a vyvolať hodnoty kamier"
                     aria-label="Presety"
-                    on:click=move |_| store.presets_open.set(true)
+                    on:click=move |_| store.open_presets()
                 >
                     // On a narrower bar only the star shows (style.css: the bar must never scroll).
                     <span class="pk-ico" aria-hidden="true">"★"</span>
                     <span class="pk-txt">" Presety"</span>
+                </button>
+                // shading#98: the venue's settings.
+                <button
+                    type="button"
+                    class="settings-key iconbtn"
+                    data-role="settings-open"
+                    aria-haspopup="dialog"
+                    title="Nastavenia"
+                    aria-label="Nastavenia"
+                    on:click=move |_| store.open_settings()
+                >
+                    // U+FE0E: the plain sign, never a coloured emoji.
+                    "⚙\u{fe0e}"
                 </button>
                 <button
                     type="button"

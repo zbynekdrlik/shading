@@ -687,8 +687,8 @@ UseDomains=no
   `GET /api/status` problem (`shutter check off for <id>: no expected_shutter in the service
   config`, health `warn`) and a WARN line at start, so an unarmed check is never silent.
 - **`CameraView.expectedShutter` + `CameraView.shutterMismatch` (v0.2.19, shading#47, additive,
-  `GET /api/cameras` and `/ws`).** `expectedShutter` is the effective `expected_shutter` (`null`
-  without one); `shutterMismatch` is `true` when the camera's read `state.params.shutter` differs
+  `GET /api/cameras` and `/ws`).** `expectedShutter` is the value the camera is checked against (since
+  v0.2.51 the panel's choice may replace the venue-wide key, see `/api/settings`; `null` without one); `shutterMismatch` is `true` when the camera's read `state.params.shutter` differs
   from it (`false` when either is unknown). The panel shows a red Slovak alert
   (`Uzávierka 1/60 — má byť 1/100`); the service logs one WARN when a camera enters the mismatch
   and one INFO when it matches again (also when the camera goes offline). `expected_shutter`
@@ -696,6 +696,24 @@ UseDomains=no
   is ignored; the service logs `shutter check: expected 1/N` or `off` per camera at start.
   `CameraView.state.outsideChanges` is the relay's field (shading#46) passed through; the panel
   shows the newest one in the card with its age (`pred 3 min`).
+- **The venue's settings (since v0.2.51, shading#98, additive).** The venue-wide shutter can be chosen in the
+  panel, without a restart. The shutter a camera is checked against is its OWN `expected_shutter` in the
+  config, else the value chosen in the panel, else the config's venue-wide `expected_shutter`.
+  - `GET /api/settings` -> `{"expectedShutter": 60 | null, "source": "panel" | "config" | "none",
+    "ownCameras": ["cam7"]}`: the venue's value (`null` = not checked), who set it, and the cameras whose own
+    key wins over it.
+  - `PUT /api/settings {"expectedShutter": 60 | null}` -> 200, the same fields plus `caller` and `previous`
+    (the value before). A body without the key, or a value that is not a positive integer or `null`, is 200
+    `{"error": "malformed"}` and stores nothing; a failed file write is 500 `{"error": "write"}` and changes
+    nothing. A taken change is pushed over `/ws` at once (`expectedShutter`, `shutterMismatch`) and logged with
+    the caller, the old and the new value. It writes to no camera.
+  - Stored in `bkshading-settings.json` beside `--layout-file` (else beside `--config`; `--settings-file`
+    overrides; with none of the three, or while the file cannot be read, in memory only). It outlives a restart and WINS over a later change of
+    the config's venue-wide value.
+  - A camera left unchecked by the panel's `null` is a `GET /api/status` problem (`shutter check off for <id>:
+    switched off in the panel`, health `warn`), like one the config never armed.
+  - **camera-box:** nothing to change. A rig check that expects a certain shutter reads
+    `CameraView.expectedShutter`, not the config file.
 - **Service config `autofocus` (since v0.2.49, shading#90, optional, additive).** In a `[[camera]]` block:
   `autofocus = "http://cam5.lan:8797"`, the autofocus service of THAT camera, `http://<host>:<port>` and
   nothing more (another scheme, a path or a password is refused at load, `--check-config` reports it). The

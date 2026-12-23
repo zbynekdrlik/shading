@@ -19,6 +19,7 @@
 //!   - [`record`] — recording on the cameras' cards: the state, the calls, the alarms (shading#87).
 //!   - [`rest`] — the Blackmagic camera REST API paths and JSON shapes (shading#6).
 //!   - [`rig`] — the rig-service contract v2: `GET /api/status`, `PUT /api/state` (shading#54).
+//!   - [`settings`] — the venue's settings the panel changes (shading#98).
 //!   - [`skin`] — the skin helper: the face's colour, the proposal, the reference (shading#85).
 //!   - [`usage`] — per-control UI usage: the panel's events, their checks and the summary (shading#43).
 //!   - [`read`] — pure assembly of live state from the REST answers + pure write planning.
@@ -41,6 +42,7 @@ pub mod read;
 pub mod record;
 pub mod rest;
 pub mod rig;
+pub mod settings;
 pub mod skin;
 pub mod usage;
 pub mod wire;

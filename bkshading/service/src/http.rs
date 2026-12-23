@@ -23,6 +23,7 @@ use bkshading_proto::bluetooth::{
 use bkshading_proto::layout::{LayoutDoc, LayoutPut};
 use bkshading_proto::record::{START_URL, STOP_URL};
 use bkshading_proto::rig::{parse_state, ChangeError, PowerState};
+use bkshading_proto::settings::SETTINGS_URL;
 use bkshading_proto::wire::{
     Aggregate, NotAppliedReason, ServerMsg, SetRequest, CAMERA_STATUS_HEADER,
     NOT_APPLIED_REASON_HEADER,
@@ -51,6 +52,7 @@ mod grade;
 mod presence;
 mod presets;
 mod record;
+mod settings;
 mod skin;
 
 pub use presence::viewer_beat;
@@ -153,6 +155,10 @@ pub fn router(state: AppState) -> Router {
             put(presets::save_preset).delete(presets::delete_preset),
         )
         .route("/api/presets/:name/recall", post(presets::recall_preset))
+        .route(
+            SETTINGS_URL,
+            get(settings::get_settings).put(settings::put_settings),
+        )
         .route(START_URL, post(record::start))
         .route(STOP_URL, post(record::stop))
         .route("/api/relays/register", post(register_relay))
@@ -558,7 +564,7 @@ fn status_now(state: &AppState) -> bkshading_proto::rig::RigStatus {
         &bkshading_proto::rig::process_run_id(),
         &state.config.machine_file,
         state.config.machine.as_ref(),
-        &state.config.check_problems(),
+        &state.agg.settings().check_problems(&state.config),
     );
     // shading#68: the named panels (and their machine's OBS), additive in contract v2.
     let now = wall_clock_ms();
@@ -625,6 +631,8 @@ async fn put_state(
             state
                 .live_tx
                 .send_modify(|current| *current = Arc::new(idle));
+            // The settings may have changed while that view was made (shading#98).
+            state.agg.republish(&state.live_tx);
         }
     }
     let s = state.clone();
