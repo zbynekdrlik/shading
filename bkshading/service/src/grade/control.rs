@@ -14,14 +14,14 @@ use std::collections::VecDeque;
 use bkshading_proto::color::SATURATION_RANGE;
 use bkshading_proto::grade::{GradeAdvice, GradeChange, GradeStatus, Picture};
 use bkshading_proto::mapping::TINT_RANGE;
-use bkshading_proto::skin::{SkinColor, SkinReading, SkinStatus};
+use bkshading_proto::skin::{hue_past, SkinColor, SkinReading, SkinStatus};
 
 use super::look::Target;
 use super::values::{
     change, same, Values, CONTRAST, GAMMA_LUMA, HUE, KELVIN, LIFT_LUMA, LUMA_MIX, PIVOT,
     SATURATION, TINT,
 };
-use crate::skin::propose::{coloured_light, whole_way, KELVIN_STEP, PER_MIRED, PER_TINT};
+use crate::skin::propose::{coloured_light, moved, whole_way, KELVIN_STEP, PER_MIRED, PER_TINT};
 use crate::skin::watch::View;
 
 /// How the picture answers the corrector: measured on cam5 (23.12.2026, Pocket 4K, Blackmagic RAW
@@ -89,6 +89,9 @@ const BLACK_BAND: Band = Band {
 /// or orange for somebody whose skin has another colour than the look's.
 pub const MIRED_LIMIT: f64 = 35.0;
 pub const TINT_LIMIT: f64 = 10.0;
+/// So many degrees of hue a person's own skin may lie from the look's. A child on cam5 stood 10 from
+/// the adult the look was read with (shading#90).
+const PERSON_HUE: f64 = 14.0;
 pub const GAMMA_LIMIT: f64 = 0.25;
 pub const LIFT_LIMIT: f64 = 0.03;
 
@@ -573,7 +576,12 @@ impl Memory {
     fn seen(&self, reading: &SkinReading, i: &Input) -> Scene {
         let black = i.picture.map(|p| p.black).filter(|b| *b < NOTHING_BLACK);
         let (ab, ar) = aim(i).cb_cr();
-        let (cb, cr) = reading.color.cb_cr();
+        // How far each of them is from what the look makes of that person.
+        let missing = |color: &SkinColor| {
+            let ((cb, cr), (pb, pr)) = (color.cb_cr(), aim_for(color, i).cb_cr());
+            (pb - cb, pr - cr)
+        };
+        let (mb, mr) = missing(&reading.color);
         let all = || self.others.iter().map(|o| o.reading);
         let level = i.target.skin.brightness;
         let blacks = self.others.iter().filter_map(|o| o.black);
@@ -582,8 +590,8 @@ impl Memory {
         Scene {
             reading: SkinReading {
                 color: SkinColor::from_cb_cr(
-                    ab - shared(ab - cb, all().map(|r| ab - r.color.cb_cr().0)),
-                    ar - shared(ar - cr, all().map(|r| ar - r.color.cb_cr().1)),
+                    ab - shared(mb, all().map(|r| missing(&r.color).0)),
+                    ar - shared(mr, all().map(|r| missing(&r.color).1)),
                 ),
                 brightness: level
                     - shared(
@@ -599,7 +607,7 @@ impl Memory {
     fn waits_for_longer(&self, reading: &SkinReading, i: &Input) -> bool {
         let face = (reading.brightness - i.target.skin.brightness).abs();
         !self.others.is_empty()
-            && (reading.color.distance(&aim(i)) > COLOR_BAND.start
+            && (reading.color.distance(&aim_for(&reading.color, i)) > COLOR_BAND.start
                 || (i.corrector && face > FACE_BAND.start))
     }
 
@@ -762,6 +770,34 @@ pub fn aim(i: &Input) -> SkinColor {
         ..i.target.skin.color
     }
 }
+
+/// The colour the look gives this person. Kelvin moves mostly the strength of a skin's colour, tint
+/// mostly its hue, and in the hue people differ: so with the look's own tint and the look's strength
+/// of colour the hue stays the person's. Only what is beyond [`PERSON_HUE`] is a wrong picture.
+fn aim_for(skin: &SkinColor, i: &Input) -> SkinColor {
+    let aim = aim(i);
+    let own = i.target.balance.tint as f64;
+    let tint = own - i.values.get(TINT).unwrap_or(own);
+    // More mireds make the skin paler: halve towards the look's strength of colour.
+    let (mut low, mut high) = (-SEARCH_MIRED, SEARCH_MIRED);
+    for _ in 0..24 {
+        let middle = (low + high) / 2.0;
+        if moved(skin, middle, tint).saturation > aim.saturation {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    let person = moved(skin, (low + high) / 2.0, tint);
+    let off = hue_past(person.hue, aim.hue);
+    SkinColor {
+        hue: aim.hue + off.clamp(-PERSON_HUE, PERSON_HUE),
+        ..aim
+    }
+}
+
+/// Wider than the white balance ever has to go.
+const SEARCH_MIRED: f64 = 120.0;
 
 struct Within {
     to: f64,

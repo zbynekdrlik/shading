@@ -1027,8 +1027,8 @@ async fn a_press_writes_only_the_proposal_that_was_on_the_screen() {
     rig.watched(12).await;
     let shown = rig.report().await.proposal;
     let body = json!({ "confirm": true, "proposal": shown });
-    // While the question waited, another person came.
-    rig.skin.color.hue = 122.0;
+    // While the question waited, the light changed.
+    rig.skin.color.saturation = 0.17;
     rig.watched(45).await;
     assert_ne!(rig.report().await.proposal, shown);
     let path = "/api/cameras/cam1/grade/apply";

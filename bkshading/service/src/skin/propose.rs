@@ -9,8 +9,8 @@
 
 use bkshading_proto::mapping::{KELVIN_MAX_FALLBACK, KELVIN_MIN_FALLBACK, TINT_RANGE};
 use bkshading_proto::skin::{
-    SkinColor, SkinProposal, SkinReading, SkinReference, SkinReport, SkinStatus, WhiteBalance,
-    SKIN_LINE_HUE,
+    cb_cr_of, SkinColor, SkinProposal, SkinReading, SkinReference, SkinReport, SkinStatus,
+    WhiteBalance, SKIN_LINE_HUE,
 };
 use bkshading_proto::wire::RelayState;
 
@@ -141,6 +141,14 @@ pub fn whole_way(skin: &SkinColor, target: &SkinColor) -> (f64, f64) {
         (red * PER_TINT.1 - PER_TINT.0 * blue) / det,
         (PER_MIRED.0 * blue - PER_MIRED.1 * red) / det,
     )
+}
+
+/// How `skin` shows once the white balance moved by `mired` and `tint`, by the measured response.
+pub fn moved(skin: &SkinColor, mired: f64, tint: f64) -> SkinColor {
+    let [r, g, b] = skin.rgb().map(|v| v.max(0.05));
+    let red = (PER_MIRED.0 * mired + PER_TINT.0 * tint).exp();
+    let blue = (PER_MIRED.1 * mired + PER_TINT.1 * tint).exp();
+    cb_cr_of([r * red, g, b * blue]).map_or(*skin, |(cb, cr)| SkinColor::from_cb_cr(cb, cr))
 }
 
 /// One step of the white balance from `from` that moves `skin` towards `target`.
