@@ -3,14 +3,16 @@
 //! service keeps what the corrector had last, `bkshading-colors.json` beside `--layout-file` (else
 //! beside `--config`, `--colors-file` overrides; none = memory only), and writes it back.
 //!
-//! Neutral values somebody asked for through shading are kept as such, so a reset stays a reset.
+//! Only colours the camera was seen to have are kept, so nothing is ever written that it did not
+//! show before. A write through shading only says which parts may have changed: a reset stays a
+//! reset, and a press on a camera that has lost its colours does not cost the rest of them.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use bkshading_proto::color::{ColorSet, WheelKind, COLOR_KEY, READ_BACK_EPS};
+use bkshading_proto::color::{ColorSet, ContrastSet, WheelKind, WheelSet};
 use bkshading_proto::wire::{Aggregate, RelayState, SetRequest};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
@@ -55,19 +57,17 @@ pub struct Kept {
     pub color: ColorSet,
 }
 
-/// The numbers of `set`, `None` where it says nothing.
-fn numbers(set: &ColorSet) -> Vec<Option<f64>> {
-    let mut out = Vec::new();
-    for kind in WheelKind::ALL {
-        let w = set.wheel(kind);
-        out.extend([
-            w.and_then(|w| w.red),
-            w.and_then(|w| w.green),
-            w.and_then(|w| w.blue),
-            w.and_then(|w| w.luma),
-        ]);
+/// Every number of a corrector: four wheels of red, green, blue and luma, then the rest.
+type Numbers = [Option<f64>; 21];
+
+fn numbers(set: &ColorSet) -> Numbers {
+    let mut out = [None; 21];
+    for (kind, four) in WheelKind::ALL.iter().zip(out.as_chunks_mut::<4>().0) {
+        if let Some(w) = set.wheel(*kind) {
+            four.copy_from_slice(&[w.red, w.green, w.blue, w.luma]);
+        }
     }
-    out.extend([
+    out[16..].copy_from_slice(&[
         set.contrast.and_then(|c| c.adjust),
         set.contrast.and_then(|c| c.pivot),
         set.hue,
@@ -77,33 +77,37 @@ fn numbers(set: &ColorSet) -> Vec<Option<f64>> {
     out
 }
 
-/// Whether each number `read` gives passes `ok` beside the same number of `other`.
-fn each(read: &ColorSet, other: &ColorSet, ok: impl Fn(f64, f64, f64) -> bool) -> bool {
-    let rest = numbers(&ColorSet::neutral());
-    let pairs = numbers(read).into_iter().zip(numbers(other)).zip(rest);
-    pairs.into_iter().all(|((v, o), r)| match (v, o, r) {
-        (Some(v), Some(o), Some(r)) => ok(v, o, r),
-        _ => true,
-    })
+fn color_of(n: &Numbers) -> ColorSet {
+    let mut out = ColorSet::default();
+    for (kind, four) in WheelKind::ALL.iter().zip(n.as_chunks::<4>().0) {
+        *out.wheel_mut(*kind) = Some(WheelSet {
+            red: four[0],
+            green: four[1],
+            blue: four[2],
+            luma: four[3],
+        });
+    }
+    out.contrast = Some(ContrastSet {
+        adjust: n[16],
+        pivot: n[17],
+    });
+    (out.hue, out.saturation, out.luma_mix) = (n[18], n[19], n[20]);
+    out
 }
 
-fn near(a: f64, b: f64) -> bool {
-    (a - b).abs() < READ_BACK_EPS / 10.0
+/// A camera shows -0.0025 as -0.003.
+fn same(a: f64, b: f64) -> bool {
+    (a - b).abs() < 0.0015
 }
 
-/// Whether nothing in `set` differs from the corrector at rest.
+fn resting(v: f64, rest: f64) -> bool {
+    (v - rest).abs() < 0.0005
+}
+
 fn at_rest(set: &ColorSet) -> bool {
-    each(set, set, |v, _, rest| near(v, rest))
-}
-
-fn same(read: &ColorSet, kept: &ColorSet) -> bool {
-    each(read, kept, |v, k, _| near(v, k))
-}
-
-/// Whether `read` is `kept` with some parts at rest: what a write that broke off leaves, or a press
-/// on a camera that had lost its colours.
-fn partly(read: &ColorSet, kept: &ColorSet) -> bool {
-    !same(read, kept) && each(read, kept, |v, k, rest| near(v, k) || near(v, rest))
+    let rest = numbers(&ColorSet::neutral());
+    let mut pairs = numbers(set).into_iter().zip(rest);
+    pairs.all(|(v, r)| v.zip(r).is_none_or(|(v, r)| resting(v, r)))
 }
 
 /// The corrector as the camera reports it; `None` when it did not say every wheel.
@@ -113,38 +117,41 @@ fn read(state: &RelayState) -> Option<ColorSet> {
     whole.then(|| ColorSet::of_state(c)).flatten()
 }
 
-/// One colour write: what was kept before it, and with it.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Asked {
-    before: Option<Kept>,
-    after: Option<Kept>,
+/// A colour write that went out and whose result is not known for sure yet.
+#[derive(Debug, Clone)]
+struct Press {
+    id: u64,
+    set: Numbers,
 }
 
 /// What came of a colour write.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Outcome<'a> {
-    /// The camera's state behind it.
+    /// The camera's state behind it: the parts written are read back.
     State(&'a RelayState),
-    /// The relay took it; what became of it is in a later reading.
-    Queued,
     /// It surely never went out to the camera.
     NotSent,
-    /// It failed on the way: the camera may have taken it.
+    /// Queued in the relay, or failed on the way: a later reading tells.
     Unknown,
 }
 
 /// One camera's colours over time.
 #[derive(Debug, Clone, Default)]
 struct Keeper {
+    /// The last colours the camera was seen with, while it had them.
     kept: Option<Kept>,
+    /// The writes since the last look that counts, but for those the camera confirmed.
+    presses: Vec<Press>,
+    /// The parts of those it did: `kept` has them already, a view may not.
+    fresh: [bool; 21],
+    last_press: u64,
     /// The last colour write: when it went out, then when it was done.
     wrote_ms: Option<u64>,
     /// Since when the camera is seen without its colours.
     lost_ms: Option<u64>,
-    /// It lost them and does not have all of them back: a reading with a part of them is not learned.
+    /// It lost them and does not have all of them back.
     owed: bool,
     tries: u8,
-    queued: Option<Asked>,
 }
 
 /// Whether `now` is less than `span` from `at`, either way: a write may be stamped behind the look
@@ -153,17 +160,38 @@ fn within(at: Option<u64>, now: u64, span: u64) -> bool {
     at.is_some_and(|at| now.abs_diff(at) < span)
 }
 
-fn refused(state: &RelayState) -> bool {
-    state.not_applied.iter().any(|k| k == COLOR_KEY)
-}
-
 impl Keeper {
-    /// The colours the camera has lost, as `state` shows it.
+    /// The colours the camera should have back, when `state` shows that it lost them: parts nobody
+    /// wrote to are at rest, and every other such part is too, or (`owed`) is back already.
     fn lost(&self, state: &RelayState) -> Option<ColorSet> {
         let kept = self.kept.as_ref().filter(|k| k.camera == state.camera)?;
-        let now = read(state)?;
-        let gone = at_rest(&now) && !at_rest(&kept.color);
-        (gone || (self.owed && partly(&now, &kept.color))).then_some(kept.color)
+        let (kept, now) = (numbers(&kept.color), numbers(&read(state)?));
+        let rest = numbers(&ColorSet::neutral());
+        let mut out = now;
+        let (mut missing, mut held) = (false, false);
+        for i in 0..now.len() {
+            let (Some(k), Some(v), Some(r)) = (kept[i], now[i], rest[i]) else {
+                continue;
+            };
+            let gone = resting(v, r) && !same(v, k);
+            let mut written = self.presses.iter().filter_map(|p| p.set[i]).peekable();
+            if written.peek().is_some() {
+                // Somebody put it to rest, or the camera took another value: that is what it has.
+                if gone && !written.any(|w| resting(w, r)) {
+                    out[i] = Some(k);
+                }
+            } else if gone {
+                // A camera that has only what was just written to it has lost the rest.
+                missing = true;
+                out[i] = Some(k);
+            } else if !same(v, k) {
+                // Set outside shading.
+                return None;
+            } else {
+                held |= !resting(v, r) && !self.fresh[i];
+            }
+        }
+        (missing && (self.owed || !held)).then(|| color_of(&out))
     }
 
     fn away(&mut self) {
@@ -171,39 +199,52 @@ impl Keeper {
         self.tries = 0;
     }
 
-    /// The colours of `asked` are not the camera's: back to those before it, unless somebody wrote
-    /// others since.
-    fn take_back(&mut self, asked: Asked) {
-        if self.kept == asked.after {
-            self.kept = asked.before;
+    fn forget_presses(&mut self) {
+        self.presses.clear();
+        self.fresh = [false; 21];
+    }
+
+    fn asked(&mut self, set: &ColorSet, now: u64) -> u64 {
+        self.wrote_ms = Some(now);
+        self.last_press += 1;
+        self.presses.push(Press {
+            id: self.last_press,
+            set: numbers(&set.resolved()),
+        });
+        self.last_press
+    }
+
+    fn done(&mut self, id: u64, outcome: Outcome<'_>, now: u64) {
+        self.wrote_ms = Some(now);
+        match outcome {
+            Outcome::NotSent => self.presses.retain(|p| p.id != id),
+            Outcome::State(state) => self.confirm(id, state),
+            Outcome::Unknown => {}
         }
     }
 
-    fn done(&mut self, asked: Asked, outcome: Outcome<'_>, now: u64) {
-        self.wrote_ms = Some(now);
-        let kept = asked.after.as_ref().map(|k| k.color);
-        match outcome {
-            Outcome::State(state) => {
-                let (Some(kept), Some(read)) = (kept, read(state)) else {
-                    return;
-                };
-                if same(&read, &kept) {
-                } else if refused(state) {
-                    self.take_back(asked);
-                } else if partly(&read, &kept) {
-                    // It was switched off since the last look: the rest is still to come.
-                    self.owed = true;
-                }
+    /// The camera reads back what write `id` asked for: it has these colours. Only for a write that
+    /// stands alone; what several left behind is for the next look.
+    fn confirm(&mut self, id: u64, state: &RelayState) {
+        let ([press], Some(kept)) = (&self.presses[..], &mut self.kept) else {
+            return;
+        };
+        let Some(now) = read(state).filter(|_| press.id == id && kept.camera == state.camera)
+        else {
+            return;
+        };
+        let (now, mut have) = (numbers(&now), numbers(&kept.color));
+        let mut fresh = self.fresh;
+        for (i, asked) in press.set.iter().enumerate() {
+            let Some(asked) = asked else { continue };
+            match now[i] {
+                Some(v) if same(v, *asked) => (have[i], fresh[i]) = (Some(v), true),
+                _ => return,
             }
-            Outcome::Queued => self.queued = Some(asked),
-            Outcome::NotSent => self.take_back(asked),
-            // At rest before it: a failed write must not be made up for later. Else it stands, a
-            // reset too, and the next reading tells.
-            Outcome::Unknown if asked.before.as_ref().is_some_and(|b| at_rest(&b.color)) => {
-                self.take_back(asked)
-            }
-            Outcome::Unknown => {}
         }
+        kept.color = color_of(&have);
+        self.fresh = fresh;
+        self.presses.clear();
     }
 
     /// One look at the camera: the colours to write back now.
@@ -211,24 +252,27 @@ impl Keeper {
         if within(self.wrote_ms, now, QUIET_MS) {
             return None;
         }
-        if let Some(asked) = self.queued.take().filter(|_| refused(state)) {
-            self.take_back(asked);
-        }
         let Some(lost) = self.lost(state) else {
             self.learn(state);
             return None;
         };
         self.owed = true;
+        self.forget_presses();
+        if let Some(kept) = &mut self.kept {
+            kept.color = lost;
+        }
         let since = *self.lost_ms.get_or_insert(now);
         if within(Some(since), now, SETTLE_MS) || self.tries >= TRIES {
             return None;
         }
         self.tries += 1;
+        self.wrote_ms = Some(now);
         Some(lost)
     }
 
     fn learn(&mut self, state: &RelayState) {
         let Some(color) = read(state) else { return };
+        self.forget_presses();
         // Another model at rest under this id says nothing about the colours of the one before it.
         let other = |k: &Kept| k.camera != state.camera && !at_rest(&k.color);
         if at_rest(&color) && self.kept.as_ref().is_some_and(other) {
@@ -276,6 +320,8 @@ impl ColorKeep {
         };
         let keeper = |kept: &Kept| Keeper {
             kept: Some(kept.clone()),
+            // The service may have stopped before a restore was finished.
+            owed: true,
             ..Keeper::default()
         };
         let cameras = saved.iter().map(|(id, k)| (id.clone(), keeper(k)));
@@ -301,26 +347,17 @@ impl ColorKeep {
         })
     }
 
-    /// `set` goes out to camera `id`; [`ColorKeep::done`] takes the answer back.
-    pub(crate) fn asked(&self, id: &str, set: &ColorSet, now: u64) -> Asked {
+    /// `set` goes out to camera `id`; [`ColorKeep::done`] takes the answer to the number returned.
+    pub(crate) fn asked(&self, id: &str, set: &ColorSet, now: u64) -> u64 {
         let mut cameras = lock(&self.cameras);
-        let k = cameras.entry(id.to_string()).or_default();
-        k.wrote_ms = Some(now);
-        k.queued = None;
-        let before = k.kept.clone();
-        if let Some(kept) = &mut k.kept {
-            kept.color = kept.color.then(&set.resolved());
-        }
-        Asked {
-            before,
-            after: k.kept.clone(),
-        }
+        cameras.entry(id.to_string()).or_default().asked(set, now)
     }
 
-    /// What came of the write `asked`, at `now`.
-    pub(crate) fn done(&self, id: &str, asked: Asked, outcome: Outcome<'_>, now: u64) {
+    /// What came of the write `press`, at `now`. A caller that went away never says: the write
+    /// counts as unknown.
+    pub(crate) fn done(&self, id: &str, press: u64, outcome: Outcome<'_>, now: u64) {
         if let Some(k) = lock(&self.cameras).get_mut(id) {
-            k.done(asked, outcome, now);
+            k.done(press, outcome, now);
         }
     }
 
@@ -386,8 +423,8 @@ pub async fn tick(
         color: Some(Box::new(color)),
         ..SetRequest::default()
     };
-    // `forward_set` logs what came of it.
-    if let Ok(Some(rs)) = agg.forward_set(cam, &request).await {
+    // Not a press: past `forward_set`, which would count it as one. `send_set` logs what came of it.
+    if let Ok(Some(rs)) = agg.send_set(cam, &request).await {
         agg.publish_update(live_tx, cam, rs);
     }
 }

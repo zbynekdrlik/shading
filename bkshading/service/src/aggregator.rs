@@ -598,19 +598,19 @@ impl Aggregator {
         let Some(color) = &req.color else {
             return self.send_set(cam, req).await;
         };
-        let asked = self.keep.asked(&cam.id, color, wall_clock_ms());
+        let press = self.keep.asked(&cam.id, color, wall_clock_ms());
         let result = self.send_set(cam, req).await;
         let outcome = match &result {
             Ok(Some(state)) => Outcome::State(state),
-            Ok(None) => Outcome::Queued,
             Err(e) if surely_not_sent(e) => Outcome::NotSent,
-            Err(_) => Outcome::Unknown,
+            Ok(None) | Err(_) => Outcome::Unknown,
         };
-        self.keep.done(&cam.id, asked, outcome, wall_clock_ms());
+        self.keep.done(&cam.id, press, outcome, wall_clock_ms());
         result
     }
 
-    async fn send_set(
+    /// The write itself, unknown to the colour keeper.
+    pub(crate) async fn send_set(
         &self,
         cam: &CameraConfig,
         req: &SetRequest,
@@ -829,7 +829,7 @@ impl Aggregator {
 }
 
 /// Whether a write that failed with `e` surely never reached the camera: the service or the relay is
-/// off, the camera is offline, the relay is not registered or did not take the connection.
+/// off, the camera is offline, a value is out of range, the relay is not registered or did not take the connection.
 fn surely_not_sent(e: &anyhow::Error) -> bool {
     if let Some(sent) = e.chain().find_map(|c| c.downcast_ref::<reqwest::Error>()) {
         return sent.is_connect();
@@ -841,6 +841,7 @@ fn surely_not_sent(e: &anyhow::Error) -> bool {
         NotAppliedReason::ServiceOff,
         NotAppliedReason::RelayOff,
         NotAppliedReason::CameraOffline,
+        NotAppliedReason::NotInChoices,
         NotAppliedReason::RelayUnreachable,
     ]
     .iter()
