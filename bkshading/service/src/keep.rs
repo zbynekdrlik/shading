@@ -3,14 +3,16 @@
 //! service keeps what the corrector had last, `bkshading-colors.json` beside `--layout-file` (else
 //! beside `--config`, `--colors-file` overrides; none = memory only), and writes it back.
 //!
-//! Neutral values somebody asked for through shading are kept as such, so a reset stays a reset.
+//! Only colours the camera was seen to have are kept, so nothing is ever written that it did not
+//! show before. A write through shading only says which parts may have changed: a reset stays a
+//! reset, and a press on a camera that has lost its colours does not cost the rest of them.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use bkshading_proto::color::{ColorSet, WheelKind, READ_BACK_EPS};
+use bkshading_proto::color::{ColorSet, ContrastSet, WheelKind, WheelSet};
 use bkshading_proto::wire::{Aggregate, RelayState, SetRequest};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
@@ -33,6 +35,9 @@ pub const SETTLE_MS: u64 = 3_000;
 /// Writes to a camera that stays neutral, until it goes away or shows other colours.
 pub const TRIES: u8 = 3;
 
+/// After a failed save.
+const SAVE_AGAIN: Duration = Duration::from_secs(30);
+
 const TICK: Duration = Duration::from_secs(1);
 
 /// Where the file goes (`power::service_file_path`).
@@ -47,24 +52,22 @@ pub fn colors_path(
 /// What a camera's corrector had last.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Kept {
-    /// The body's name: another one under the same id does not get these colours.
+    /// The model's name: another model under the same id does not get these colours.
     pub camera: Option<String>,
     pub color: ColorSet,
 }
 
-/// The numbers of `set`, `None` where it says nothing.
-fn numbers(set: &ColorSet) -> Vec<Option<f64>> {
-    let mut out = Vec::new();
-    for kind in WheelKind::ALL {
-        let w = set.wheel(kind);
-        out.extend([
-            w.and_then(|w| w.red),
-            w.and_then(|w| w.green),
-            w.and_then(|w| w.blue),
-            w.and_then(|w| w.luma),
-        ]);
+/// Every number of a corrector: four wheels of red, green, blue and luma, then the rest.
+type Numbers = [Option<f64>; 21];
+
+fn numbers(set: &ColorSet) -> Numbers {
+    let mut out = [None; 21];
+    for (kind, four) in WheelKind::ALL.iter().zip(out.as_chunks_mut::<4>().0) {
+        if let Some(w) = set.wheel(*kind) {
+            four.copy_from_slice(&[w.red, w.green, w.blue, w.luma]);
+        }
     }
-    out.extend([
+    out[16..].copy_from_slice(&[
         set.contrast.and_then(|c| c.adjust),
         set.contrast.and_then(|c| c.pivot),
         set.hue,
@@ -74,14 +77,37 @@ fn numbers(set: &ColorSet) -> Vec<Option<f64>> {
     out
 }
 
-/// Whether nothing in `set` differs from the corrector at rest.
+fn color_of(n: &Numbers) -> ColorSet {
+    let mut out = ColorSet::default();
+    for (kind, four) in WheelKind::ALL.iter().zip(n.as_chunks::<4>().0) {
+        *out.wheel_mut(*kind) = Some(WheelSet {
+            red: four[0],
+            green: four[1],
+            blue: four[2],
+            luma: four[3],
+        });
+    }
+    out.contrast = Some(ContrastSet {
+        adjust: n[16],
+        pivot: n[17],
+    });
+    (out.hue, out.saturation, out.luma_mix) = (n[18], n[19], n[20]);
+    out
+}
+
+/// A camera shows -0.0025 as -0.003.
+fn same(a: f64, b: f64) -> bool {
+    (a - b).abs() < 0.0015
+}
+
+fn resting(v: f64, rest: f64) -> bool {
+    (v - rest).abs() < 0.0005
+}
+
 fn at_rest(set: &ColorSet) -> bool {
     let rest = numbers(&ColorSet::neutral());
-    let near = |(v, r): (Option<f64>, Option<f64>)| match (v, r) {
-        (Some(v), Some(r)) => (v - r).abs() < READ_BACK_EPS / 10.0,
-        _ => true,
-    };
-    numbers(set).into_iter().zip(rest).all(near)
+    let mut pairs = numbers(set).into_iter().zip(rest);
+    pairs.all(|(v, r)| v.zip(r).is_none_or(|(v, r)| resting(v, r)))
 }
 
 /// The corrector as the camera reports it; `None` when it did not say every wheel.
@@ -91,33 +117,180 @@ fn read(state: &RelayState) -> Option<ColorSet> {
     whole.then(|| ColorSet::of_state(c)).flatten()
 }
 
+/// A colour write that went out and whose result is not known for sure yet.
+#[derive(Debug, Clone)]
+struct Press {
+    id: u64,
+    set: Numbers,
+}
+
+impl Press {
+    fn only_rests(&self) -> bool {
+        let rest = numbers(&ColorSet::neutral());
+        let mut pairs = self.set.iter().zip(rest);
+        pairs.all(|(w, r)| w.zip(r).is_none_or(|(w, r)| resting(w, r)))
+    }
+}
+
+/// What came of a colour write.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Outcome<'a> {
+    /// The camera's state behind it: the parts written are read back.
+    State(&'a RelayState),
+    /// It surely never went out to the camera.
+    NotSent,
+    /// Queued in the relay, or failed on the way: a later reading tells.
+    Unknown,
+}
+
+/// A camera's reading beside the colours that are kept.
+enum Seen {
+    /// These are its colours.
+    Own,
+    /// It lost them: every part it had is at rest, or (`owed`) is back already. What to write.
+    Lost(Box<ColorSet>),
+    /// Some parts are at rest, others are not: somebody put a wheel to rest outside shading, or the
+    /// relay's first reading after a power cycle broke off and the rest of it is old.
+    Mixed,
+}
+
 /// One camera's colours over time.
 #[derive(Debug, Clone, Default)]
 struct Keeper {
+    /// The last colours the camera was seen with, while it had them.
     kept: Option<Kept>,
-    /// The last colour write.
+    /// The writes since the last look that counts, but for those the camera confirmed.
+    presses: Vec<Press>,
+    /// The parts of those it did: `kept` has them already, a view may not.
+    fresh: [bool; 21],
+    last_press: u64,
+    /// The last colour write: when it went out, then when it was done.
     wrote_ms: Option<u64>,
-    /// Since when it reads neutral.
-    rest_ms: Option<u64>,
+    /// Since when the camera is seen without its colours.
+    lost_ms: Option<u64>,
+    /// It lost them and does not have all of them back.
+    owed: bool,
     tries: u8,
+    /// A [`Seen::Mixed`] reading, and since when it stands.
+    mixed: Option<(ColorSet, u64)>,
 }
 
-/// Whether `now` is less than `span` after `at`. A clock set back never holds anything up.
+/// Whether `now` is less than `span` from `at`, either way: a write may be stamped behind the look
+/// that meets it, and a clock set back by hours holds nothing up.
 fn within(at: Option<u64>, now: u64, span: u64) -> bool {
-    at.is_some_and(|at| at <= now && now - at < span)
+    at.is_some_and(|at| now.abs_diff(at) < span)
 }
 
 impl Keeper {
-    /// The colours `state` has lost: it reads neutral, and what is kept of this body is not.
-    fn lost(&self, state: &RelayState) -> Option<ColorSet> {
-        let kept = self.kept.as_ref()?;
-        let gone = kept.camera == state.camera && !at_rest(&kept.color) && at_rest(&read(state)?);
-        gone.then_some(kept.color)
+    /// `now` with the parts that were not read as they are kept, or at rest when the last write to
+    /// them asked for that (a whole look the camera shows nothing of is no reset, as in `seen`).
+    fn filled(&self, now: &Numbers, kept: &Numbers) -> Numbers {
+        let rest = numbers(&ColorSet::neutral());
+        let all_rest = at_rest(&color_of(now));
+        std::array::from_fn(|i| {
+            let counts = |p: &&Press| !all_rest || p.only_rests();
+            let last = self.presses.iter().rev().filter(counts);
+            let last = last.filter_map(|p| p.set[i]).next();
+            let reset = last.filter(|w| rest[i].is_some_and(|r| resting(*w, r)));
+            now[i].or(reset).or(kept[i])
+        })
+    }
+
+    /// What `state` says about the colours that are kept.
+    fn seen(&self, state: &RelayState) -> Seen {
+        let kept = self.kept.as_ref().filter(|k| k.camera == state.camera);
+        let (Some(kept), Some(now)) = (kept, read(state)) else {
+            return Seen::Own;
+        };
+        let all_rest = at_rest(&now);
+        let (kept, now) = (numbers(&kept.color), numbers(&now));
+        let rest = numbers(&ColorSet::neutral());
+        let mut out = self.filled(&now, &kept);
+        let (mut missing, mut held) = (false, false);
+        for i in 0..now.len() {
+            let (Some(k), Some(v), Some(r)) = (kept[i], now[i], rest[i]) else {
+                continue;
+            };
+            let gone = resting(v, r) && !same(v, k);
+            if self.presses.iter().any(|p| p.set[i].is_some()) {
+                // Somebody put it to rest, or the camera took another value: that is what it has.
+                // A whole look with parts at rest, none of which the camera shows, is no reset.
+                let reset = |p: &Press| {
+                    p.set[i].is_some_and(|w| resting(w, r)) && (!all_rest || p.only_rests())
+                };
+                if gone && !self.presses.iter().any(reset) {
+                    out[i] = Some(k);
+                    missing |= all_rest;
+                }
+            } else if gone {
+                // A camera that has only what was just written to it has lost the rest.
+                missing = true;
+                out[i] = Some(k);
+            } else if !same(v, k) {
+                // Set outside shading.
+                return Seen::Own;
+            } else {
+                held |= !resting(v, r) && !self.fresh[i];
+            }
+        }
+        match (missing, held && !self.owed) {
+            (false, _) => Seen::Own,
+            (true, false) => Seen::Lost(Box::new(color_of(&out))),
+            (true, true) => Seen::Mixed,
+        }
     }
 
     fn away(&mut self) {
-        self.rest_ms = None;
+        self.lost_ms = None;
         self.tries = 0;
+    }
+
+    fn forget_presses(&mut self) {
+        self.presses.clear();
+        self.fresh = [false; 21];
+    }
+
+    fn asked(&mut self, set: &ColorSet, now: u64) -> u64 {
+        self.wrote_ms = Some(now);
+        self.last_press += 1;
+        self.presses.push(Press {
+            id: self.last_press,
+            set: numbers(&set.resolved()),
+        });
+        self.last_press
+    }
+
+    fn done(&mut self, id: u64, outcome: Outcome<'_>, now: u64) {
+        self.wrote_ms = Some(now);
+        match outcome {
+            Outcome::NotSent => self.presses.retain(|p| p.id != id),
+            Outcome::State(state) => self.confirm(id, state),
+            Outcome::Unknown => {}
+        }
+    }
+
+    /// The camera reads back what write `id` asked for: it has these colours. Only for a write that
+    /// stands alone; what several left behind is for the next look.
+    fn confirm(&mut self, id: u64, state: &RelayState) {
+        let ([press], Some(kept)) = (&self.presses[..], &mut self.kept) else {
+            return;
+        };
+        let Some(now) = read(state).filter(|_| press.id == id && kept.camera == state.camera)
+        else {
+            return;
+        };
+        let (now, mut have) = (numbers(&now), numbers(&kept.color));
+        let mut fresh = self.fresh;
+        for (i, asked) in press.set.iter().enumerate() {
+            let Some(asked) = asked else { continue };
+            match now[i] {
+                Some(v) if same(v, *asked) => (have[i], fresh[i]) = (Some(v), true),
+                _ => return,
+            }
+        }
+        kept.color = color_of(&have);
+        self.fresh = fresh;
+        self.presses.clear();
     }
 
     /// One look at the camera: the colours to write back now.
@@ -125,23 +298,69 @@ impl Keeper {
         if within(self.wrote_ms, now, QUIET_MS) {
             return None;
         }
-        let Some(lost) = self.lost(state) else {
-            if let Some(color) = read(state) {
-                self.away();
-                self.kept = Some(Kept {
-                    camera: state.camera.clone(),
-                    color,
-                });
+        let lost = match self.seen(state) {
+            Seen::Lost(color) => *color,
+            Seen::Own => {
+                self.learn(state);
+                return None;
             }
-            return None;
+            Seen::Mixed => {
+                // The relay reads the camera anew well within this time.
+                let color = read(state)?;
+                let since = match self.mixed {
+                    Some((before, since)) if before == color => since,
+                    _ => now,
+                };
+                self.mixed = Some((color, since));
+                if !within(Some(since), now, QUIET_MS) {
+                    self.learn(state);
+                }
+                return None;
+            }
         };
-        let since = *self.rest_ms.get_or_insert(now);
+        self.mixed = None;
+        self.owed = true;
+        self.forget_presses();
+        if let Some(kept) = &mut self.kept {
+            kept.color = lost;
+        }
+        let since = *self.lost_ms.get_or_insert(now);
         if within(Some(since), now, SETTLE_MS) || self.tries >= TRIES {
             return None;
         }
         self.tries += 1;
+        self.wrote_ms = Some(now);
         Some(lost)
     }
+
+    fn learn(&mut self, state: &RelayState) {
+        let Some(mut color) = read(state) else {
+            return;
+        };
+        if let Some(kept) = self.kept.as_ref().filter(|k| k.camera == state.camera) {
+            color = color_of(&self.filled(&numbers(&color), &numbers(&kept.color)));
+        }
+        self.forget_presses();
+        // Another model at rest under this id says nothing about the colours of the one before it.
+        let other = |k: &Kept| k.camera != state.camera && !at_rest(&k.color);
+        if at_rest(&color) && self.kept.as_ref().is_some_and(other) {
+            return;
+        }
+        self.away();
+        self.owed = false;
+        self.mixed = None;
+        self.kept = Some(Kept {
+            camera: state.camera.clone(),
+            color,
+        });
+    }
+}
+
+/// What the file holds, and when a save last failed.
+#[derive(Default)]
+struct Saved {
+    doc: BTreeMap<String, Kept>,
+    failed: Option<Instant>,
 }
 
 /// Every camera's colours and their file. Cheap to clone.
@@ -149,8 +368,8 @@ impl Keeper {
 pub struct ColorKeep {
     path: Option<Arc<PathBuf>>,
     cameras: Arc<Mutex<HashMap<String, Keeper>>>,
-    /// What the file holds. Locked across a save, so two saves never interleave.
-    saved: Arc<Mutex<BTreeMap<String, Kept>>>,
+    /// Locked across a save, so two saves never interleave.
+    saved: Arc<Mutex<Saved>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -170,13 +389,18 @@ impl ColorKeep {
         };
         let keeper = |kept: &Kept| Keeper {
             kept: Some(kept.clone()),
+            // The service may have stopped before a restore was finished.
+            owed: true,
             ..Keeper::default()
         };
         let cameras = saved.iter().map(|(id, k)| (id.clone(), keeper(k)));
         ColorKeep {
             path: path.map(Arc::new),
             cameras: Arc::new(Mutex::new(cameras.collect())),
-            saved: Arc::new(Mutex::new(saved)),
+            saved: Arc::new(Mutex::new(Saved {
+                doc: saved,
+                failed: None,
+            })),
         }
     }
 
@@ -185,33 +409,29 @@ impl ColorKeep {
         lock(&self.cameras).get(id)?.kept.clone()
     }
 
-    /// Whether camera `id` lost its colours and gets them back soon.
+    /// Whether camera `id` lost its colours, or may have, and gets them back soon.
     pub fn restoring(&self, id: &str, state: &RelayState, now: u64) -> bool {
         lock(&self.cameras).get(id).is_some_and(|k| {
-            k.lost(state).is_some() && (k.tries < TRIES || within(k.wrote_ms, now, QUIET_MS))
+            match k.seen(state) {
+                Seen::Own => false,
+                Seen::Lost(_) => k.tries < TRIES || within(k.wrote_ms, now, QUIET_MS),
+                // Not for long: it is the look then, or a loss.
+                Seen::Mixed => true,
+            }
         })
     }
 
-    /// `set` goes out to camera `id`. Answers what was kept before.
-    pub(crate) fn asked(&self, id: &str, set: &ColorSet, now: u64) -> Option<Kept> {
+    /// `set` goes out to camera `id`; [`ColorKeep::done`] takes the answer to the number returned.
+    pub(crate) fn asked(&self, id: &str, set: &ColorSet, now: u64) -> u64 {
         let mut cameras = lock(&self.cameras);
-        let k = cameras.entry(id.to_string()).or_default();
-        k.wrote_ms = Some(now);
-        let before = k.kept.clone();
-        if let Some(kept) = &mut k.kept {
-            kept.color = kept.color.then(&set.resolved());
-        }
-        before
+        cameras.entry(id.to_string()).or_default().asked(set, now)
     }
 
-    /// The write failed. It may have reached the camera all the same: colours that were at rest
-    /// before it are kept so, or a failed write would be made up for later; a failed reset stands,
-    /// and the next reading tells.
-    pub(crate) fn failed(&self, id: &str, before: Option<Kept>) {
-        if let Some(before) = before.filter(|b| at_rest(&b.color)) {
-            if let Some(k) = lock(&self.cameras).get_mut(id) {
-                k.kept = Some(before);
-            }
+    /// What came of the write `press`, at `now`. A caller that went away never says: the write
+    /// counts as unknown.
+    pub(crate) fn done(&self, id: &str, press: u64, outcome: Outcome<'_>, now: u64) {
+        if let Some(k) = lock(&self.cameras).get_mut(id) {
+            k.done(press, outcome, now);
         }
     }
 
@@ -235,17 +455,22 @@ impl ColorKeep {
             .iter()
             .filter_map(|(id, k)| Some((id.clone(), k.kept.clone()?)))
             .collect();
-        if *saved == next {
+        if saved.doc == next || saved.failed.is_some_and(|at| at.elapsed() < SAVE_AGAIN) {
             return;
         }
         let written = serde_json::to_string_pretty(&next)
             .map_err(std::io::Error::from)
             .and_then(|text| atomic_write(path, &text));
-        if let Err(e) = written {
-            tracing::error!(file = %path.display(), error = %e, "colors: write failed");
-        }
-        // Also after a failure: the next change tries again, not every second.
-        *saved = next;
+        saved.failed = match written {
+            Ok(()) => {
+                saved.doc = next;
+                None
+            }
+            Err(e) => {
+                tracing::error!(file = %path.display(), error = %e, "colors: write failed");
+                Some(Instant::now())
+            }
+        };
     }
 }
 
@@ -272,33 +497,31 @@ pub async fn tick(
         color: Some(Box::new(color)),
         ..SetRequest::default()
     };
-    // `forward_set` logs what came of it.
-    if let Ok(Some(rs)) = agg.forward_set(cam, &request).await {
+    // Not a press: past `forward_set`, which would count it as one. `send_set` logs what came of it.
+    if let Ok(Some(rs)) = agg.send_set(cam, &request).await {
         agg.publish_update(live_tx, cam, rs);
     }
 }
 
-/// Starts the one task that looks at every camera.
+/// Starts a task per camera: one that hangs must not hold up the others.
 pub fn start(
     agg: Arc<Aggregator>,
     config: Arc<ServiceConfig>,
     live_tx: Arc<watch::Sender<Arc<Aggregate>>>,
 ) {
-    tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(TICK);
-        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        loop {
-            ticker.tick().await;
-            // At once: a camera that hangs must not hold up the others.
-            let looks = config
-                .cameras
-                .iter()
-                .map(|cam| tick(&agg, &live_tx, cam, wall_clock_ms()));
-            futures::future::join_all(looks).await;
-            let keep = agg.keep().clone();
-            if let Err(e) = tokio::task::spawn_blocking(move || keep.save()).await {
-                tracing::error!(error = %e, "colors: the save task failed");
+    for cam in &config.cameras {
+        let (agg, live_tx, cam) = (agg.clone(), live_tx.clone(), cam.clone());
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(TICK);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                ticker.tick().await;
+                tick(&agg, &live_tx, &cam, wall_clock_ms()).await;
+                let keep = agg.keep().clone();
+                if let Err(e) = tokio::task::spawn_blocking(move || keep.save()).await {
+                    tracing::error!(error = %e, "colors: the save task failed");
+                }
             }
-        }
-    });
+        });
+    }
 }

@@ -717,7 +717,7 @@ UseDomains=no
 - **A camera's colours after a power cycle (since v0.2.52, shading#100, additive).** A camera forgets its colour
   corrector when it is switched off. The service keeps the last one of each camera in `bkshading-colors.json`
   beside `--layout-file` (else beside `--config`; `--colors-file` overrides) and writes it back when the same
-  body reads neutral for 3 s without a colour write of shading; at most 3 tries until the camera was away. It
+  model reads neutral for 3 s without a colour write of shading; at most 3 tries until the camera was away. It
   writes nothing but the corrector. **camera-box:** nothing to change; a tool that sets the corrector to neutral
   past the service sees it undone, so it goes through `PUT /api/cameras/<id>/params`.
 - **Service config `autofocus` (since v0.2.49, shading#90, optional, additive).** In a `[[camera]]` block:
