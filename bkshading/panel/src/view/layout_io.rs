@@ -5,7 +5,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use bkshading_proto::view::{Layout, ViewAnswer, ViewCommand, ViewNews, ViewState};
+use bkshading_proto::view::{Layout, ViewAnswer, ViewCommand, ViewNews, ViewRequest, ViewState};
 use js_sys::Promise;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -13,7 +13,9 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 
-use crate::behave::view_layout::{away_text, failure_text, follow, Place, LOST_TEXT};
+use crate::behave::view_layout::{
+    area_of, away_text, failure_text, follow, place_name, Place, LOST_TEXT,
+};
 use crate::store::conn::{reconnect_delay, socket_url};
 use crate::store::net::{fetch_within, perf_now};
 
@@ -36,8 +38,8 @@ pub struct Editor {
     pub chosen: RwSignal<Option<Place>>,
     /// The command without an answer yet.
     pub busy: RwSignal<Option<ViewCommand>>,
-    /// Why the last command was not done, and the technical reason.
-    pub failure: RwSignal<Option<(&'static str, String)>>,
+    /// What was not done and why, and the technical reason.
+    pub failure: RwSignal<Option<(String, String)>>,
     /// The layout that `chosen` counts in.
     last: StoredValue<Option<Layout>>,
 }
@@ -64,14 +66,27 @@ impl Editor {
             .update(|now| *now = place.filter(|_| *now != place));
     }
 
-    /// Asks for a change. One at a time: what the next one means depends on this one.
-    pub fn send(self, command: ViewCommand) {
+    /// Whether the settings of a field are on the screen.
+    pub fn is_open(self) -> bool {
+        self.state.with(Option::is_some) && self.chosen.get().is_some()
+    }
+
+    /// Asks for a change at `place`. One at a time: what the next one means depends on this one.
+    pub fn send(self, place: Place, command: ViewCommand) {
         if self.busy.with_untracked(Option::is_some) {
             return;
         }
+        let meant = self.state.with_untracked(|state| {
+            let state = state.as_ref()?;
+            let area = area_of(state, place)?;
+            Some((place_name(state, place), (area.cols, area.rows)))
+        });
+        let Some((name, split)) = meant else {
+            return;
+        };
         self.failure.set(None);
-        let body = serde_json::json!(command).to_string();
-        self.busy.set(Some(command));
+        self.busy.set(Some(command.clone()));
+        let body = serde_json::json!(ViewRequest { split, command }).to_string();
         spawn_local(async move {
             let answer = fetch_within("POST", COMMAND_PATH, Some(body.clone()), ANSWER_MS)
                 .await
@@ -81,7 +96,10 @@ impl Editor {
                 });
             leptos::logging::log!("[view] {body} -> {answer:?}");
             self.busy.set(None);
-            self.failure.set(failure_text(answer));
+            let failure = failure_text(answer);
+            // by now the operator can be at another field
+            self.failure
+                .set(failure.map(|(why, detail)| (format!("{name}: {why}"), detail)));
         });
     }
 

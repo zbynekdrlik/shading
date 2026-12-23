@@ -118,15 +118,18 @@ async fn while_wanted<T, F: Future<Output = T>>(
     say: impl Fn(Rest<T>),
 ) {
     let mut viewers = viewers.subscribe();
-    // the caller holds the sender, so waiting cannot fail
-    while viewers.wait_for(|n| *n > 0).await.is_ok() {
+    loop {
+        if *viewers.borrow_and_update() == 0 {
+            // the next one shall not hear why the last connection ended
+            say(Rest::Nobody);
+        }
+        if viewers.wait_for(|n| *n > 0).await.is_err() {
+            return;
+        }
         if power.is_on() {
             tokio::select! {
                 why = connect() => say(Rest::Lost(why)),
-                _ = viewers.wait_for(|n| *n == 0) => {
-                    say(Rest::Nobody);
-                    continue;
-                }
+                _ = viewers.wait_for(|n| *n == 0) => continue,
                 () = off(power) => continue,
             }
         } else {

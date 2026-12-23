@@ -164,7 +164,7 @@ test("says when a change was not done and never shows it as done", async ({ page
   await field(page, "2.0").click();
   await switcher.mode("refuses");
   await choice(page, "1 × 1").click();
-  await expect(page.getByTestId("view-failure")).toHaveText("vswitcher zmenu odmietol.");
+  await expect(page.getByTestId("view-failure")).toHaveText("Pole vľavo dole, políčko 1: vswitcher zmenu odmietol.");
   await expect(chosen(page, "view-divide")).toHaveText("2 × 2");
   await expect(page.getByTestId("view-field")).toHaveCount(15);
 
@@ -182,13 +182,30 @@ test("says when a change was not done and never shows it as done", async ({ page
   await expect(page.getByTestId("view-field")).toHaveCount(20);
   await expect(page.getByTestId("view-away")).toHaveCount(0);
   await expect(chosen(page, "view-divide")).toHaveText("3 × 3");
-  await expect(page.getByTestId("view-failure")).toHaveText("vswitcher zmenu nepotvrdil. Platí to, čo je označené tu.");
+  const unconfirmed = "Pole vľavo dole, políčko 1: vswitcher zmenu nepotvrdil. Platí rozloženie, ktoré vidíš.";
+  await expect(page.getByTestId("view-failure")).toHaveText(unconfirmed);
 
   await switcher.mode("no-results");
   await choice(page, "ARRI").click();
   await expect(chosen(page, "view-false-color")).toHaveText("ARRI");
   await expect(page.getByTestId("view-failure")).toHaveCount(0);
-  await expect(page.getByTestId("view-failure")).toContainText("nepotvrdil");
+  // one change at a time
+  await expect(choice(page, "Spektrum")).toHaveAttribute("aria-disabled", "true");
+  await expect(page.getByTestId("view-failure")).toHaveText(unconfirmed);
+  await expect(choice(page, "Spektrum")).toHaveAttribute("aria-disabled", "false");
+
+  // the operator does not wait for the answer: it comes also without the settings
+  await choice(page, "RED Video").click();
+  await page.keyboard.press("Escape");
+  await expect(menu(page)).toHaveCount(0);
+  await expect(page.getByTestId("view-failure")).toHaveText(unconfirmed);
+  // at another field it still says which one it was about, and goes with the next click
+  await field(page, "3.0").click();
+  await expect(page.getByTestId("view-failure")).toHaveCount(0);
+  await choice(page, "2 × 2").click();
+  await page.keyboard.press("Escape");
+  await field(page, "0.0").click();
+  await expect(menu(page).getByTestId("view-failure")).toContainText("Pole vpravo dole, políčko 1: ");
   gate.assertClean();
 });
 

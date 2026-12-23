@@ -13,7 +13,7 @@ use leptos::prelude::*;
 
 use crate::behave::view::{Decoder, Numbers};
 use crate::store::net::fetch_within;
-use editor::{Fields, Settings};
+use editor::{failure, Fields, Settings};
 use layout_io::Editor;
 
 /// Where the page is.
@@ -163,10 +163,13 @@ pub fn ViewPage() -> impl IntoView {
                     <dd data-testid="view-version">{crate::version_text()}</dd>
                 </dl>
             </Show>
-            {move || {
-                let why = editor.away.get()?;
-                Some(view! { <p class="view-away" role="status" data-testid="view-away">{why}</p> })
-            }}
+            <div class="view-notes">
+                <Show when=move || !editor.is_open()>{failure(editor)}</Show>
+                {move || {
+                    let why = editor.away.get()?;
+                    Some(view! { <p role="status" data-testid="view-away">{why}</p> })
+                }}
+            </div>
             <div class="view-picture" style=move || ratio.get()>
                 <Settings editor=editor />
             </div>

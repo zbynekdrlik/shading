@@ -8,7 +8,9 @@ use std::time::{Duration, Instant};
 use bkshading::power::ServicePower;
 use bkshading::view::{self, switcher, VswitcherConfig};
 use bkshading_proto::rig::PowerState;
-use bkshading_proto::view::{Away, FalseColor, ViewAnswer, ViewCommand, ViewNews, ViewState};
+use bkshading_proto::view::{
+    Away, FalseColor, ViewAnswer, ViewCommand, ViewNews, ViewRequest, ViewState,
+};
 use futures::StreamExt;
 use serde_json::{json, Value};
 use tokio_tungstenite::tungstenite::Message as Frame;
@@ -73,10 +75,22 @@ impl Page {
     }
 }
 
-async fn send(service: SocketAddr, command: &ViewCommand) -> ViewAnswer {
+/// Sends a command as a page does that shows the layout of now.
+async fn send(fake: &Fake, service: SocketAddr, command: &ViewCommand) -> ViewAnswer {
+    let area = &fake.layout()["areas"][command.area()];
+    let side = |name: &str| area[name].as_u64().unwrap_or(1) as u32;
+    let split = (side("cols"), side("rows"));
+    send_as_seen(service, command, split).await
+}
+
+async fn send_as_seen(service: SocketAddr, command: &ViewCommand, split: (u32, u32)) -> ViewAnswer {
+    let request = ViewRequest {
+        split,
+        command: command.clone(),
+    };
     let url = format!("http://{service}{}", switcher::COMMAND_URL);
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    let answer = client.post(url).json(command).send().await.unwrap();
+    let answer = client.post(url).json(&request).send().await.unwrap();
     assert_eq!(answer.status(), 200);
     answer.json().await.unwrap()
 }
@@ -127,13 +141,13 @@ async fn the_three_commands_go_through_and_every_page_sees_them() {
     let mut two = Page::open(service).await;
     two.state(|_| true).await;
 
-    assert_eq!(send(service, &divide(2, 1)).await, ViewAnswer::Done);
+    assert_eq!(send(&fake, service, &divide(2, 1)).await, ViewAnswer::Done);
     assert_eq!(
-        send(service, &show(2, 0, "grading")).await,
+        send(&fake, service, &show(2, 0, "grading")).await,
         ViewAnswer::Done
     );
     let arri = false_color(2, 0, FalseColor::Arri);
-    assert_eq!(send(service, &arri).await, ViewAnswer::Done);
+    assert_eq!(send(&fake, service, &arri).await, ViewAnswer::Done);
     for page in [&mut one, &mut two] {
         let state = page
             .state(|s| s.layout.areas[2].fields[0].false_color == FalseColor::Arri)
@@ -167,7 +181,7 @@ async fn the_three_commands_go_through_and_every_page_sees_them() {
     assert_eq!(fake.connected(), 1, "one still watches");
     drop(two);
     until("vswitcher is let go", || fake.connected() == 0).await;
-    let late = send(service, &divide(2, 2)).await;
+    let late = send(&fake, service, &divide(2, 2)).await;
     assert_eq!(late, ViewAnswer::NotSent, "without a page nothing is sent");
 }
 
@@ -194,35 +208,40 @@ async fn nothing_but_what_the_editor_offers_gets_to_vswitcher() {
         false_color(3, 9, FalseColor::Off),
         false_color(3, 0, FalseColor::Other),
     ] {
-        let answer = send(service, &wrong).await;
+        let answer = send(&fake, service, &wrong).await;
         assert!(matches!(answer, ViewAnswer::NotAllowed { .. }), "{wrong:?}");
     }
+
+    // the page did not know yet that the area is divided another way: its field 3 is another one
+    let stale = send_as_seen(service, &show(3, 3, "cam1"), (2, 2)).await;
+    assert!(matches!(stale, ViewAnswer::NotAllowed { .. }), "{stale:?}");
 
     let url = format!("http://{service}{}", switcher::COMMAND_URL);
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     for body in [
-        json!({"name": "take", "args": {"kind": "cut"}}),
-        json!({"name": "program", "args": {"source": "cam1"}}),
-        json!({"name": "false-color", "args": {"area": 2, "field": 0}}),
-        json!({"name": "divide", "args": {"area": -1, "cols": 1, "rows": 1}}),
+        json!({"split": [2, 2], "name": "take", "args": {"kind": "cut"}}),
+        json!({"split": [2, 2], "name": "program", "args": {"source": "cam1"}}),
+        json!({"split": [2, 2], "name": "false-color", "args": {"area": 2, "field": 0}}),
+        json!({"split": [2, 2], "name": "divide", "args": {"area": -1, "cols": 1, "rows": 1}}),
     ] {
         let answer = client.post(&url).json(&body).send().await.unwrap();
         assert_eq!(answer.status(), 422, "{body}");
     }
     // what a page of another site can send without being asked first
-    let text = json!(divide(2, 1)).to_string();
+    let text =
+        json!({"split": [2, 2], "name": "divide", "args": {"area": 2, "cols": 1, "rows": 1}})
+            .to_string();
     let answer = client.post(&url).body(text).send().await.unwrap();
     assert_eq!(answer.status(), 415);
 
     // another view cannot be named
-    let other =
-        json!({"name": "divide", "args": {"view": "multiview", "area": 2, "cols": 1, "rows": 1}});
+    let other = json!({"split": [2, 2], "name": "divide", "args": {"view": "multiview", "area": 2, "cols": 1, "rows": 1}});
     client.post(&url).json(&other).send().await.unwrap();
     assert_eq!(fake.said().len(), 2, "{:?}", fake.said());
     assert_eq!(fake.said()[1]["args"]["view"], "shading");
     // the upper fields have their false colour
     let off = false_color(1, 0, FalseColor::Off);
-    assert_eq!(send(service, &off).await, ViewAnswer::Done);
+    assert_eq!(send(&fake, service, &off).await, ViewAnswer::Done);
 }
 
 #[tokio::test]
@@ -235,16 +254,16 @@ async fn a_command_that_fails_says_how() {
     let refused = ViewAnswer::Refused {
         detail: "not_possible: not now".into(),
     };
-    assert_eq!(send(service, &divide(2, 1)).await, refused);
+    assert_eq!(send(&fake, service, &divide(2, 1)).await, refused);
 
     fake.mode(Mode::NoResults);
-    let answer = send(service, &divide(3, 1)).await;
+    let answer = send(&fake, service, &divide(3, 1)).await;
     assert_eq!(answer, ViewAnswer::Unanswered);
     let state = page.state(|s| *s != before).await;
     assert_eq!((split(&state, 2), split(&state, 3)), ((2, 2), (1, 1)));
 
     fake.mode(Mode::Unavailable);
-    let answer = send(service, &divide(3, 2)).await;
+    let answer = send(&fake, service, &divide(3, 2)).await;
     assert_eq!(answer, ViewAnswer::Unanswered);
     // vswitcher has ended the connection
     page.away(Away::NoAnswer).await;
@@ -272,7 +291,10 @@ async fn a_silent_vswitcher_is_left_after_three_seconds_and_found_again() {
     let took = start.elapsed();
     let three = Duration::from_millis(1900)..Duration::from_millis(5000);
     assert!(three.contains(&took), "{took:?}");
-    assert_eq!(send(service, &divide(2, 1)).await, ViewAnswer::NotSent);
+    assert_eq!(
+        send(&fake, service, &divide(2, 1)).await,
+        ViewAnswer::NotSent
+    );
 
     fake.command("grading", json!({"source": "cam1"}));
     fake.mode(Mode::Well);
@@ -294,6 +316,41 @@ async fn a_missed_change_is_made_up_for() {
     fake.command("grading", json!({"source": "cam2"}));
     page.state(|s| s.grading == "cam2").await;
     assert_eq!(asked(&fake), 1);
+    // a last one, with nothing after it but the word that vswitcher lives
+    fake.change(json!({"grading": {"source": "cam5"}}), true);
+    page.state(|s| s.grading == "cam5").await;
+    assert_eq!(asked(&fake), 2);
+}
+
+#[tokio::test]
+async fn a_new_page_does_not_hear_why_the_last_connection_ended() {
+    let service = service("http://127.0.0.1:9", Default::default()).await;
+    let mut page = Page::open(service).await;
+    page.away(Away::NoAnswer).await;
+    // it leaves in the pause before the next attempt
+    drop(page);
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let mut page = Page::open(service).await;
+    let first = loop {
+        match page.next().await {
+            ViewNews::Alive => {}
+            news => break news,
+        }
+    };
+    let starting = ViewNews::Away {
+        why: Away::Starting,
+    };
+    assert_eq!(first, starting);
+}
+
+#[tokio::test]
+async fn an_address_the_config_takes_is_reached() {
+    let (_fake, address) = Fake::start().await;
+    let address = format!("{}/", address.replace("http", "HTTP"));
+    let text = format!("[vswitcher]\naddress = \"{address}\"\n");
+    bkshading::config::ServiceConfig::from_toml_str(&text).unwrap();
+    let service = service(&address, Default::default()).await;
+    Page::open(service).await.state(|_| true).await;
 }
 
 #[tokio::test]
@@ -338,7 +395,10 @@ async fn a_service_that_is_off_lets_vswitcher_alone() {
     power.change(PowerState::Off, |_| ()).unwrap();
     page.away(Away::ServiceOff).await;
     until("vswitcher is let go", || fake.connected() == 0).await;
-    assert_eq!(send(service, &divide(2, 1)).await, ViewAnswer::NotSent);
+    assert_eq!(
+        send(&fake, service, &divide(2, 1)).await,
+        ViewAnswer::NotSent
+    );
     power.change(PowerState::On, |_| ()).unwrap();
     page.state(|_| true).await;
 }

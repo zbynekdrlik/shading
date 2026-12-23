@@ -2,7 +2,7 @@
 //!
 //! vswitcher's API refuses web pages from elsewhere, so the page asks this service: `GET
 //! /api/view/layout` (WebSocket, [`ViewNews`]) tells it the layout, `POST /api/view/command` takes a
-//! [`ViewCommand`]. Only the view `shading` goes through, and only what the editor offers
+//! [`ViewRequest`]. Only the view `shading` goes through, and only what the editor offers
 //! ([`ViewState::check`]). One connection to vswitcher serves all pages, for as long as one is open
 //! and the service is on. Its rules are in vswitcher's `docs/API.md`, "WebSocket".
 
@@ -15,7 +15,7 @@ use axum::extract::State as Shared;
 use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use bkshading_proto::view::{Away, Layout, Source, ViewAnswer, ViewCommand, ViewNews, ViewState};
+use bkshading_proto::view::{Away, Layout, Source, ViewAnswer, ViewNews, ViewRequest, ViewState};
 use futures::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -43,7 +43,7 @@ const ALIVE: Duration = Duration::from_secs(1);
 const MOST_ORDERS: usize = 8;
 
 /// A command for vswitcher, and where its answer goes.
-type Order = (ViewCommand, oneshot::Sender<ViewAnswer>);
+type Order = (ViewRequest, oneshot::Sender<ViewAnswer>);
 
 /// What the pages share.
 struct Hub {
@@ -84,14 +84,19 @@ pub(super) fn start(address: &str, power: Arc<ServicePower>) -> Router {
         pages: watch::channel(0).0,
         orders: Mutex::new(None),
     });
-    // the config takes nothing but http://<host>:<port>
-    let host = address.trim_start_matches("http://").trim_end_matches('/');
-    let url = format!("ws://{host}/api/v1/ws");
-    tokio::spawn(link(hub.clone(), url, power));
+    tokio::spawn(link(hub.clone(), socket_url(address), power));
     Router::new()
         .route(LAYOUT_WS_URL, get(upgrade))
         .route(COMMAND_URL, post(command))
         .with_state(hub)
+}
+
+/// vswitcher's WebSocket at `address`, which the config has checked.
+fn socket_url(address: &str) -> String {
+    let mut url = reqwest::Url::parse(address).expect("the config takes only http://<host>:<port>");
+    url.set_path("/api/v1/ws");
+    // the parser has written the scheme in small letters
+    url.as_str().replacen("http", "ws", 1)
 }
 
 /// Keeps the connection to vswitcher while it is wanted.
@@ -321,17 +326,22 @@ impl Talk<'_> {
     }
 
     /// Checks the command against the newest layout, and sends it.
-    async fn order(&mut self, (command, answer): Order) -> Result<(), End> {
+    async fn order(&mut self, (request, answer): Order) -> Result<(), End> {
+        if answer.is_closed() {
+            // the page has been told that it was not answered, so it must not be done later
+            return Ok(());
+        }
         // the page may be gone; then nobody hears the answer
         let Some(followed) = &self.followed else {
             let _ = answer.send(ViewAnswer::NotSent);
             return Ok(());
         };
-        if let Err(detail) = followed.state.check(&command) {
-            tracing::warn!(?command, detail, "not passed on to vswitcher");
+        if let Err(detail) = followed.state.check(&request) {
+            tracing::warn!(?request, detail, "not passed on to vswitcher");
             let _ = answer.send(ViewAnswer::NotAllowed { detail });
             return Ok(());
         }
+        let command = request.command;
         tracing::info!(?command, "shading layout");
         self.waiting.retain(|_, answer| !answer.is_closed());
         self.commands += 1;
@@ -365,11 +375,11 @@ fn answer_of(ok: bool, error: Value) -> ViewAnswer {
 /// other status into its console).
 async fn command(
     Shared(hub): Shared<Arc<Hub>>,
-    Json(command): Json<ViewCommand>,
+    Json(request): Json<ViewRequest>,
 ) -> Json<ViewAnswer> {
     let orders = hub.orders.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let (answer, answered) = oneshot::channel();
-    let sent = orders.is_some_and(|orders| orders.try_send((command, answer)).is_ok());
+    let sent = orders.is_some_and(|orders| orders.try_send((request, answer)).is_ok());
     if !sent {
         return Json(ViewAnswer::NotSent);
     }

@@ -79,16 +79,22 @@ pub fn follow(before: &Layout, after: &Layout, place: Place) -> Option<Place> {
 /// They begin as high as the field's area; lower down they move up when they need the room.
 pub fn menu_style(layout: &Layout, area: &Area) -> String {
     let whole = layout.width;
-    let (left, right) = if layout.is_left(area) {
-        (area.x + area.width, 0)
+    let is_left = layout.is_left(area);
+    let beside = if is_left {
+        whole - area.x - area.width
     } else {
-        (0, whole - area.x)
+        area.x
     };
-    // an area over the whole width leaves nothing beside it
-    let left = if whole - left - right < whole / 4 {
+    // a wide area leaves no room beside it, so they lie over its far half
+    let width = if beside < whole / 4 {
         whole / 2
     } else {
-        left
+        beside
+    };
+    let (left, right) = if is_left {
+        (whole - width, 0)
+    } else {
+        (0, whole - width)
     };
     format!(
         "left:{};right:{};--top:{}",
@@ -169,8 +175,8 @@ pub fn caption(state: &ViewState, place: Place) -> String {
     caption
 }
 
-/// The whole name of a field, for a screen reader.
-pub fn field_title(state: &ViewState, place: Place) -> String {
+/// "Pole vľavo dole, políčko 2".
+pub fn place_name(state: &ViewState, place: Place) -> String {
     let Some(area) = area_of(state, place) else {
         return String::new();
     };
@@ -179,7 +185,12 @@ pub fn field_title(state: &ViewState, place: Place) -> String {
         1 => String::new(),
         _ => format!(", políčko {}", place.field + 1),
     };
-    format!("{title}{which}: {}", caption(state, place))
+    format!("{title}{which}")
+}
+
+/// The whole name of a field, for a screen reader.
+pub fn field_title(state: &ViewState, place: Place) -> String {
+    format!("{}: {}", place_name(state, place), caption(state, place))
 }
 
 /// Why the layout cannot be changed now; `None` while the page only waits.
@@ -206,11 +217,14 @@ pub fn failure_text(answer: Result<ViewAnswer, String>) -> Option<(&'static str,
             detail,
         ),
         Ok(ViewAnswer::Unanswered) => (
-            "vswitcher zmenu nepotvrdil. Platí to, čo je označené tu.",
+            "vswitcher zmenu nepotvrdil. Platí rozloženie, ktoré vidíš.",
             String::new(),
         ),
         Ok(ViewAnswer::NotSent) => ("Zmena neprešla, vswitcher teraz neodpovedá.", String::new()),
-        Err(e) => ("Služba zmenu nepotvrdila. Platí to, čo je označené tu.", e),
+        Err(e) => (
+            "Služba zmenu nepotvrdila. Platí rozloženie, ktoré vidíš.",
+            e,
+        ),
     })
 }
 
@@ -287,11 +301,11 @@ mod tests {
         assert_eq!(of(2), "left:50.0000%;right:0.0000%;--top:50.0000%");
         assert_eq!(of(1), "left:0.0000%;right:50.0000%;--top:0.0000%");
         let mut wide = layout.areas[2].clone();
-        wide.width = 2560;
-        assert_eq!(
-            menu_style(&layout, &wide),
-            "left:50.0000%;right:0.0000%;--top:50.0000%"
-        );
+        for (x, left, right) in [(0, 50, 0), (256, 0, 50)] {
+            (wide.x, wide.width) = (x, 2560 - x);
+            let style = format!("left:{left}.0000%;right:{right}.0000%;--top:50.0000%");
+            assert_eq!(menu_style(&layout, &wide), style);
+        }
     }
 
     #[test]

@@ -153,6 +153,26 @@ pub enum ViewCommand {
     },
 }
 
+/// What the page sends: the command, and what it was meant for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViewRequest {
+    /// The columns and rows of the area as the page showed them. In another division the same number
+    /// is another field.
+    pub split: (u32, u32),
+    #[serde(flatten)]
+    pub command: ViewCommand,
+}
+
+impl ViewCommand {
+    pub const fn area(&self) -> usize {
+        match self {
+            Self::Divide { area, .. }
+            | Self::Field { area, .. }
+            | Self::FalseColor { area, .. } => *area,
+        }
+    }
+}
+
 /// How a command ended.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "kebab-case")]
@@ -204,8 +224,8 @@ impl ViewState {
         cameras.chain([PROGRAM, GRADING]).collect()
     }
 
-    /// Whether `command` is one the editor offers in this layout; if not, why.
-    pub fn check(&self, command: &ViewCommand) -> Result<(), String> {
+    /// Whether the command is one the editor offers in this layout; if not, why.
+    pub fn check(&self, request: &ViewRequest) -> Result<(), String> {
         let area = |n: usize| {
             let area = self.layout.areas.get(n);
             area.ok_or_else(|| format!("no area {n} in this layout"))
@@ -221,7 +241,11 @@ impl ViewState {
             let known = field < area.fields.len();
             known.then_some(()).ok_or(format!("no field {field} there"))
         };
-        match command {
+        let now = area(request.command.area())?;
+        if (now.cols, now.rows) != request.split {
+            return Err("the area is divided another way now".into());
+        }
+        match &request.command {
             ViewCommand::Divide {
                 area: n,
                 cols,

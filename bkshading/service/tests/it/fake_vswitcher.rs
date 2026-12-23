@@ -36,6 +36,8 @@ struct Inner {
     /// Every message of every client.
     said: Vec<Value>,
     connected: usize,
+    /// A change got to nobody. The next `alive` gives it away.
+    lost: bool,
 }
 
 #[derive(Clone)]
@@ -52,6 +54,7 @@ impl Default for Fake {
                 mode: Mode::Well,
                 said: Vec::new(),
                 connected: 0,
+                lost: false,
             })),
             changes: broadcast::channel(64).0,
         }
@@ -242,7 +245,9 @@ impl Fake {
         for (name, value) in set.as_object().unwrap() {
             inner.state[name] = value.clone();
         }
-        if !lost {
+        if lost {
+            inner.lost = true;
+        } else {
             let _ = self
                 .changes
                 .send(json!({"type": "change", "rev": rev, "set": set}));
@@ -301,7 +306,11 @@ async fn session(fake: &Fake, mut socket: WebSocket) -> Result<(), Gone> {
                 say(fake, &mut socket, change).await?;
             }
             _ = alive.tick() => {
-                say(fake, &mut socket, json!({"type": "alive", "rev": rev})).await?;
+                let told = {
+                    let inner = fake.lock();
+                    if inner.lost { inner.state["rev"].clone() } else { rev.clone() }
+                };
+                say(fake, &mut socket, json!({"type": "alive", "rev": told})).await?;
                 let silent = fake.lock().mode == Mode::Silent;
                 if silent {
                     heard = Instant::now();
@@ -321,6 +330,7 @@ async fn session(fake: &Fake, mut socket: WebSocket) -> Result<(), Gone> {
                 match message["type"].as_str() {
                     Some("state") => {
                         changes = fake.changes.subscribe();
+                        fake.lock().lost = false;
                         let whole = whole();
                         rev = whole["state"]["rev"].clone();
                         say(fake, &mut socket, whole).await?;

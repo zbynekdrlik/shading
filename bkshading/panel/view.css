@@ -73,13 +73,21 @@
 .view-choices > button:focus-visible, .view-close:focus-visible { outline: 2px solid var(--v-text); }
 .view-choices > button[aria-pressed="true"], .view-foreign { background: var(--v-accent); color: #07070c; }
 .view-choices > button[aria-busy="true"] { box-shadow: inset 0 0 0 2px var(--v-accent); }
+/* One change at a time. The usual answer comes sooner than this shows. */
+.view-choices > button[aria-disabled="true"]:not([aria-busy="true"]) {
+    opacity: 0.45; cursor: default; transition: opacity 0.1s 0.25s;
+}
 .view-dark { opacity: 0.55; }
 .view-close {
     position: absolute; right: 0.4em; top: 0.4em; width: 2em; height: 2em; border: 0; padding: 0;
     background: none; color: var(--v-muted); font-size: 1.2em; line-height: 1; cursor: pointer;
 }
 .view-failure { margin: 0; color: var(--v-warn); font-weight: 600; }
-.view-away {
-    position: absolute; left: 12px; bottom: 12px; margin: 0; padding: 0.5rem 0.8rem;
-    max-width: calc(100% - 80px); border-radius: 8px; background: rgba(15, 18, 22, 0.88); color: var(--v-warn);
+.view-notes {
+    position: absolute; left: 12px; bottom: 12px; max-width: calc(100% - 80px);
+    display: grid; gap: 8px; justify-items: start; pointer-events: none;
+}
+.view-notes p {
+    margin: 0; padding: 0.5rem 0.8rem; border-radius: 8px;
+    background: rgba(15, 18, 22, 0.88); color: var(--v-warn);
 }

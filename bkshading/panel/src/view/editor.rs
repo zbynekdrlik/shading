@@ -63,9 +63,10 @@ fn choice(
             type="button"
             aria-pressed=move || is_active().to_string()
             aria-busy=move || is_busy().to_string()
+            aria-disabled=move || editor.busy.with(Option::is_some).to_string()
             on:click=move |_| {
                 if let Some(place) = editor.chosen.get_untracked().filter(|_| !untrack(is_active)) {
-                    editor.send(command(place));
+                    editor.send(place, command(place));
                 }
             }
         >
@@ -170,6 +171,15 @@ fn false_colors(editor: Editor) -> impl IntoView {
     }
 }
 
+/// Why the last change was not done.
+pub fn failure(editor: Editor) -> impl IntoView {
+    move || {
+        editor.failure.get().map(|(text, detail)| {
+            view! { <p class="view-failure" role="alert" title=detail data-testid="view-failure">{text}</p> }
+        })
+    }
+}
+
 /// What the settings are open for: they are made anew only when this changes.
 #[derive(Clone, PartialEq)]
 struct Open {
@@ -194,11 +204,6 @@ pub fn Settings(editor: Editor) -> impl IntoView {
             style: menu_style(&state.layout, area),
         })
     });
-    let failure = move || {
-        editor.failure.get().map(|(text, detail)| {
-            view! { <p class="view-failure" role="alert" title=detail data-testid="view-failure">{text}</p> }
-        })
-    };
     let settings = move |open: Open| {
         let picture = if open.is_upper {
             view! { <small>"Obraz sa prepína na Stream Decku."</small> }.into_any()
@@ -225,7 +230,7 @@ pub fn Settings(editor: Editor) -> impl IntoView {
                     <b>{open.title.clone()}</b>
                     {picture}
                     {false_colors(editor)}
-                    {failure}
+                    {failure(editor)}
                 </section>
             </div>
         }
