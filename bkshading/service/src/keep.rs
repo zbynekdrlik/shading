@@ -183,11 +183,14 @@ fn within(at: Option<u64>, now: u64, span: u64) -> bool {
 
 impl Keeper {
     /// `now` with the parts that were not read as they are kept, or at rest when the last write to
-    /// them asked for that.
+    /// them asked for that (a whole look the camera shows nothing of is no reset, as in `seen`).
     fn filled(&self, now: &Numbers, kept: &Numbers) -> Numbers {
         let rest = numbers(&ColorSet::neutral());
+        let all_rest = at_rest(&color_of(now));
         std::array::from_fn(|i| {
-            let last = self.presses.iter().rev().find_map(|p| p.set[i]);
+            let counts = |p: &&Press| !all_rest || p.only_rests();
+            let last = self.presses.iter().rev().filter(counts);
+            let last = last.filter_map(|p| p.set[i]).next();
             let reset = last.filter(|w| rest[i].is_some_and(|r| resting(*w, r)));
             now[i].or(reset).or(kept[i])
         })
