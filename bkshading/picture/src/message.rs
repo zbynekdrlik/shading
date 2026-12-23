@@ -199,6 +199,11 @@ impl<'a> Message<'a> {
         }
     }
 
+    /// Whether `bytes` are a picture. Only looks at the head.
+    pub fn is_picture(bytes: &[u8]) -> bool {
+        matches!(bytes, [PICTURE, FORMAT, ..])
+    }
+
     /// Whether `bytes` are a picture a decoder can start at. Only looks at the head.
     pub fn is_key(bytes: &[u8]) -> bool {
         matches!(bytes, [PICTURE, FORMAT, flags, ..] if flags & KEY != 0)

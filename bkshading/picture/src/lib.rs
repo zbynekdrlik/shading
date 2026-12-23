@@ -26,5 +26,14 @@ pub mod server;
 #[cfg(all(target_os = "linux", feature = "card"))]
 pub mod card;
 
+/// Unix time in ns, which every time in a message is. Not for the page: a browser's Rust has no
+/// clock of its own.
+pub fn unix_ns() -> i64 {
+    let since = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    i64::try_from(since.as_nanos()).unwrap_or(i64::MAX)
+}
+
 /// Where the program listens when nothing else is said (`RuntimeDirectory=bkshading-picture`).
 pub const DEFAULT_SOCKET: &str = "/run/bkshading-picture/picture.sock";

@@ -19,7 +19,8 @@ use wasm_bindgen_futures::JsFuture;
 use super::webcodecs::{self, object, Canvas2d, EncodedVideoChunk, VideoDecoder, VideoFrame};
 use super::Shown;
 use crate::behave::view::{
-    notice, Clock, Decoder, Drawn, Facts, Flow, Link, Recent, Step, MOST_WAITING,
+    notice, Clock, Decoder, Drawn, Facts, Flow, Link, Recent, Step, MOST_WAITING, SILENT_MS,
+    WORKS_AFTER,
 };
 use crate::store::conn::{reconnect_delay, socket_url};
 use crate::store::net::{fetch_within, perf_now};
@@ -43,6 +44,8 @@ pub struct Player {
 
     socket: Option<Socket>,
     link: Link,
+    /// When the last message came.
+    heard: f64,
     attempts: u32,
     state: State,
     other_format: bool,
@@ -82,6 +85,9 @@ struct Socket {
 struct Running {
     decoder: VideoDecoder,
     stream: Stream,
+    hardware: bool,
+    /// How many pictures it gave back.
+    given: u32,
     /// What it has and has not given back: timestamp, head, size, when it came.
     waiting: VecDeque<(u32, PictureHead, usize, f64)>,
     _output: Closure<dyn FnMut(VideoFrame)>,
@@ -109,6 +115,7 @@ pub fn start(canvas: web_sys::HtmlCanvasElement, shown: Shown) {
         shown,
         socket: None,
         link: Link::Connecting,
+        heard: 0.0,
         attempts: 0,
         state: State::Starting,
         other_format: false,
@@ -128,9 +135,33 @@ pub fn start(canvas: web_sys::HtmlCanvasElement, shown: Shown) {
         connect(&player);
     }
     set_interval(
-        move || player.borrow_mut().tick(),
+        move || {
+            player.borrow_mut().tick();
+            leave_a_silent_service(&player);
+        },
         Duration::from_millis(TICK_MS),
     );
+}
+
+/// The browser itself notices only after minutes that the other machine is gone.
+fn leave_a_silent_service(player: &Shared) {
+    let socket = {
+        let mut p = player.borrow_mut();
+        if p.link != Link::Open || perf_now() - p.heard < SILENT_MS {
+            return;
+        }
+        p.socket.take()
+    };
+    leptos::logging::log!("[view] the service is silent");
+    if let Some(Socket { ws, .. }) = &socket {
+        // its close would come as late, and this page does not wait for it
+        ws.set_onopen(None);
+        ws.set_onmessage(None);
+        ws.set_onclose(None);
+        // nothing is wrong when it is closing already
+        let _ = ws.close();
+    }
+    closed(player);
 }
 
 fn connect(player: &Shared) {
@@ -156,6 +187,7 @@ fn connect(player: &Shared) {
             let mut p = player.borrow_mut();
             leptos::logging::log!("[view] connected");
             p.link = Link::Open;
+            p.heard = perf_now();
             p.attempts = 0;
             p.ticks = 0;
         }
@@ -220,14 +252,15 @@ fn again(player: &Shared) {
 }
 
 fn message(player: &Shared, bytes: &js_sys::Uint8Array, came: f64) {
-    // a key picture is read whole, for its parameter sets; of the others the head is enough
+    // a key picture is read whole, for its parameter sets; of the other pictures the head is enough
     let head = bytes.subarray(0, PICTURE_HEAD as u32).to_vec();
-    let all = if Message::is_key(&head) || bytes.length() as usize <= PICTURE_HEAD {
-        bytes.to_vec()
-    } else {
+    let all = if Message::is_picture(&head) && !Message::is_key(&head) {
         head
+    } else {
+        bytes.to_vec()
     };
     let mut p = player.borrow_mut();
+    p.heard = came;
     match Message::decode(&all) {
         Ok(Message::Picture(head, stream)) => p.picture(player, &head, stream, bytes, came),
         Ok(Message::Status(state, detail)) => {
@@ -360,6 +393,8 @@ impl Player {
                 self.decoder = Some(Running {
                     decoder,
                     stream,
+                    hardware,
+                    given: 0,
                     waiting: VecDeque::new(),
                     _output: output,
                     _error: error,
@@ -413,6 +448,10 @@ impl Player {
         let Some(running) = &mut self.decoder else {
             return;
         };
+        running.given = running.given.saturating_add(1);
+        if running.hardware && running.given == WORKS_AFTER {
+            self.hardware_failures = 0;
+        }
         while let Some((timestamp, head, size, came)) = running.waiting.pop_front() {
             if timestamp == at {
                 let drawn = Drawn::new(&head, size, came, perf_now(), &self.clock);

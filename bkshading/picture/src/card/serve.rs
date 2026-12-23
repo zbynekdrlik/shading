@@ -12,9 +12,10 @@ use card_encode::{FrameRate, Profile, Settings, Use};
 use card_share::vulkan::{ash::vk, CardDevice, CardError, CardPictures};
 use card_share::{Event, Reconnecting, ShareName, ShareSpec};
 
-use super::{unix_ns, Gpu};
+use super::Gpu;
 use crate::message::{Codec, Message, PictureHead, State};
 use crate::server::{Client, Server};
+use crate::unix_ns;
 
 /// From a share that went, or cannot be taken, to the next attempt.
 const AGAIN: Duration = Duration::from_millis(500);

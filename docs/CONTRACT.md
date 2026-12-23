@@ -1081,8 +1081,8 @@ without `[vswitcher]`, everything is as before; it needs installing only on a st
     this unit says `SupplementaryGroups=<group>`. The folder `/run/vstack/share` is vswitcher's;
   - an NVIDIA card with its Vulkan driver, usable by that user.
 - **What it does when something is missing:** no share, or vswitcher restarts = it waits and connects
-  again, also with another picture size. No usable card, or a card that fails = it exits with 1 and one
-  line that begins `Error: the graphics card`, and the unit starts it again after 2 s. While no page is
+  again, also with another picture size. No usable card, or a card that fails = it exits with 1 and a
+  message that begins `Error: the graphics card`, and the unit starts it again after 2 s. While no page is
   open it holds the socket and does no work on the card.
 - **For a measurement without vswitcher:** `bkshading-picture test-picture --share bkshading/test`
   draws a moving picture with a running number, and `--share bkshading/test` in `OPTIONS` shows it.

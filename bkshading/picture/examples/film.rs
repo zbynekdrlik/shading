@@ -11,19 +11,15 @@
 #[cfg(unix)]
 mod film {
     use std::path::Path;
-    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, Instant};
 
     use bkshading_picture::codec;
     use bkshading_picture::message::{Message, PictureHead, State};
     use bkshading_picture::reader::connect;
     use bkshading_picture::server::Server;
+    use bkshading_picture::unix_ns;
 
     type Outcome = Result<(), Box<dyn std::error::Error>>;
-
-    fn unix_ns() -> i64 {
-        let since = SystemTime::now().duration_since(UNIX_EPOCH);
-        since.expect("after 1970").as_nanos() as i64
-    }
 
     pub fn run(args: &[&str]) -> Outcome {
         match args {

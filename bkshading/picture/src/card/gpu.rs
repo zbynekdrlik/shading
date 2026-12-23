@@ -5,7 +5,8 @@ use card_encode::vulkan::Requirements;
 use card_share::vulkan::ash::{self, vk};
 use card_share::vulkan::{CardDevice, REQUIRED_EXTENSIONS};
 
-/// The first card of the machine that encodes. It is never destroyed: the crates that use it ask
+/// The first card of the machine that encodes, one of its own before one inside the processor: the
+/// switcher draws on such a card, and a share is only read on the card it is on. It is never destroyed: the crates that use it ask
 /// that it outlives everything made with it, and the program ends with it.
 pub struct Gpu {
     pub(super) instance: ash::Instance,
@@ -29,8 +30,11 @@ impl Gpu {
         let instance = unsafe { entry.create_instance(&info, None) }
             .context("the graphics card cannot be used: no Vulkan driver")?;
         // SAFETY: a live instance.
-        let cards = unsafe { instance.enumerate_physical_devices() }
+        let mut cards = unsafe { instance.enumerate_physical_devices() }
             .context("the graphics card cannot be used: the driver lists none")?;
+        // SAFETY: the cards belong to the instance.
+        let kind = |card| unsafe { instance.get_physical_device_properties(card) }.device_type;
+        cards.sort_by_key(|&card| kind(card) != vk::PhysicalDeviceType::DISCRETE_GPU);
         let mut reasons = Vec::new();
         for physical in cards {
             // SAFETY: the card belongs to the instance.
@@ -41,10 +45,12 @@ impl Gpu {
                 .to_string_lossy()
                 .into_owned();
             // SAFETY: as above; the instance is of the system's loader.
-            match unsafe { Requirements::of(&instance, physical) } {
-                Ok(needs) => {
-                    let (device, family) = make(&instance, physical, &needs)
-                        .with_context(|| format!("the graphics card {name} cannot be used"))?;
+            let needs = unsafe { Requirements::of(&instance, physical) };
+            let made = needs
+                .map_err(|e| anyhow!("{e}"))
+                .and_then(|needs| make(&instance, physical, &needs));
+            match made {
+                Ok((device, family)) => {
                     return Ok(Self {
                         instance,
                         physical,
@@ -54,7 +60,7 @@ impl Gpu {
                         _entry: entry,
                     });
                 }
-                Err(e) => reasons.push(format!("{name}: {e}")),
+                Err(e) => reasons.push(format!("{name}: {e:#}")),
             }
         }
         bail!(

@@ -8,8 +8,9 @@ use anyhow::{bail, Context, Result};
 use card_share::vulkan::{ash::vk, CardWriter, Plane};
 use card_share::{PixelFormat, ShareName, ShareSpec, MIN_SLOTS};
 
-use super::{unix_ns, Gpu};
+use super::Gpu;
 use crate::pattern::{bars, panel, shift, GRAINS, PANEL, PANEL_AT, PERIOD};
+use crate::unix_ns;
 
 /// Far more than one drawing takes: past it the card hangs.
 const HUNG: Duration = Duration::from_secs(5);

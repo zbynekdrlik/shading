@@ -53,7 +53,7 @@ fn the_bytes_of_a_picture_are_these() {
 }
 
 #[test]
-fn only_a_key_picture_is_one() {
+fn the_head_tells_a_picture_and_a_key_picture() {
     let key = Message::Picture(HEAD, &[1]).encode();
     let other = Message::Picture(PictureHead { key: false, ..HEAD }, &[1]).encode();
     assert!(Message::is_key(&key));
@@ -62,6 +62,18 @@ fn only_a_key_picture_is_one() {
         &Message::Status(State::NoProgram, "").encode()
     ));
     assert!(!Message::is_key(&[]));
+    assert!(Message::is_picture(&key) && Message::is_picture(&other[..PICTURE_HEAD]));
+    let clock = Message::Clock {
+        asked: 1,
+        unix_ns: 1,
+    };
+    for no in [
+        Message::Status(State::Live, "").encode(),
+        clock.encode(),
+        vec![],
+    ] {
+        assert!(!Message::is_picture(&no));
+    }
 }
 
 #[test]

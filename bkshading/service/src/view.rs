@@ -16,6 +16,7 @@ use axum::response::Response;
 use axum::routing::get;
 use axum::Router;
 use bkshading_picture::message::{Ask, Message, State};
+use bkshading_picture::unix_ns;
 use bytes::Bytes;
 use serde::Deserialize;
 use tokio::sync::broadcast::error::RecvError;
@@ -234,9 +235,4 @@ impl<'a> Viewer<'a> {
             }
         }
     }
-}
-
-fn unix_ns() -> i64 {
-    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
-    i64::try_from(since.unwrap_or_default().as_nanos()).unwrap_or(i64::MAX)
 }

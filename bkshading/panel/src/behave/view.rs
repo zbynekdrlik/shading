@@ -11,6 +11,11 @@ use bkshading_picture::message::{PictureHead, State};
 pub const MOST_WAITING: usize = 8;
 /// No picture for so long is told, ms.
 pub const STALLED_MS: f64 = 1000.0;
+/// The clock is asked every 2 s; when nothing at all came for so long, the service is gone and its
+/// machine could not say so, ms.
+pub const SILENT_MS: f64 = 6000.0;
+/// A hardware decoder that gave back so many pictures works: what failed before is forgotten.
+pub const WORKS_AFTER: u32 = 90;
 /// The numbers are of this many last pictures (3 s).
 const RECENT: usize = 90;
 /// Answers about the clock that count: with one every 2 s it follows a clock that drifts.
