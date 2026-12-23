@@ -20,7 +20,7 @@ use super::webcodecs::{self, object, Canvas2d, EncodedVideoChunk, VideoDecoder, 
 use super::Shown;
 use crate::behave::view::{
     is_silent, notice, Clock, Decoder, Drawn, Facts, Flow, Link, Recent, Step, CONNECT_MS,
-    MOST_WAITING, WORKS_AFTER,
+    WORKS_AFTER,
 };
 use crate::store::conn::{reconnect_delay, socket_url};
 use crate::store::net::perf_now;
@@ -314,8 +314,15 @@ impl Player {
         bytes: &js_sys::Uint8Array,
         came: f64,
     ) {
-        if self.flow.came(head) == Step::Skip {
-            return;
+        let waiting = self.decoder.as_ref().map_or(0, |d| d.waiting.len());
+        match self.flow.came(head, waiting, came) {
+            Step::Decode => {}
+            Step::Skip => return,
+            Step::StartAnew => {
+                leptos::logging::log!("[view] the decoder does not keep up");
+                self.stop_decoder();
+                return self.ask(Ask::Key);
+            }
         }
         if head.key {
             let codec = codec::string(head.codec, stream).unwrap_or_default();
@@ -335,12 +342,6 @@ impl Player {
         let Some(running) = &mut self.decoder else {
             return;
         };
-        if running.waiting.len() >= MOST_WAITING {
-            leptos::logging::log!("[view] the decoder does not keep up");
-            self.flow.begin_again(1);
-            self.stop_decoder();
-            return self.ask(Ask::Key);
-        }
         self.timestamp = self.timestamp.wrapping_add(1);
         let data = bytes.subarray(PICTURE_HEAD as u32, bytes.length());
         let kind = if head.key { "key" } else { "delta" };

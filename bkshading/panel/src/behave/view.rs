@@ -69,6 +69,8 @@ pub enum Step {
     Decode,
     /// It cannot be decoded: what it builds on was not.
     Skip,
+    /// Not this one either, and the decoder is to be replaced by a new one.
+    StartAnew,
 }
 
 /// Which pictures the decoder gets, and how many never got to the canvas.
@@ -81,19 +83,29 @@ pub struct Flow {
 }
 
 impl Flow {
-    pub fn came(&mut self, head: &PictureHead) -> Step {
+    /// A picture came at `_now`, while `waiting` are in the decoder.
+    pub fn came(&mut self, head: &PictureHead, waiting: usize, _now: f64) -> Step {
         // a number that goes back is another writer's
         if let Some(gap) = self.last.and_then(|last| head.number.checked_sub(last)) {
             self.lost += gap.saturating_sub(1);
         }
         self.last = Some(head.number);
         self.going |= head.key;
+        if self.going && waiting >= MOST_WAITING {
+            self.begin_again(1);
+            return Step::StartAnew;
+        }
         if self.going {
             Step::Decode
         } else {
             self.lost += 1;
             Step::Skip
         }
+    }
+
+    /// The decoder gave a picture back and has `_left` more. Gives whether to ask for a key picture.
+    pub fn gave_back(&mut self, _left: usize) -> bool {
+        false
     }
 
     /// So many pictures are in a decoder that gives them back no more.
@@ -337,24 +349,112 @@ mod tests {
     #[test]
     fn decoding_starts_at_a_key_picture_and_what_is_not_shown_is_counted() {
         let mut flow = Flow::default();
-        assert_eq!(flow.came(&head(5, false)), Step::Skip);
-        assert_eq!(flow.came(&head(6, true)), Step::Decode);
-        assert_eq!(flow.came(&head(7, false)), Step::Decode);
+        assert_eq!(flow.came(&head(5, false), 0, 0.0), Step::Skip);
+        assert_eq!(flow.came(&head(6, true), 0, 0.0), Step::Decode);
+        assert_eq!(flow.came(&head(7, false), 0, 0.0), Step::Decode);
         assert_eq!(flow.lost(), 1);
         // three never came
-        assert_eq!(flow.came(&head(11, true)), Step::Decode);
+        assert_eq!(flow.came(&head(11, true), 0, 0.0), Step::Decode);
         assert_eq!(flow.lost(), 4);
         // another decoder for the key picture that has just come
         flow.lose(1);
-        assert_eq!(flow.came(&head(12, false)), Step::Decode);
+        assert_eq!(flow.came(&head(12, false), 0, 0.0), Step::Decode);
         flow.begin_again(1);
-        assert_eq!(flow.came(&head(13, false)), Step::Skip);
-        assert_eq!(flow.came(&head(14, true)), Step::Decode);
+        assert_eq!(flow.came(&head(13, false), 0, 0.0), Step::Skip);
+        assert_eq!(flow.came(&head(14, true), 0, 0.0), Step::Decode);
         assert_eq!(flow.lost(), 7);
         // another writer counts from the beginning
-        assert_eq!(flow.came(&head(1, true)), Step::Decode);
-        assert_eq!(flow.came(&head(2, false)), Step::Decode);
+        assert_eq!(flow.came(&head(1, true), 0, 0.0), Step::Decode);
+        assert_eq!(flow.came(&head(2, false), 0, 0.0), Step::Decode);
         assert_eq!(flow.lost(), 7);
+    }
+
+    /// What a page saw in a time with a certain decoder.
+    #[derive(Debug, Default)]
+    struct Seen {
+        shown: usize,
+        restarts: usize,
+        lost: u64,
+        /// The longest way through the decoder, ms, and the longest time without a picture.
+        delay: u32,
+        still: u32,
+    }
+
+    /// A page for so many `seconds`: 30 pictures a second, a key picture 60 ms after it is asked for,
+    /// and decoders that need `start` ms before their first picture and `each` ms for every one.
+    fn watch(seconds: u32, start: u32, each: u32) -> Seen {
+        let mut flow = Flow::default();
+        let mut seen = Seen::default();
+        let mut decoder: VecDeque<u32> = VecDeque::new();
+        let (mut ready, mut made) = (0, false);
+        let (mut key_at, mut number, mut last) = (Some(0), 0, 0);
+        for now in 0..seconds * 1000 {
+            if decoder.front().is_some() && now >= ready {
+                let came = decoder.pop_front().unwrap();
+                seen.shown += 1;
+                seen.delay = seen.delay.max(now - came);
+                seen.still = seen.still.max(now - last);
+                last = now;
+                ready = now + each;
+                if flow.gave_back(decoder.len()) {
+                    key_at = Some(now + 60);
+                }
+            }
+            if now % 33 != 0 {
+                continue;
+            }
+            number += 1;
+            let key = key_at.is_some_and(|at| now >= at);
+            if key {
+                key_at = None;
+            }
+            match flow.came(&head(number, key), decoder.len(), f64::from(now)) {
+                Step::Decode => {
+                    if !made {
+                        (made, ready) = (true, now + start + each);
+                    } else if decoder.is_empty() {
+                        ready = ready.max(now + each);
+                    }
+                    decoder.push_back(now);
+                }
+                Step::Skip => {}
+                Step::StartAnew => {
+                    seen.restarts += 1;
+                    flow.begin_again(decoder.len());
+                    decoder.clear();
+                    made = false;
+                    key_at = Some(now + 60);
+                }
+            }
+        }
+        seen.lost = flow.lost();
+        seen
+    }
+
+    #[test]
+    fn a_decoder_that_starts_slowly_is_waited_for() {
+        for start in [190, 300, 800] {
+            let seen = watch(20, start, 15);
+            assert_eq!((seen.restarts, seen.lost), (0, 0), "{start}: {seen:?}");
+        }
+    }
+
+    #[test]
+    fn a_decoder_that_is_too_slow_shows_what_it_can() {
+        // it can do 10 a second
+        let seen = watch(20, 300, 100);
+        assert_eq!(seen.restarts, 0, "{seen:?}");
+        assert!(seen.shown >= 160, "{seen:?}");
+        assert!(seen.delay < 1500 && seen.still < 500, "{seen:?}");
+    }
+
+    #[test]
+    fn a_decoder_that_gives_nothing_back_is_replaced_ever_more_rarely() {
+        let never = watch(60, 1_000_000, 0);
+        assert!((3..=5).contains(&never.restarts), "{never:?}");
+        // so one that needs long gets its time
+        let late = watch(60, 5000, 15);
+        assert!(late.restarts <= 2 && late.shown > 1000, "{late:?}");
     }
 
     #[test]
