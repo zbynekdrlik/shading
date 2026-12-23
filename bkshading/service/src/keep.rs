@@ -139,8 +139,8 @@ impl Keeper {
         if within(Some(since), now, SETTLE_MS) || self.tries >= TRIES {
             return None;
         }
-        let _ = lost;
-        None
+        self.tries += 1;
+        Some(lost)
     }
 }
 
@@ -188,7 +188,7 @@ impl ColorKeep {
     /// Whether camera `id` lost its colours and gets them back soon.
     pub fn restoring(&self, id: &str, state: &RelayState, now: u64) -> bool {
         lock(&self.cameras).get(id).is_some_and(|k| {
-            k.lost(state).is_none() && false && (k.tries < TRIES || within(k.wrote_ms, now, QUIET_MS))
+            k.lost(state).is_some() && (k.tries < TRIES || within(k.wrote_ms, now, QUIET_MS))
         })
     }
 
