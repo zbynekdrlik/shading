@@ -170,6 +170,9 @@ for (const [what, start, each] of [["starts slowly", 700, 0], ["is too slow", 30
             if (this.state === "configured") super.decode(chunk);
           });
         }
+        flush() {
+          return (this.queue = this.queue.then(() => super.flush()));
+        }
       };
     }, [start, each]);
     await page.goto(`${VIEW}/view?stats`);

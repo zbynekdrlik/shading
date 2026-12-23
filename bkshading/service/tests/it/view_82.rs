@@ -197,7 +197,7 @@ async fn a_service_that_is_off_lets_the_card_alone() {
     page.state(State::Starting).await;
 }
 
-/// 300 pictures of 1 MB: far more than the buffers on the way hold, so the page that takes none
+/// 100 pictures of 1 MB: far more than the buffers on the way hold, so the page that takes none
 /// falls behind for certain.
 #[tokio::test]
 async fn a_slow_page_goes_on_at_a_key_picture_and_holds_up_nobody() {

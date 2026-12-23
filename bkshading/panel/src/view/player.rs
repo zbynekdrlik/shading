@@ -315,6 +315,7 @@ impl Player {
         match self.flow.came(head, waiting, came) {
             Step::Decode => {}
             Step::Skip => return,
+            Step::Drain => return self.drain(),
             Step::StartAnew => {
                 return self.failed(&"it gives no picture back".into());
             }
@@ -468,11 +469,25 @@ impl Player {
         let is_hardware = running.hardware;
         let left = running.waiting.len();
         if self.flow.gave_back(left) {
-            leptos::logging::log!("[view] the decoder was behind, it goes on at a key picture");
             self.ask(Ask::Key);
         }
         if is_hardware && self.flow.works() {
             self.hardware_failures = 0;
+        }
+    }
+
+    /// The decoder is behind: it is to give back all it has.
+    fn drain(&mut self) {
+        leptos::logging::log!("[view] the decoder is behind, pictures are left out");
+        let Some(running) = &self.decoder else {
+            return;
+        };
+        match running.decoder.flush() {
+            // it fails only with the decoder, which is told by its own callback or closed here
+            Ok(done) => spawn_local(async move {
+                let _ = JsFuture::from(done).await;
+            }),
+            Err(e) => self.failed(&e),
         }
     }
 

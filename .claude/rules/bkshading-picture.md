@@ -35,6 +35,8 @@ connected only while a page is open, and the program touches the share only whil
   `view-notice.spec.js` uses the bundled one for exactly that.
 - **The layout goes another way:** vswitcher's WebSocket API -> `view/switcher.rs` -> `/api/view/layout`
   -> the editor. It works without a picture and without https, and shows only what vswitcher confirmed.
+- **A decoder needs time before its first picture** (190 ms on the strih, software): pictures wait meanwhile,
+  and a page that replaced it for that never showed anything. `behave::view::Flow` has the rule.
 - **vswitcher's simulator** runs on dev1 at port 8780 (no pictures). Whoever tries commands there puts
   the view `shading` back. The E2E wants 8780 for itself: on dev1 run it from a copy of `tests/` with
   another number. The tests use `tests/it/fake_vswitcher.rs`, also as the example `fake_vswitcher`.
