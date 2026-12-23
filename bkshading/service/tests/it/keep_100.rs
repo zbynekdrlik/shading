@@ -283,9 +283,10 @@ async fn a_view_from_before_a_reset_is_not_learned() {
     rig.tune();
     rig.run(2_000).await;
     let old = rig.live.borrow().clone();
+    let before = wall_clock_ms() - 1;
     rig.press(ColorSet::neutral()).await;
     // The look a moment before the press, by its clock, and one a while behind it.
-    for at in [wall_clock_ms() - 5, wall_clock_ms() + 5_000] {
+    for at in [before, before + 5_000] {
         rig.live.send_replace(old.clone());
         tick(&rig.agg, &rig.live, &rig.config.cameras[0], at).await;
     }
