@@ -39,6 +39,8 @@ MEMBER_MANIFESTS = {
     "bkshading": os.path.join(REPO, "bkshading", "service", "Cargo.toml"),
     # shading#16: the operator panel (Leptos CSR) shows this version in its header.
     "bkshading-panel": os.path.join(REPO, "bkshading", "panel", "Cargo.toml"),
+    # shading#82: the picture from the graphics card.
+    "bkshading-picture": os.path.join(REPO, "bkshading", "picture", "Cargo.toml"),
 }
 
 # A dev version like "1.7.0-dev.521" (or a plain "1.7.0" release).

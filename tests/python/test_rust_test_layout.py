@@ -12,6 +12,7 @@ BKSHADING = Path(__file__).resolve().parents[2] / "bkshading"
 
 # The files that need a process of their own, each with the reason in its header.
 OWN_PROCESS = {
+    "picture": set(),
     "proto": set(),
     "relay": {"focus_log_74.rs"},
     "service": {"lifecycle_44.rs"},
@@ -35,4 +36,7 @@ def test_only_the_named_files_are_programs_of_their_own(crate):
     assert {p.name for p in tests.glob("*.rs")} == OWN_PROCESS[crate], (
         "a new test file goes to tests/it/ with a `mod` line in tests/it/main.rs"
     )
-    assert [p.parent.name for p in tests.glob("*/main.rs")] == ["it"]
+    # The picture crate's tests on a graphics card (shading#82) are a target of their own that
+    # nothing runs unless it is named.
+    want = ["card", "it"] if crate == "picture" else ["it"]
+    assert sorted(p.parent.name for p in tests.glob("*/main.rs")) == want

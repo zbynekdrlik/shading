@@ -1,0 +1,51 @@
+[package]
+name = "bkshading-picture"
+version.workspace = true
+edition = "2021"
+authors = ["zbynekdrlik"]
+description = "The shading picture from the graphics card to the service: the wire format, its two ends, and the program that encodes (shading#82)"
+license = "MIT"
+repository = "https://github.com/zbynekdrlik/shading"
+
+[lib]
+name = "bkshading_picture"
+path = "src/lib.rs"
+
+# The program that takes the picture from the card. CI has no card: it only builds it.
+[[bin]]
+name = "bkshading-picture"
+path = "src/main.rs"
+required-features = ["card"]
+
+# Needs an NVIDIA card and fails without one, so nothing runs it unless it is named
+# (`.claude/rules/bkshading-picture.md`).
+[[test]]
+name = "card"
+path = "tests/card/main.rs"
+required-features = ["card"]
+test = false
+
+[features]
+# The graphics card, through vstack's crates. Never a default: the service and the panel use only
+# the wire format, and they build on machines without Vulkan.
+card = ["dep:anyhow", "dep:card-encode", "dep:card-share", "dep:clap", "dep:tracing", "dep:tracing-subscriber"]
+
+[dependencies]
+anyhow = { version = "1", optional = true }
+clap = { version = "4", features = ["derive"], optional = true }
+tracing = { version = "0.1", optional = true }
+tracing-subscriber = { version = "0.3", features = ["env-filter"], optional = true }
+
+# The two ends of the unix socket. The panel (wasm32) and the Windows service take the format alone.
+[target.'cfg(unix)'.dependencies]
+bytes = "1"
+tokio = { version = "1", features = ["io-util", "net"] }
+
+# All crates of vstack move together, by its tag.
+[target.'cfg(target_os = "linux")'.dependencies]
+card-encode = { git = "https://github.com/zbynekdrlik/vstack", tag = "v1.9.37", features = ["vulkan"], optional = true }
+card-share = { git = "https://github.com/zbynekdrlik/vstack", tag = "v1.9.37", features = ["vulkan"], optional = true }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt", "time"] }

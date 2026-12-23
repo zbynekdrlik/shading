@@ -149,3 +149,12 @@ grab_fps = 60
 # name = "grading-pp"
 # obs_url = "ws://10.77.8.50:4455"
 # obs_password_file = "/etc/bkshading/obs-grading-pp"
+
+# shading#82: the video switcher (vswitcher) of this venue. With this table the page `/view` shows
+# the shading picture that vswitcher draws on this machine's graphics card; `bkshading-picture`
+# encodes it there and the service reads it from `picture_socket`. Without the table there is no
+# such picture and nothing changes. A browser decodes it only on an https page ([tls] above). See
+# docs/CONTRACT.md.
+# [vswitcher]
+# address = "http://127.0.0.1:8780"
+# picture_socket = "/run/bkshading-picture/picture.sock"

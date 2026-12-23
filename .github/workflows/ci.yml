@@ -141,7 +141,13 @@ jobs:
       # path (src/preview/ndi_source.rs) with -D warnings. libloading is a RUNTIME dynamic load, so
       # it compiles here without libndi installed.
       - name: Clippy (bkshading members)
-        run: cargo clippy -p bkshading-proto -p bkshading-relay -p bkshading -p bkshading-panel --all-targets -- -D warnings
+        run: cargo clippy -p bkshading-proto -p bkshading-relay -p bkshading -p bkshading-panel -p bkshading-picture --all-targets -- -D warnings
+
+      # shading#82: the program that encodes on the graphics card. A runner has no card, so its tests
+      # (`--test card`) are only compiled here; they run on a machine with one
+      # (.claude/rules/bkshading-picture.md).
+      - name: Clippy (bkshading-picture, --features card)
+        run: cargo clippy --locked -p bkshading-picture --features card --bins --examples --test it --test card -- -D warnings
 
       # Keep the `--no-default-features` stub (libndi-free) path clippy-clean so it cannot bit-rot.
       - name: Clippy (bkshading service, --no-default-features — stub path)
@@ -150,7 +156,7 @@ jobs:
       # The panel's pure modules (steppers, holds, ARRANGE, popup texts, preview and connection
       # rules) run natively, as fohmixer-ui's.
       - name: Test (bkshading members, the panel's pure modules included)
-        run: cargo test --locked -p bkshading-proto -p bkshading-relay -p bkshading -p bkshading-panel
+        run: cargo test --locked -p bkshading-proto -p bkshading-relay -p bkshading -p bkshading-panel -p bkshading-picture
 
       - name: Test (bkshading service, --no-default-features — stub path)
         run: cargo test --locked -p bkshading --no-default-features
@@ -168,6 +174,14 @@ jobs:
         run: |
           cargo build --locked --release --bins -p bkshading-relay
           cargo build --locked --release --features ndi --bins -p bkshading
+
+      # On its own, so that nothing of the card gets into the service (shading#82).
+      - name: Build the picture program (--features card)
+        run: cargo build --locked --release --features card --bins -p bkshading-picture
+
+      # The panel E2E plays a recorded stream in the picture program's place.
+      - name: Build the film player for the panel E2E
+        run: cargo build --locked -p bkshading-picture --example film
 
       # shading#85: the skin helper's E2E needs a face in the picture. Only the build without `ndi`
       # shows a picture file, and it is never uploaded.
@@ -187,11 +201,14 @@ jobs:
         run: |
           npm install
           npx playwright install --with-deps chromium
+          # /view needs an H.264 decoder, which Playwright's own Chromium does not have.
+          google-chrome --version || npx playwright install --with-deps chrome
       - name: Panel E2E
         working-directory: bkshading/service/tests/e2e
         env:
           BKSHADING_BIN: ${{ github.workspace }}/target/release/bkshading
           BKSHADING_PICTURE_BIN: ${{ github.workspace }}/target/bkshading-picture
+          BKSHADING_FILM_BIN: ${{ github.workspace }}/target/debug/examples/film
         run: npx playwright test
 
       # The handheld SBC is a zero-class arm64 board and cannot run the amd64 relay. The relay's
@@ -215,10 +232,11 @@ jobs:
 
       # The relay must keep its `--version` shape: camera-box reads the LAST WORD as the version
       # (docs/CONTRACT.md). Checked on the exact binaries that ship.
-      - name: --version contract (relay + service)
+      - name: --version contract (relay + service + picture program)
         run: |
           python3 scripts/release.py binary-version target/release/bkshading-relay
           python3 scripts/release.py binary-version target/release/bkshading
+          python3 scripts/release.py binary-version target/release/bkshading-picture
 
       - name: Upload Linux binaries
         uses: actions/upload-artifact@v4
@@ -228,6 +246,7 @@ jobs:
           path: |
             target/release/bkshading-relay
             target/release/bkshading
+            target/release/bkshading-picture
             target/aarch64-unknown-linux-gnu/release/bkshading-relay
 
   bkshading-windows:

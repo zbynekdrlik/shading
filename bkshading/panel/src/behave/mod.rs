@@ -20,7 +20,9 @@
 //! - `chart`: matching the cameras with the colour chart, step by step in Slovak (shading#86);
 //! - `presence`: the panel's name and its beat (shading#68);
 //! - `presets`: the preset dialog's targets and the recall's result lines, in Slovak (shading#69);
-//! - `settings`: the settings sheet's choices and sentences, in Slovak (shading#98).
+//! - `settings`: the settings sheet's choices and sentences, in Slovak (shading#98);
+//! - `view`: the page `/view` with the switcher's picture: what is decoded, its delay, and why there
+//!   is none, in Slovak (shading#82).
 
 pub mod alerts;
 pub mod arrange_drag;
@@ -44,3 +46,4 @@ pub mod slider;
 pub mod steppers;
 pub mod tls;
 pub mod usage;
+pub mod view;

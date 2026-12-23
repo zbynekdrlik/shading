@@ -14,6 +14,7 @@ use std::path::PathBuf;
 use crate::power::{default_machine_file, MachineConfig};
 use crate::preview::PreviewConfig;
 use crate::tally::TallyConfig;
+use crate::view::VswitcherConfig;
 
 fn default_bind() -> String {
     "0.0.0.0:8770".to_string()
@@ -61,6 +62,10 @@ pub struct ServiceConfig {
     /// tables). A panel needs no table to be named (`?panel=` on its URL); a table only adds OBS.
     #[serde(default, rename = "panel")]
     pub panels: Vec<PanelConfig>,
+    /// The video switcher whose picture the page `/view` shows (shading#82, the optional
+    /// `[vswitcher]` table). Absent = no such picture, no route and no task for it.
+    #[serde(default)]
+    pub vswitcher: Option<VswitcherConfig>,
 }
 
 /// `[[panel]]` (shading#68): a named panel's machine OBS, read over obs-websocket v5.
@@ -332,6 +337,12 @@ impl ServiceConfig {
         if let Some(tls) = &self.tls {
             tls.validate()?;
         }
+        if let Some(v) = self.vswitcher.as_ref().filter(|v| !is_base_url(&v.address)) {
+            anyhow::bail!(
+                "[vswitcher] address {:?} must be http://<host>:<port>",
+                v.address
+            );
+        }
         let mut panel_names = Vec::new();
         for panel in &self.panels {
             panel.validate(&mut panel_names)?;
@@ -389,6 +400,7 @@ impl ServiceConfig {
             machine: None,
             machine_file: default_machine_file(),
             panels: Vec::new(),
+            vswitcher: None,
         }
     }
 }

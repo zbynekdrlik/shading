@@ -1,0 +1,52 @@
+// @ts-check
+// Shared helpers of the page /view (shading#82).
+const { spawn } = require("child_process");
+const path = require("path");
+const { expect } = require("@playwright/test");
+
+/** The service with `[vswitcher]` (playwright.config.js). */
+const VIEW = "http://127.0.0.1:8783";
+/**
+ * Three seconds of the moving test picture, encoded by a real card at 1280x720 (H.264 High). Only
+ * the first is a key picture, as from the card. Recorded with `bkshading/picture/examples/film.rs`, which also plays it.
+ */
+const FILM = path.join(__dirname, "fixtures", "test-picture.film");
+
+/** Starts the stand-in for `bkshading-picture`: the film round and round on the program's socket. */
+function playFilm() {
+  const bin = process.env.BKSHADING_FILM_BIN;
+  if (!bin) {
+    throw new Error("BKSHADING_FILM_BIN must point to the built example `film` of bkshading-picture");
+  }
+  const film = spawn(bin, ["replay", FILM, String(process.env.VIEW_SOCKET)], { stdio: "inherit" });
+  let ended = null;
+  const exit = new Promise((resolve) => {
+    film.on("error", (e) => resolve((ended = e.message)));
+    film.on("exit", (code) => resolve((ended = `exit code ${code}`)));
+  });
+  return {
+    assertPlays() {
+      expect(ended, "the film plays").toBeNull();
+    },
+    async stop() {
+      film.kill("SIGKILL");
+      await exit;
+    },
+  };
+}
+
+/** The number in the picture on the canvas: 32 squares, white for 1 (bkshading/picture/src/pattern.rs). */
+function shownNumber(page) {
+  return page.getByTestId("view-canvas").evaluate((canvas) => {
+    if (canvas.width !== 1280) return 0;
+    // read from a copy: Chrome warns when the page's own canvas is read often
+    const copy = new OffscreenCanvas(32 * 24, 1).getContext("2d", { willReadFrequently: true });
+    copy.drawImage(canvas, -48, -196);
+    const row = copy.getImageData(0, 0, 32 * 24, 1).data;
+    let number = 0;
+    for (let bit = 0; bit < 32; bit++) number = number * 2 + (row[(bit * 24 + 12) * 4] > 127 ? 1 : 0);
+    return number;
+  });
+}
+
+module.exports = { VIEW, playFilm, shownNumber };
