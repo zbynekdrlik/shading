@@ -2,8 +2,11 @@
 paths:
   - "bkshading/picture/**"
   - "bkshading/service/src/view.rs"
+  - "bkshading/service/src/view/**"
+  - "bkshading/service/tests/it/fake_vswitcher.rs"
+  - "bkshading/proto/src/view.rs"
   - "bkshading/panel/src/view/**"
-  - "bkshading/panel/src/behave/view.rs"
+  - "bkshading/panel/src/behave/view*.rs"
   - "systemd/bkshading-picture.service"
 ---
 
@@ -30,5 +33,12 @@ connected only while a page is open, and the program touches the share only whil
   repo is public.
 - **Playwright's Chromium decodes no H.264.** `view.spec.js` uses `channel: "chrome"`;
   `view-notice.spec.js` uses the bundled one for exactly that.
+- **The layout goes another way:** vswitcher's WebSocket API -> `view/switcher.rs` -> `/api/view/layout`
+  -> the editor. It works without a picture and without https, and shows only what vswitcher confirmed.
+- **A decoder needs time before its first picture** (190 ms on the strih, software): pictures wait meanwhile,
+  and a page that replaced it for that never showed anything. `behave::view::Flow` has the rule.
+- **vswitcher's simulator** runs on dev1 at port 8780 (no pictures). Whoever tries commands there puts
+  the view `shading` back. The E2E wants 8780 for itself: on dev1 run it from a copy of `tests/` with
+  another number. The tests use `tests/it/fake_vswitcher.rs`, also as the example `fake_vswitcher`.
 - H.264 from this card says `max_num_reorder_frames = 0` in its parameter sets, which is why a decoder
   gives each picture back at once. Check it again when the encoder crate or the profile changes.

@@ -64,6 +64,7 @@ async fn serve(lifecycle: LifecycleLog) -> SocketAddr {
         version: "test".into(),
         tls: None,
         off: false,
+        view: None,
         cameras: vec![],
     }));
     let state = AppState {

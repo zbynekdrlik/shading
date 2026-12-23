@@ -126,7 +126,7 @@ test("goes over to the software decoder when the hardware one fails", async ({ p
   gate.assertClean();
 });
 
-test("starts a decoder anew that does not keep up", async ({ page }) => {
+test("starts a decoder anew that gives nothing back", async ({ page }) => {
   const gate = consoleGate(page);
   // the first decoder takes the pictures and gives none back
   await page.addInitScript(() => {
@@ -151,6 +151,43 @@ test("starts a decoder anew that does not keep up", async ({ page }) => {
   gate.assertClean();
 });
 
+// the strih of 23.12.2026 replaced its decoder twice a second and showed three pictures a second
+for (const [what, start, each] of [["starts slowly", 700, 0], ["is too slow", 300, 100]]) {
+  test(`stays with a decoder that ${what}`, async ({ page }) => {
+    const gate = consoleGate(page);
+    await page.addInitScript(([start, each]) => {
+      const Real = window.VideoDecoder;
+      window.decoders = 0;
+      window.VideoDecoder = class extends Real {
+        constructor(init) {
+          super(init);
+          window.decoders += 1;
+          this.queue = new Promise((ready) => setTimeout(ready, start));
+        }
+        decode(chunk) {
+          this.queue = this.queue.then(async () => {
+            if (each) await new Promise((done) => setTimeout(done, each));
+            if (this.state === "configured") super.decode(chunk);
+          });
+        }
+        flush() {
+          return (this.queue = this.queue.then(() => super.flush()));
+        }
+      };
+    }, [start, each]);
+    await page.goto(`${VIEW}/view?stats`);
+    await expectMoving(page);
+    // it goes on so, and does not fall behind more and more
+    await page.waitForTimeout(4000);
+    await expectMoving(page);
+    const delay = parseFloat(await page.getByTestId("view-delay").innerText());
+    expect(delay).toBeLessThan(2000);
+    expect(await page.evaluate(() => window.decoders)).toBe(1);
+    film.assertPlays();
+    gate.assertClean();
+  });
+}
+
 test("gives up a connection that is never answered", async ({ page }) => {
   const gate = consoleGate(page);
   const held = [];
@@ -163,8 +200,9 @@ test("gives up a connection that is never answered", async ({ page }) => {
       let first = true;
       window.WebSocket = class extends Real {
         constructor(url) {
-          super(first ? `ws://127.0.0.1:${port}/` : url);
-          first = false;
+          const isHeld = first && String(url).endsWith("/api/view/ws");
+          super(isHeld ? `ws://127.0.0.1:${port}/` : url);
+          if (isHeld) first = false;
         }
       };
     }, port);

@@ -690,6 +690,19 @@ pub struct Aggregate {
     /// byte); the panel says it in its header.
     #[serde(default, skip_serializing_if = "is_false")]
     pub off: bool,
+    /// The page `/view` (shading#82): present only when the config has a `[vswitcher]` table.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<ViewLink>,
+}
+
+/// Where the panel's button opens the page `/view` (shading#82).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewLink {
+    /// The page at the service's `[tls]` name, where a browser decodes the picture; `None` without
+    /// `[tls]`.
+    #[serde(default)]
+    pub secure_url: Option<String>,
 }
 
 fn is_false(b: &bool) -> bool {

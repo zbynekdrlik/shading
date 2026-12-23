@@ -40,6 +40,8 @@ const SKIN_SVC_PORT = 8777;
 // shading#82: a service with `[vswitcher]`, whose picture the view specs give it themselves
 // (view-helpers.js): each starts and stops the program's stand-in on this socket.
 const VIEW_SVC_PORT = 8783;
+// Its vswitcher (examples/fake_vswitcher.rs), which view-editor.spec.js starts and stops.
+const VSWITCHER_PORT = 8771;
 const LAYOUT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "bkshading-e2e-layout-"));
 const layout = (name) => path.join(LAYOUT_DIR, `${name}.json`);
 // shading#43: each instance its own usage log (the default would be ONE file beside every layout).
@@ -64,12 +66,13 @@ const skinConfig = path.resolve(__dirname, "e2e-skin-config.toml");
 
 // The workers inherit it; they load this file again and would make a directory of their own.
 process.env.VIEW_SOCKET ||= path.join(LAYOUT_DIR, "picture.sock");
+process.env.VSWITCHER_ADDRESS = `127.0.0.1:${VSWITCHER_PORT}`;
 const viewConfig = path.join(LAYOUT_DIR, "view.toml");
 fs.writeFileSync(
   viewConfig,
   `bind = "127.0.0.1:${VIEW_SVC_PORT}"
 [vswitcher]
-address = "http://127.0.0.1:9"
+address = "http://${process.env.VSWITCHER_ADDRESS}"
 picture_socket = ${JSON.stringify(process.env.VIEW_SOCKET)}
 `
 );

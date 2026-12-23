@@ -22,6 +22,7 @@
 //!   - [`settings`] — the venue's settings the panel changes (shading#98).
 //!   - [`skin`] — the skin helper: the face's colour, the proposal, the reference (shading#85).
 //!   - [`usage`] — per-control UI usage: the panel's events, their checks and the summary (shading#43).
+//!   - [`view`] — the layout of the shading picture: what `/view` hears and may ask for (shading#82).
 //!   - [`read`] — pure assembly of live state from the REST answers + pure write planning.
 //!   - [`wire`] — the serde JSON types exchanged between web panel, service, and relay.
 
@@ -45,6 +46,7 @@ pub mod rig;
 pub mod settings;
 pub mod skin;
 pub mod usage;
+pub mod view;
 pub mod wire;
 
 pub use layout::{LayoutDoc, LayoutPut, LayoutRefusal};

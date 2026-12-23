@@ -15,7 +15,8 @@ test("says that the page needs https", async ({ page }) => {
   const notice = page.getByTestId("view-notice");
   await expect(notice).toHaveAttribute("data-why", "insecure");
   await expect(notice).toContainText("https://");
-  expect(sockets, "it makes nobody encode").toEqual([]);
+  const ofPicture = sockets.filter((url) => !url.endsWith("/api/view/layout"));
+  expect(ofPicture, "it makes nobody encode").toEqual([]);
   gate.assertClean();
 });
 
@@ -39,10 +40,10 @@ test("says that the service has no picture to give, and the panel is as before",
   const gate = consoleGate(page);
   await page.goto("/view");
   await expect(page.getByTestId("view-notice")).toHaveAttribute("data-why", "not-set-up");
-  // the browser itself writes the refused socket into the console, and nothing else may be there
+  // the browser itself writes the refused sockets into the console, and nothing else may be there
   expect(gate.problems.length).toBeGreaterThan(0);
   for (const problem of gate.problems) {
-    expect(problem).toMatch(/^error: WebSocket connection to '.*\/api\/view\/ws' failed: .* 404$/);
+    expect(problem).toMatch(/^error: WebSocket connection to '.*\/api\/view\/(ws|layout)' failed: .* 404$/);
   }
   const panel = await page.context().newPage();
   const panelGate = consoleGate(panel);

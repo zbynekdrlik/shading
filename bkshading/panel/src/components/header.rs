@@ -8,7 +8,7 @@ use leptos::task::spawn_local;
 
 use crate::behave::arrange_drag::{Note, Tap, Tone, ARRANGE_NOTE, SAVING_NOTE, UNCHANGED_NOTE};
 use crate::behave::look::{CardLayout, ThemeMode, LAYOUT_KEY, MODE_KEY};
-use crate::store::{look_io, net, Store};
+use crate::store::{look_io, net, view_window, Store};
 
 /// The chip's text: how many cameras are hidden and how to bring them back.
 pub fn hidden_chip_text(n: usize) -> String {
@@ -193,6 +193,22 @@ pub fn Header() -> impl IntoView {
                 </button>
                 <div class="seg" role="group" aria-label="Rozloženie" data-role="layout-pill">{layouts}</div>
                 <div class="seg" role="group" aria-label="Režim" data-role="mode-pill">{modes}</div>
+                // shading#82: the page /view, only with `[vswitcher]` on the service.
+                <button
+                    type="button"
+                    class="view-key iconbtn"
+                    data-role="view-open"
+                    hidden=move || store.view.with(Option::is_none)
+                    title="Obraz zo strižne v samostatnom okne"
+                    aria-label="Obraz zo strižne"
+                    on:click=move |_| {
+                        if let Some(link) = store.view.get_untracked() {
+                            view_window::open(&link);
+                        }
+                    }
+                >
+                    "⊞"
+                </button>
                 // shading#69: the preset dialog.
                 <button
                     type="button"

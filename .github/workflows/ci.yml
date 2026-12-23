@@ -190,6 +190,10 @@ jobs:
           cargo build --locked -p bkshading --no-default-features
           cp target/debug/bkshading target/bkshading-picture
 
+      # shading#82: the editor on /view talks to this in vswitcher's place.
+      - name: Build vswitcher's stand-in for the panel E2E
+        run: cargo build --locked -p bkshading --no-default-features --example fake_vswitcher
+
       # Real-browser E2E of the operator panel: the JUST-BUILT service against a stdlib stub relay
       # (bkshading/service/tests/stub_relay.py). Playwright's webServer starts and stops both.
       - name: Setup Node (panel E2E)
@@ -209,6 +213,7 @@ jobs:
           BKSHADING_BIN: ${{ github.workspace }}/target/release/bkshading
           BKSHADING_PICTURE_BIN: ${{ github.workspace }}/target/bkshading-picture
           BKSHADING_FILM_BIN: ${{ github.workspace }}/target/debug/examples/film
+          BKSHADING_FAKE_VSWITCHER_BIN: ${{ github.workspace }}/target/debug/examples/fake_vswitcher
         run: npx playwright test
 
       # The handheld SBC is a zero-class arm64 board and cannot run the amd64 relay. The relay's
