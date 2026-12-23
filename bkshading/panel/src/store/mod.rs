@@ -2,7 +2,6 @@
 //! pushes them, the connection, ARRANGE and its note. One [`Store`] per page, provided as context.
 //! `color_io` holds the colour wheels' writes (shading#83), `skin_io` the skin helper's (shading#85),
 //! `grade_io` the automatic grader's calls (shading#90),
-//! `record_io` the recording presses (shading#87),
 //! `conn` the connection's pure rules, `net` the browser IO that feeds the store, `usage_io`
 //! the per-control usage recorder (shading#43), `lifecycle_io` the page-lifecycle log (shading#44).
 
@@ -15,7 +14,6 @@ pub mod look_io;
 pub mod net;
 pub mod presence_io;
 pub mod presets_io;
-pub mod record_io;
 pub mod skin_io;
 pub mod usage_io;
 
@@ -25,7 +23,6 @@ use std::time::Duration;
 use bkshading_proto::grade::GradeBadge;
 use bkshading_proto::layout::{hidden_count, LayoutDoc};
 use bkshading_proto::preset::{Preset, RecallAnswer};
-use bkshading_proto::record::RecordPress;
 use bkshading_proto::skin::WhiteBalance;
 use bkshading_proto::wire::{Aggregate, CameraView, ServerMsg, TlsStatus};
 use leptos::prelude::*;
@@ -33,7 +30,6 @@ use leptos::prelude::*;
 use crate::behave::arrange_drag::{Arrange, Note, NoteTimer, NOTE_MS};
 use crate::behave::color::Sender;
 use crate::behave::look::{CardLayout, ThemeMode};
-use crate::behave::record::{Told, RESULT_MS};
 
 /// The page's state. Cheap to copy (signals).
 #[derive(Clone, Copy)]
@@ -93,11 +89,6 @@ pub struct Store {
     pub preset_note: RwSignal<Option<(String, bool)>>,
     /// The last recall's answer, shown per camera.
     pub recall: RwSignal<Option<RecallAnswer>>,
-    /// The presses for every camera whose answer is awaited (shading#87).
-    pub record_busy: RwSignal<Vec<RecordPress>>,
-    /// What came of the last recording press, while it shows.
-    pub record_result: RwSignal<Option<Told>>,
-    record_timer: StoredValue<NoteTimer>,
 }
 
 impl Store {
@@ -132,9 +123,6 @@ impl Store {
             presets: RwSignal::new(Vec::new()),
             preset_note: RwSignal::new(None),
             recall: RwSignal::new(None),
-            record_busy: RwSignal::new(Vec::new()),
-            record_result: RwSignal::new(None),
-            record_timer: StoredValue::new(NoteTimer::default()),
         }
     }
 
@@ -283,28 +271,6 @@ impl Store {
                 }
             },
             Duration::from_millis(u64::from(NOTE_MS)),
-        );
-    }
-
-    /// Shows what came of a recording press for [`RESULT_MS`].
-    pub fn show_record_result(&self, told: Told) {
-        self.record_result.set(Some(told));
-        let mine = self
-            .record_timer
-            .try_update_value(|t| t.show())
-            .unwrap_or_default();
-        let store = *self;
-        set_timeout(
-            move || {
-                let expired = store
-                    .record_timer
-                    .try_with_value(|t| t.expires(mine))
-                    .unwrap_or(false);
-                if expired {
-                    store.record_result.set(None);
-                }
-            },
-            Duration::from_millis(RESULT_MS),
         );
     }
 

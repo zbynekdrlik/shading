@@ -9,8 +9,6 @@
 //! - `alerts`: the shutter alert (shading#47) and the last outside change (shading#46), in Slovak;
 //! - `color`: the colour wheels and their paced writes (shading#83);
 //! - `control_info`: why a camera cannot be controlled (shading#14), in Slovak;
-//! - `record`: recording on the cameras' cards, its alarms and the two presses of a stop, in Slovak
-//!   (shading#87);
 //! - `refusal`: why a write was not applied (shading#17), in Slovak;
 //! - `preview`: when a block fetches its NDI frame and what it shows meanwhile;
 //! - `arrange_drag` + `arrange_edit`: ARRANGE (shading#16);
@@ -38,7 +36,6 @@ pub mod look;
 pub mod presence;
 pub mod presets;
 pub mod preview;
-pub mod record;
 pub mod refusal;
 pub mod skin;
 pub mod slider;
