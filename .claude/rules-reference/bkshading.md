@@ -219,7 +219,7 @@ the camera's USB-C CDC-NCM link (since v0.2.0, shading#6; before that over USB-P
   relay does not use are not declared, so one odd value cannot fail a whole endpoint.
 
 ## Focus for autofocus: `PUT` / `GET /api/focus` (shading#74, v0.2.40)
-autofocus runs on the relay's own box and corrects focus up to ~10x/s; the contract (shape,
+autofocus runs on the relay's own box, or on the cambox (#94), up to ~10x/s; the contract (shape,
 statuses) is in `docs/CONTRACT.md`.
 - `transport/focus.rs` `FocusLane` (routes: `http/focus.rs`). **It must never wait on a lock held
   across camera IO:** not `SetQueue` (an iris press), not `read_cache` (a read cycle), not the `link`
@@ -234,15 +234,15 @@ statuses) is in `docs/CONTRACT.md`.
 - `GET /api/focus-assist` (`transport/focus/assist.rs`): peaking per display, polled ~2/s, because the
   cameraman's peaking button switches autofocus. The display list hangs on the lane's known camera
   (`Known.displays`, a `OnceLock` behind an `Arc`), so a newly found camera starts without one and a
-  read begun on the old camera cannot fill it. Only a list that names a display is kept. A failed display goes
+  read begun on the old camera cannot fill it. A list that names a display is kept, and so is a list that is not served (#94: the 6K, `unread: ["*"]`). A failed display goes
   into `unread`, never `false`: with the button's logic a false "off" would start autofocus.
   `focalLength` (v0.2.41, `lens/zoom`, last request) is only a help: any failure is `null`, never an error.
   `offSpeed` (v0.2.42, #77, `system/format offSpeedEnabled`, the HFR button) the same; both go through `read_help`.
 - Never put focus into `SetRequest`. The old "a focus write during a take is unsafe" (issue 1238) had
   no technical reason behind it: it was a precaution against moving a live focus by accident.
-- The loopback check needs `ConnectInfo`: a router served without
+- The peer check (loopback or `BKSHADING_FOCUS_PEER`) needs `ConnectInfo`: a router served without
   `into_make_service_with_connect_info` answers every focus request 403.
-- Tests `relay/tests/it/focus_74.rs`: the fake camera's `hold` (`"PUT /lens/focus"`) answers only when
+- Tests `relay/tests/it/focus_74.rs` (and `focus_94.rs`): the fake camera's `hold` (`"PUT /lens/focus"`) answers only when
   the test releases it, and one poll of a `put()` future = "it waits in the lane now"; with
   `with_rest_timeout` / `with_focus_limits` no test depends on a runner's speed. The log levels are
   pinned in `relay/tests/focus_log_74.rs` (its own binary with ONE global subscriber, because the
