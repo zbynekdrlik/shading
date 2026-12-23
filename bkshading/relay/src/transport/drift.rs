@@ -12,7 +12,8 @@
 //! - a read while a write is in flight is neither (the relay's own half-done write);
 //! - a failed write [`DriftTracker::forget`]s the baseline (the camera may hold part of it);
 //! - a read-back that cannot have seen a value settle drops that value's baseline
-//!   ([`Unsettled`]): the next plain read takes it quietly.
+//!   ([`Unsettled`]): the next plain read takes it quietly;
+//! - an f-number that moved while the zoom did is the lens, not a hand (shading#97).
 
 use std::collections::VecDeque;
 use std::time::Instant;
@@ -69,6 +70,11 @@ fn differs(i: usize, before: f64, now: f64) -> bool {
 #[derive(Debug, Default, Clone)]
 pub struct DriftTracker {
     base: [Option<f64>; 5],
+    /// The last focal length a read reported.
+    focal: Option<i64>,
+    /// The zoom moved in the last read. The iris is read before the zoom, so the end of a zoom can
+    /// show in the f-number one read later.
+    zoomed: bool,
     changes: VecDeque<(OutsideChange, Instant)>,
 }
 
@@ -79,6 +85,12 @@ impl DriftTracker {
     /// reported when it is back.
     /// An aperture within the tolerance keeps its baseline, so a slow creep still adds up.
     pub fn observe(&mut self, p: &ShadingParams, at_ms: u64, now: Instant) -> Vec<OutsideChange> {
+        let zooms = p.focal_mm.is_some() && self.focal.is_some() && p.focal_mm != self.focal;
+        if zooms || self.zoomed {
+            self.base[0] = None;
+        }
+        self.zoomed = zooms;
+        self.focal = p.focal_mm.or(self.focal);
         let mut found = Vec::new();
         for (i, value) in drift_values(p).into_iter().enumerate() {
             let Some(value) = value else { continue };
