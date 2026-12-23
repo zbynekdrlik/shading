@@ -517,3 +517,29 @@ async fn a_reset_counts_for_a_part_the_relay_could_not_read_too() {
     assert_eq!(rig.relay.written(), 1);
     assert_eq!(rig.color().contrast.unwrap().adjust, 1.0);
 }
+
+#[tokio::test]
+async fn a_failed_look_does_not_mix_in_for_an_unread_part_either() {
+    let mut rig = Rig::new(ColorKeep::default()).await;
+    rig.tune();
+    rig.turn(|c| c.contrast.as_mut().unwrap().adjust = 1.22);
+    rig.run(2_000).await;
+    *rig.relay.broken.lock().unwrap() = true;
+    rig.press(ColorSet {
+        saturation: Some(1.1),
+        ..ColorSet::neutral()
+    })
+    .await;
+    *rig.relay.broken.lock().unwrap() = false;
+    rig.lose();
+    rig.turn(|c| c.contrast = None);
+    rig.run(QUIET_MS + 1_000).await;
+    let rest = Contrast {
+        adjust: 1.0,
+        pivot: 0.5,
+    };
+    rig.turn(|c| c.contrast = Some(rest));
+    rig.run(QUIET_MS + SETTLE_MS + 5_000).await;
+    assert!(rig.tuned(), "{:?}", rig.color());
+    assert_eq!(rig.color().contrast.unwrap().adjust, 1.22);
+}
