@@ -1,6 +1,6 @@
 //! shading#90: the grader's controller against a simulated camera, over hours: the corrector's
-//! maths, noise, a delay between a write and the picture, and answers that differ from the assumed
-//! ones. The readings go through the real [`SkinWatch`]; only the face detector is replaced.
+//! answer as measured on cam5, noise, a delay between a write and the picture, and answers that differ
+//! from it. The readings go through the real [`SkinWatch`]; only the face detector is replaced.
 
 use bkshading::grade::control::{
     aim, Decision, Input, Memory, GAMMA_LIMIT, LIFT_LIMIT, MIRED_LIMIT, ON_AIR, PACE_MS, TINT_LIMIT,
@@ -42,7 +42,7 @@ fn reading_of(rgb: [f64; 3]) -> SkinReading {
 }
 
 /// What the camera's settings do to a colour that shows as `rgb` at 4500 K, tint 0 and neutral
-/// wheels. `kelvin_gain` and `wheel_gain`: how much stronger the camera answers than assumed.
+/// wheels. `kelvin_gain` and `wheel_gain`: how much stronger the camera answers than cam5 did.
 #[derive(Clone, Copy)]
 struct Camera {
     kelvin_gain: f64,
@@ -65,11 +65,12 @@ impl Camera {
                 |wheel: &str| get(&format!("{wheel}.{part}")) + get(&format!("{wheel}.luma"));
             let lift = both("lift") * self.wheel_gain;
             let gamma = both("gamma") * self.wheel_gain;
-            let gain = both("gain") - 1.0;
-            *x = (*x * gain + lift * (1.0 - *x))
-                .max(0.0)
-                .powf(1.0 / (1.0 + gamma));
-            *x = (*x - 0.5) * get(CONTRAST) + 0.5;
+            let contrast = get(CONTRAST) - 1.0;
+            // As measured on cam5, 23.12.2026, behind its LUT: see the table on shading#90.
+            *x = (*x * (both("gain") - 1.0)).clamp(0.0, 1.0);
+            *x += lift * (0.25 + 5.5 * *x * (1.0 - *x));
+            *x = x.clamp(0.0, 1.0).powf((-2.75 * gamma).exp());
+            *x += 6.0 * contrast * *x * (1.0 - *x) * (*x - 0.69);
         }
         let grey = luma(out);
         out.map(|v| (grey + (v - grey) * get(SATURATION)).clamp(0.0, 1.0))
@@ -348,7 +349,7 @@ impl Sim {
     }
 }
 
-/// The cameras the grader must cope with: the assumed one, a kelvin answer 30 % wrong either way,
+/// The cameras the grader must cope with: cam5, a kelvin answer 30 % wrong either way,
 /// and wheels that answer half or twice as much.
 const CAMERAS: [(f64, f64); 5] = [(1.0, 1.0), (0.7, 1.0), (1.3, 1.0), (1.0, 0.5), (1.3, 2.0)];
 
@@ -383,6 +384,35 @@ fn it_brings_the_picture_into_the_look_off_and_on_air_and_then_keeps_still_for_h
                     }
                 }
             }
+        }
+    }
+}
+
+/// A brighter gamma makes the whole picture paler (cam5: a sixth of the colour per 0.1). That is no
+/// wrong white balance, and it is given back.
+#[test]
+fn a_face_made_brighter_or_darker_keeps_its_colour() {
+    for exposure in [0.75, 1.2] {
+        for on_air in [false, true] {
+            let what = format!("{exposure} {on_air}");
+            let mut sim = Sim::new(&film_warm(), 4800.0);
+            let scene = Scene {
+                exposure,
+                ..Scene::usual()
+            };
+            sim.run(&scene, on_air, HOUR);
+            assert!(
+                (sim.has().get(GAMMA_LUMA).unwrap()).abs() > 0.03,
+                "{what}: the face was not corrected"
+            );
+            let mut wb = sim.steps.iter().flat_map(|s| &s.changes);
+            assert!(
+                !wb.any(|c| [KELVIN, TINT].contains(&c.key.as_str())),
+                "{what}"
+            );
+            let skin = reading_of(sim.camera.shows(scene.skin_rgb(), sim.has()));
+            let off = skin.color.distance(&film_warm().skin.color);
+            assert!(off < 0.015, "{what}: off by {off:.4}");
         }
     }
 }
