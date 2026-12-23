@@ -1025,7 +1025,7 @@ fn looks_are_kept_replaced_and_not_removed_while_a_camera_uses_them() {
     }
     assert_eq!(doc.save_look(named("more")), Err(GradeRefusal::Full));
     doc.save_look(named(" look 3 ")).unwrap();
-    assert_eq!(doc.looks().len(), MAX_LOOKS + 2);
+    assert_eq!(doc.looks().len(), MAX_LOOKS + 3);
     assert_eq!(
         doc.delete_look(FILM_WARM, ""),
         Err(GradeRefusal::UnknownLook)

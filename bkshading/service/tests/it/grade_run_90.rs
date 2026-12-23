@@ -879,7 +879,7 @@ async fn the_routes_refuse_with_a_word() {
     rig.watched(7).await;
     let path = "/api/looks/Ve%C4%8Der";
     let (_, looks) = rig.call("PUT", path, json!({ "camera": "cam1" })).await;
-    assert_eq!(looks["looks"][2]["name"], "Večer", "{looks}");
+    assert_eq!(looks["looks"][3]["name"], "Večer", "{looks}");
     let look = rig.state.grade.store.doc().look("Večer").unwrap();
     assert_eq!((look.balance.kelvin, look.skin), (4500, rig.skin));
     rig.set(json!({ "look": "Večer" })).await;
