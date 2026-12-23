@@ -57,6 +57,25 @@ async function openBluetooth(page) {
   return dialog;
 }
 
+// The owner, 23.12.2026: the row stood above the values and pushed them out of line.
+test("the connection row is the card's last one: the values of all cameras stand at one height (shading#45)", async ({ page }) => {
+  const gate = consoleGate(page);
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await page.goto(BLE_PANEL);
+  const [orange, cable] = [block(page, "cam3"), block(page, "cam2")];
+  await expect(orange.locator('[data-role="ble-open"]')).toBeVisible({ timeout: 15000 });
+  await expect(cable.locator('[data-role="ble-open"]')).toHaveCount(0);
+  const top = async (card, role) => {
+    const [own, box] = [await card.boundingBox(), await card.locator(`[data-role="${role}"]`).boundingBox()];
+    return Math.round(box.y - own.y);
+  };
+  for (const role of ["iso-inc", "aperture-inc"]) {
+    expect(await top(orange, role), role).toBe(await top(cable, role));
+  }
+  expect(await top(orange, "ble-open")).toBeGreaterThan(await top(orange, "aperture-inc"));
+  gate.assertClean();
+});
+
 test("the block's connection row opens the dialog; a paired camera connects with Pripojiť (shading#45)", async ({ page, request }) => {
   const gate = consoleGate(page);
   await page.goto(BLE_PANEL);
