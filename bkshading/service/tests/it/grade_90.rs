@@ -73,7 +73,9 @@ impl Camera {
             *x += 6.0 * contrast * *x * (1.0 - *x) * (*x - 0.69);
         }
         let grey = luma(out);
-        out.map(|v| (grey + (v - grey) * get(SATURATION)).clamp(0.0, 1.0))
+        // A power curve alone makes a face paler by 2.75 per 1.0 of gamma; on cam5 it was 1.6.
+        let kept = (1.15 * get(GAMMA_LUMA) * self.wheel_gain).exp();
+        out.map(|v| (grey + (v - grey) * get(SATURATION) * kept).clamp(0.0, 1.0))
     }
 }
 
@@ -115,6 +117,24 @@ impl Scene {
             g * level * lamp[1],
             b * level * blue * lamp[2],
         ]
+    }
+}
+
+/// "Film warm" as somebody would save it from this camera, with the usual person before it. The
+/// built-in one's skin is a hand reading of other people.
+fn warm() -> Look {
+    let look = film_warm();
+    let mut v = camera_values(look.balance.kelvin as f64, true);
+    look.corrector.iter().for_each(|(key, x)| v.set(key, x));
+    let camera = Camera {
+        kelvin_gain: 1.0,
+        wheel_gain: 1.0,
+    };
+    let scene = Scene::usual();
+    Look {
+        skin: reading_of(camera.shows(scene.skin_rgb(), &v)),
+        black: luma(camera.shows([scene.black; 3], &v)),
+        ..look
     }
 }
 
@@ -300,7 +320,8 @@ impl Sim {
             self.has()
         );
         for (key, own) in self.target.corrector.iter() {
-            if ![GAMMA_LUMA, LIFT_LUMA].contains(&key) {
+            // The saturation also gives back what the luma wheels took.
+            if ![GAMMA_LUMA, LIFT_LUMA, SATURATION].contains(&key) {
                 assert!(
                     same(key, own, self.has().get(key).unwrap()),
                     "{what}: {key}"
@@ -360,7 +381,7 @@ fn it_brings_the_picture_into_the_look_off_and_on_air_and_then_keeps_still_for_h
             for on_air in [false, true] {
                 for light in [-20.0, 0.0, 20.0] {
                     let what = format!("{kelvin_gain} {wheel_gain} {delay} {on_air} {light}");
-                    let mut sim = Sim::new(&film_warm(), 4500.0);
+                    let mut sim = Sim::new(&warm(), 4500.0);
                     sim.camera = Camera {
                         kelvin_gain,
                         wheel_gain,
@@ -395,7 +416,7 @@ fn a_face_made_brighter_or_darker_keeps_its_colour() {
     for exposure in [0.75, 1.2] {
         for on_air in [false, true] {
             let what = format!("{exposure} {on_air}");
-            let mut sim = Sim::new(&film_warm(), 4800.0);
+            let mut sim = Sim::new(&warm(), 4800.0);
             let scene = Scene {
                 exposure,
                 ..Scene::usual()
@@ -411,7 +432,7 @@ fn a_face_made_brighter_or_darker_keeps_its_colour() {
                 "{what}"
             );
             let skin = reading_of(sim.camera.shows(scene.skin_rgb(), sim.has()));
-            let off = skin.color.distance(&film_warm().skin.color);
+            let off = skin.color.distance(&warm().skin.color);
             assert!(off < 0.015, "{what}: off by {off:.4}");
         }
     }
@@ -420,7 +441,7 @@ fn a_face_made_brighter_or_darker_keeps_its_colour() {
 #[test]
 fn it_follows_a_slow_change_of_the_light_and_of_the_exposure_all_evening() {
     for (kelvin_gain, wheel_gain) in CAMERAS {
-        let mut sim = Sim::new(&film_warm(), 4800.0);
+        let mut sim = Sim::new(&warm(), 4800.0);
         sim.camera = Camera {
             kelvin_gain,
             wheel_gain,
@@ -460,26 +481,27 @@ fn a_matched_camera_comes_into_the_same_look_around_its_own_offset() {
     own.set(GAMMA_LUMA, 0.03);
     let offset = Offset::between(&theirs, &own).unwrap();
     for (kelvin_gain, wheel_gain) in CAMERAS {
-        for light in [-20.0, 0.0, 20.0] {
+        // Further, a camera that answers 30 % too weakly would need more than the kelvin limit.
+        for light in [-10.0, 0.0, 10.0] {
             for on_air in [false, true] {
                 let what = format!("{kelvin_gain} {wheel_gain} {light} {on_air}");
                 let scene = Scene {
                     light_mired: sensor + light,
                     ..Scene::usual()
                 };
-                let mut sim = Sim::new(&film_warm(), own.get(KELVIN).unwrap());
+                let mut sim = Sim::new(&warm(), own.get(KELVIN).unwrap());
                 sim.camera = Camera {
                     kelvin_gain,
                     wheel_gain,
                 };
-                sim.target = film_warm().on_camera(100, Some(&offset));
+                sim.target = warm().on_camera(100, Some(&offset));
                 sim.run(&scene, on_air, if on_air { 1200 } else { 120 });
                 let settled = sim.steps.len();
                 sim.run(&scene, on_air, HOUR / 2);
                 sim.assert_in_look(&scene, &what);
                 assert!(sim.steps.len() - settled <= 3, "{what}: not quiet");
                 let middle = 1e6 / sim.target.balance.kelvin as f64;
-                let plain = 1e6 / film_warm().balance.kelvin as f64;
+                let plain = 1e6 / warm().balance.kelvin as f64;
                 assert!((middle - plain - sensor).abs() < 1.5, "{middle} {plain}");
             }
         }
@@ -520,7 +542,7 @@ fn a_step_on_air_is_too_small_to_see_on_skin_white_black_and_strong_colours() {
     let mut worst = 0f64;
     let mut kinds = std::collections::BTreeSet::new();
     for (exposure, black, kelvin) in [(0.75, 0.09, 7000.0), (1.3, 0.0, 4000.0)] {
-        let mut sim = Sim::new(&film_warm(), kelvin);
+        let mut sim = Sim::new(&warm(), kelvin);
         let scene = Scene {
             exposure,
             black,
@@ -564,7 +586,7 @@ fn a_step_on_air_is_too_small_to_see_on_skin_white_black_and_strong_colours() {
 
 #[test]
 fn on_air_one_thing_moves_at_a_time_and_never_further_than_its_reach() {
-    let mut sim = Sim::new(&film_warm(), 5600.0);
+    let mut sim = Sim::new(&warm(), 5600.0);
     let scene = Scene {
         exposure: 0.8,
         ..Scene::usual()
@@ -622,7 +644,7 @@ fn it_writes_nothing_without_a_readable_face_in_an_honest_light() {
         (coloured, GradeStatus::ColouredLight),
         (dark, GradeStatus::TooDark),
     ] {
-        let mut sim = Sim::new(&film_warm(), 5600.0);
+        let mut sim = Sim::new(&warm(), 5600.0);
         sim.run(&scene, false, HOUR);
         assert!(sim.steps.is_empty(), "{status:?}");
         assert_eq!(sim.last.status, status);
@@ -631,7 +653,7 @@ fn it_writes_nothing_without_a_readable_face_in_an_honest_light() {
 
 #[test]
 fn a_hold_in_the_middle_keeps_the_values_and_goes_on_only_after_a_calm_time() {
-    let mut sim = Sim::new(&film_warm(), 4500.0);
+    let mut sim = Sim::new(&warm(), 4500.0);
     let scene = Scene::usual();
     sim.run(&scene, true, 600);
     let before = sim.has().clone();
@@ -654,7 +676,7 @@ fn a_hold_in_the_middle_keeps_the_values_and_goes_on_only_after_a_calm_time() {
 
 #[test]
 fn two_people_taking_turns_do_not_make_it_go_to_and_fro() {
-    let mut sim = Sim::new(&film_warm(), 4500.0);
+    let mut sim = Sim::new(&warm(), 4500.0);
     let one = Scene::usual();
     sim.run(&one, true, 900);
     let count = sim.steps.len();
@@ -671,7 +693,7 @@ fn two_people_taking_turns_do_not_make_it_go_to_and_fro() {
     assert_eq!(sim.steps.len(), count, "nobody stayed long enough");
     assert!(sim.seen.contains(&GradeStatus::Changing));
     // Off air too.
-    let mut off_air = Sim::new(&film_warm(), 4500.0);
+    let mut off_air = Sim::new(&warm(), 4500.0);
     off_air.run(&one, false, 120);
     let count = off_air.steps.len();
     for _ in 0..200 {
@@ -682,7 +704,7 @@ fn two_people_taking_turns_do_not_make_it_go_to_and_fro() {
     // Longer turns: nobody is graded after the other, on air and off air.
     for turn in [30, 45, 60, 90] {
         for on_air in [true, false] {
-            let mut sim = Sim::new(&film_warm(), 4500.0);
+            let mut sim = Sim::new(&warm(), 4500.0);
             sim.run(&one, on_air, 900);
             // The first change of people cannot be told from a new light; then what they share is
             // corrected, and that is all.
@@ -717,7 +739,7 @@ fn what_everybody_needs_is_corrected_also_while_it_changes() {
     };
     for (what, second) in [("walking", dim), ("two people", other)] {
         for turn in [30, 60, 120, 280] {
-            let mut sim = Sim::new(&film_warm(), 5600.0);
+            let mut sim = Sim::new(&warm(), 5600.0);
             for _ in 0..(90 * 60 / (2 * turn)) {
                 sim.run(&one, true, turn);
                 sim.run(&second, true, turn);
@@ -740,7 +762,7 @@ fn what_everybody_needs_is_corrected_also_while_it_changes() {
 fn a_light_that_fades_for_a_minute_is_followed_in_the_end() {
     let fades = [(30.0, 60), (30.0, 75), (30.0, 90), (20.0, 60), (30.0, 180)];
     for ((mireds, seconds), on_air) in fades.into_iter().flat_map(|f| [(f, true), (f, false)]) {
-        let mut sim = Sim::new(&film_warm(), 4500.0);
+        let mut sim = Sim::new(&warm(), 4500.0);
         sim.run(&Scene::usual(), on_air, 900);
         let light = |part: f64| Scene {
             light_mired: mireds * part,
@@ -762,7 +784,7 @@ fn a_light_that_fades_for_a_minute_is_followed_in_the_end() {
 #[test]
 fn a_sudden_light_change_is_not_followed_at_once() {
     for on_air in [false, true] {
-        let mut sim = Sim::new(&film_warm(), 4500.0);
+        let mut sim = Sim::new(&warm(), 4500.0);
         sim.run(&Scene::usual(), on_air, 1200);
         let (count, at) = (sim.steps.len(), sim.now);
         let warmer = Scene {
@@ -777,7 +799,7 @@ fn a_sudden_light_change_is_not_followed_at_once() {
 
 #[test]
 fn a_light_beyond_the_limits_stops_it_there_and_it_says_so() {
-    let mut sim = Sim::new(&film_warm(), 4500.0);
+    let mut sim = Sim::new(&warm(), 4500.0);
     let scene = Scene {
         light_mired: 90.0,
         ..Scene::usual()
@@ -796,7 +818,7 @@ fn a_light_beyond_the_limits_stops_it_there_and_it_says_so() {
 
 #[test]
 fn a_camera_so_warm_that_one_step_would_show_waits_until_it_is_off_air() {
-    let mut sim = Sim::new(&film_warm(), 3000.0);
+    let mut sim = Sim::new(&warm(), 3000.0);
     sim.run(&Scene::usual(), true, 600);
     let moved = |s: &Sim| {
         s.steps
@@ -812,7 +834,7 @@ fn a_camera_so_warm_that_one_step_would_show_waits_until_it_is_off_air() {
 
 #[test]
 fn a_camera_that_answers_the_wrong_way_round_is_left_alone_after_a_few_steps() {
-    let mut sim = Sim::new(&film_warm(), 4500.0);
+    let mut sim = Sim::new(&warm(), 4500.0);
     sim.camera.kelvin_gain = -1.0;
     let scene = Scene {
         light_mired: 25.0,
@@ -829,7 +851,7 @@ fn a_camera_that_answers_the_wrong_way_round_is_left_alone_after_a_few_steps() {
 
 #[test]
 fn a_restarted_service_does_not_jump() {
-    let mut sim = Sim::new(&film_warm(), 4500.0);
+    let mut sim = Sim::new(&warm(), 4500.0);
     let scene = Scene::usual();
     sim.run(&scene, true, 1200);
     let count = sim.steps.len();
@@ -853,10 +875,10 @@ fn a_restarted_service_does_not_jump() {
 
 #[test]
 fn without_blackmagic_raw_only_kelvin_and_tint_move() {
-    let mut sim = Sim::new(&film_warm(), 4500.0);
+    let mut sim = Sim::new(&warm(), 4500.0);
     sim.values = vec![(0, camera_values(4500.0, false))];
     let scene = Scene {
-        light_mired: 25.0,
+        light_mired: 40.0,
         exposure: 0.8,
         ..Scene::usual()
     };
@@ -888,7 +910,7 @@ fn it_says_when_a_person_must_change_the_exposure() {
 
 #[test]
 fn a_clock_set_back_does_not_stop_or_hurry_it() {
-    let mut sim = Sim::new(&film_warm(), 4500.0);
+    let mut sim = Sim::new(&warm(), 4500.0);
     let scene = Scene::usual();
     sim.run(&scene, true, 60);
     sim.now -= 30_000;

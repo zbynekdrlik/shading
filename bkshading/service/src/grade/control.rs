@@ -4,12 +4,14 @@
 //! contrast, the tint of shadows and highlights; the skin is read again after every step, so it is
 //! also the last check. Off air all of it goes into one step, on air one thing at a time.
 //!
-//! The camera's answer to the corrector is not known well ([`assumed`]), so every step goes only a
-//! part of the way, is small, and is followed by a new measurement. A loop that goes half of the
-//! way stays without overshoot up to twice the assumed answer.
+//! The camera's answer to the corrector was measured on one camera ([`answer`]). Another one, or
+//! another LUT, may differ, so every step goes only a part of the way, is small, and is followed by
+//! a new measurement. A loop that goes half of the way stays without overshoot up to twice the
+//! measured answer.
 
 use std::collections::VecDeque;
 
+use bkshading_proto::color::SATURATION_RANGE;
 use bkshading_proto::grade::{GradeAdvice, GradeChange, GradeStatus, Picture};
 use bkshading_proto::mapping::TINT_RANGE;
 use bkshading_proto::skin::{SkinColor, SkinReading, SkinStatus};
@@ -22,15 +24,39 @@ use super::values::{
 use crate::skin::propose::{coloured_light, whole_way, KELVIN_STEP, PER_MIRED, PER_TINT};
 use crate::skin::watch::View;
 
-/// How the picture answers the corrector. ASSUMED, not measured on a camera: the usual formulas
-/// (gamma as a power of the signal, lift as an offset at black). To be replaced by a measurement on
-/// cam5 with Blackmagic RAW (shading#90, open line). Kelvin and tint are measured, in
-/// `skin/propose.rs`.
-pub mod assumed {
-    /// Brightness of the face (0..1) per 1.0 of the gamma wheel's luma.
-    pub const FACE_PER_GAMMA: f64 = 0.3;
-    /// Black level (0..1) per 1.0 of the lift wheel's luma.
-    pub const BLACK_PER_LIFT: f64 = 1.0;
+/// How the picture answers the corrector: measured on cam5 (23.12.2026, Pocket 4K, Blackmagic RAW
+/// 12:1, HDMI LUT on, around "Film warm"; the table is on shading#90). All levels are 0..1 of the
+/// shown picture, behind the LUT. Kelvin and tint are in `skin/propose.rs`.
+pub mod answer {
+    /// Brightness of a face per 1.0 of the gamma wheel's luma: 0.89 to 0.93 between 0.35 and 0.6.
+    pub const FACE_PER_GAMMA: f64 = 0.9;
+    /// Black level per 1.0 of the lift wheel's luma, where the black is high enough to correct
+    /// (0.05 to 0.1). In a deep black it is 0.3.
+    pub const BLACK_PER_LIFT: f64 = 0.55;
+    /// Lift moves a face more than the black.
+    pub const FACE_PER_LIFT: f64 = 1.45;
+    pub const BLACK_PER_GAMMA: f64 = 0.1;
+    /// A brighter picture is a paler one: the logarithm of the colour's strength per 1.0.
+    const PALER_PER_GAMMA: f64 = 1.6;
+    const PALER_PER_LIFT: f64 = 3.0;
+    /// More contrast is more colour, in the same unit.
+    const STRONGER_PER_CONTRAST: f64 = 1.5;
+
+    /// A level after the contrast went up by `more`: it turns around 0.69 and spares the ends.
+    pub fn contrast(level: f64, more: f64) -> f64 {
+        let v = level.clamp(0.0, 1.0);
+        level + 6.0 * more * v * (1.0 - v) * (v - 0.69)
+    }
+
+    /// What the colours are multiplied by when the contrast goes up by `more`.
+    pub fn stronger(more: f64) -> f64 {
+        (STRONGER_PER_CONTRAST * more).exp()
+    }
+
+    /// What the colours are multiplied by when the two luma wheels go up by so much.
+    pub fn paler(gamma: f64, lift: f64) -> f64 {
+        (-PALER_PER_GAMMA * gamma - PALER_PER_LIFT * lift).exp()
+    }
 }
 
 /// The part of the way one step goes.
@@ -99,7 +125,7 @@ pub const OFF_AIR: Reach = Reach {
 pub const ON_AIR: Reach = Reach {
     mired: 3.4,
     tint: 2.0,
-    gamma: 0.02,
+    gamma: 0.008,
     lift: 0.004,
     saturation: 0.015,
     contrast: 0.01,
@@ -293,11 +319,30 @@ fn grown(changes: &[GradeChange], key: &str) -> f64 {
     c.map_or(1.0, |c| c.to / c.from.max(0.1))
 }
 
-/// A brightness after `changes`: the wheel `key` moves it by `gain`, then the contrast.
-fn level_after(v: f64, changes: &[GradeChange], key: &str, gain: f64) -> f64 {
+/// By how much `changes` raise the value of `key`.
+fn raised(changes: &[GradeChange], key: &str) -> f64 {
     let c = changes.iter().find(|c| c.key == key);
-    let moved = v + c.map_or(0.0, |c| (c.to - c.from) * gain);
-    (moved - 0.5) * grown(changes, CONTRAST) + 0.5
+    c.map_or(0.0, |c| c.to - c.from)
+}
+
+/// The level `v` after `changes`, moved by `per_gamma` and `per_lift` and then by the contrast.
+fn level_after(v: f64, changes: &[GradeChange], per_gamma: f64, per_lift: f64) -> f64 {
+    let moved = v + raised(changes, GAMMA_LUMA) * per_gamma + raised(changes, LIFT_LUMA) * per_lift;
+    answer::contrast(moved, raised(changes, CONTRAST))
+}
+
+/// How much paler or stronger than in the look the colours are, only because the picture was made
+/// brighter or darker.
+fn paled(i: &Input) -> f64 {
+    let off = |key: &str| {
+        let both = i.values.get(key).zip(i.target.corrector.get(key));
+        both.map_or(0.0, |(now, own)| now - own)
+    };
+    if i.corrector {
+        answer::paler(off(GAMMA_LUMA), off(LIFT_LUMA))
+    } else {
+        1.0
+    }
 }
 
 /// The part of the error `own` that all of `others` have too: a correction of it helps everybody
@@ -324,13 +369,15 @@ impl Expected {
     /// `reading` after `changes`, of which the white balance moves the colour by `shift` (cb, cr).
     fn after(reading: &SkinReading, changes: &[GradeChange], shift: (f64, f64)) -> Self {
         let (cb, cr) = reading.color.cb_cr();
-        let more = grown(changes, SATURATION) * grown(changes, CONTRAST);
+        let more = grown(changes, SATURATION)
+            * answer::stronger(raised(changes, CONTRAST))
+            * answer::paler(raised(changes, GAMMA_LUMA), raised(changes, LIFT_LUMA));
         let color = SkinColor::from_cb_cr((cb + shift.0) * more, (cr + shift.1) * more);
         let brightness = level_after(
             reading.brightness,
             changes,
-            GAMMA_LUMA,
-            assumed::FACE_PER_GAMMA,
+            answer::FACE_PER_GAMMA,
+            answer::FACE_PER_LIFT,
         );
         Expected {
             slack: (
@@ -502,7 +549,7 @@ impl Memory {
         let ((cb, cr), (ab, ar)) = (seen.reading.color.cb_cr(), aim(i).cb_cr());
         let shift = ((ab - cb) * part, (ar - cr) * part);
         let after = |r: &SkinReading| Expected::after(r, &changes, shift);
-        let lift = assumed::BLACK_PER_LIFT;
+        let (gamma, lift) = (answer::BLACK_PER_GAMMA, answer::BLACK_PER_LIFT);
         self.leads_to = Some(LeadsTo {
             now: after(&reading),
             others: self
@@ -510,7 +557,7 @@ impl Memory {
                 .iter()
                 .map(|o| Scene {
                     reading: after(&o.reading).reading,
-                    black: o.black.map(|b| level_after(b, &changes, LIFT_LUMA, lift)),
+                    black: o.black.map(|b| level_after(b, &changes, gamma, lift)),
                 })
                 .collect(),
         });
@@ -607,6 +654,14 @@ impl Memory {
                 out.changes.push(change(key, from, to));
             }
         }
+        // One unit of tint alone is less than the noise of a reading: a camera at its kelvin limit
+        // would go one to and fro for hours.
+        if out.changes.len() == 1
+            && same(KELVIN, kelvin, to_kelvin)
+            && (to_tint.to - tint).abs() < 1.5
+        {
+            out.changes.clear();
+        }
         // Too warm for the smallest step that does not show.
         out.limited |= out.changes.is_empty() && error > COLOR_BAND.start;
         // The part of the whole way this step makes, both in the size of their effect.
@@ -636,9 +691,9 @@ impl Memory {
     fn level(&mut self, i: &Input, stage: usize, key: &str, error: f64) -> Move {
         let r = reach(i.on_air);
         let (band, gain, limit, reach) = if stage == FACE {
-            (&FACE_BAND, assumed::FACE_PER_GAMMA, GAMMA_LIMIT, r.gamma)
+            (&FACE_BAND, answer::FACE_PER_GAMMA, GAMMA_LIMIT, r.gamma)
         } else {
-            (&BLACK_BAND, assumed::BLACK_PER_LIFT, LIFT_LIMIT, r.lift)
+            (&BLACK_BAND, answer::BLACK_PER_LIFT, LIFT_LIMIT, r.lift)
         };
         let (Some(now), Some(own)) = (i.values.get(key), i.target.corrector.get(key)) else {
             return Move::default();
@@ -683,8 +738,9 @@ fn reach(on_air: bool) -> &'static Reach {
     }
 }
 
-/// The skin the white balance aims at. The saturation knob comes later in the order (or does not
-/// act), so until then the skin is left as much paler as the knob will still add.
+/// The skin the white balance aims at. The saturation knob and the contrast come later in the order
+/// (or do not act), so until then the skin is left as much paler as they will still add. What the
+/// luma wheels took of it is the knob's work too.
 pub fn aim(i: &Input) -> SkinColor {
     let own = i.target.corrector.get(SATURATION).unwrap_or(1.0);
     let now = if i.corrector {
@@ -692,8 +748,17 @@ pub fn aim(i: &Input) -> SkinColor {
     } else {
         1.0
     };
+    let to_come = |own: f64| {
+        own - i
+            .values
+            .get(CONTRAST)
+            .filter(|_| i.corrector)
+            .unwrap_or(1.0)
+    };
+    let contrast = i.target.corrector.get(CONTRAST).map_or(0.0, to_come);
+    let rest = paled(i) * answer::stronger(-contrast);
     SkinColor {
-        saturation: i.target.skin.color.saturation * now / own.max(0.1),
+        saturation: i.target.skin.color.saturation * now / own.max(0.1) * rest,
         ..i.target.skin.color
     }
 }
@@ -745,6 +810,12 @@ fn look_values(i: &Input) -> [Move; 3] {
         if [GAMMA_LUMA, LIFT_LUMA].contains(&key) {
             continue;
         }
+        let own = if key == SATURATION {
+            let (lo, hi) = SATURATION_RANGE;
+            rounded(own / paled(i)).clamp(lo, hi)
+        } else {
+            own
+        };
         let Some(now) = i.values.get(key).filter(|now| !same(key, *now, own)) else {
             continue;
         };
