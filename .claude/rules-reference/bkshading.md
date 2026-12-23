@@ -234,8 +234,8 @@ statuses) is in `docs/CONTRACT.md`.
 - `GET /api/focus-assist` (`transport/focus/assist.rs`): peaking per display, polled ~2/s, because the
   cameraman's peaking button switches autofocus. The display list hangs on the lane's known camera
   (`Known.displays`, a `OnceLock` behind an `Arc`), so a newly found camera starts without one and a
-  read begun on the old camera cannot fill it. A list that names a display is kept, and so is a list that is not served (#94: the 6K, `unread: ["*"]`). A failed display goes
-  into `unread`, never `false`: with the button's logic a false "off" would start autofocus.
+  read begun on the old camera cannot fill it. Kept: a list with a name, or "none served" (#94). A failed display goes
+  into `unread` (no list: `"*"`), never `false`: with the button's logic a false "off" would start autofocus.
   `focalLength` (v0.2.41, `lens/zoom`, last request) is only a help: any failure is `null`, never an error.
   `offSpeed` (v0.2.42, #77, `system/format offSpeedEnabled`, the HFR button) the same; both go through `read_help`.
 - Never put focus into `SetRequest`. The old "a focus write during a take is unsafe" (issue 1238) had

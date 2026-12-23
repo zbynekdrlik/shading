@@ -77,31 +77,32 @@ The full text of this rule is in `.claude/rules-reference/bkshading-sbc.md`, whi
     - 459: relay.env has TWO writers since shading v0.2.24 (issue 1556, shading issue 45).
     - 474: A board's own relay id is the third kind of relay.env line (shading#45, v0.2.34).
     - 484: The board's power machine is the fourth kind (shading#45 line d, v0.2.35).
-    - 496: Bluetooth on the board (issue 1556; settled with shading 14.12.2026).
-    - 534: The USB rescue console (shading#45; written by camera-box as its issue 1556, moved here).
-    - 556: Reaching the PP handheld from dev1:
-    - 558: The SBC journal is RAM-only
-    - 560: The panel shows the registration
-    - 567: Tests: `relay/tests/it/register_808.rs`, `service/tests/it/relay_register_808.rs` (the real announcer against the real router + aggregator over…
-  - 571: Swap: a zram device sized to the RAM (shading#45, airuleset rule `linux-box-swap.md`)
-  - 591: The board journal goes to its venue strih; the boot clock file moves forward (issue 808, 10.11.2026)
-    - 596: The sink is `strih.lan`, never a literal IP and never dev1
-    - 603: **The wrapper.** `/usr/local/sbin/bkshading-journal-upload.sh` (`bkshading_sbc_upload_wrapper_text SINK...`) probes each sink's…
-    - 612: Journal-upload only, no netconsole.
-    - 617: **No receiver change.** The strih's systemd-journal-remote runs `SplitMode=host`, so the board lands in its own…
-    - 620: **`--install`**: next to gphoto2 it apt-installs `systemd-journal-remote` when the uploader binary is missing; later it writes the wrapper…
-    - 625: **The clock file** (`bkshading_sbc_clock_file_refresh`, in the rw window before the ro fstab): the current UTC time goes into…
-    - 633: **`--check` row (7)** (`bkshading_sbc_remote_log_check`, every SBC): the uploader binary is there, the wrapper and the drop-in are…
-    - 636: The lib is `scripts/lib/bkshading-sbc-remote-log.sh`; `bkshading-provision-sbc.sh` gains one call per step.
-    - 642: Live runbook (supervisor, a board after this change)
-    - 663: Supervisor bench checklist (run when the prototype board arrives — the HARDWARE half, UNVERIFIED in code lanes)
-      - 665: ~~PD / power-role listener on the camera's USB-C port~~ — **DROPPED (owner ruling 17.9.2026): the box's power supply is the owner's…
-      - 668: `gphoto2 --auto-detect` on the real board
-      - 670: **WiFi join** — the board is on the rig WiFi SSID; on a **2.4 GHz-only** board bring up a 2.4 GHz SSID on site first.
-      - 672: Per-board port/power probe
-      - 676: **End-to-end** — deploy the aarch64 relay, `--install`, reboot, add the `handheld-N` record, and confirm the strih `bkshading` service sees…
-      - 678: Read-only root (the final bench step, owner ruling 5948648089)
-      - 692: WiFi roam + heal (design 5972548198)
+    - 496: The board's focus peer is the fifth kind (shading#94, v0.2.49).
+    - 501: Bluetooth on the board (issue 1556; settled with shading 14.12.2026).
+    - 539: The USB rescue console (shading#45; written by camera-box as its issue 1556, moved here).
+    - 561: Reaching the PP handheld from dev1:
+    - 563: The SBC journal is RAM-only
+    - 565: The panel shows the registration
+    - 572: Tests: `relay/tests/it/register_808.rs`, `service/tests/it/relay_register_808.rs` (the real announcer against the real router + aggregator over…
+  - 576: Swap: a zram device sized to the RAM (shading#45, airuleset rule `linux-box-swap.md`)
+  - 596: The board journal goes to its venue strih; the boot clock file moves forward (issue 808, 10.11.2026)
+    - 601: The sink is `strih.lan`, never a literal IP and never dev1
+    - 608: **The wrapper.** `/usr/local/sbin/bkshading-journal-upload.sh` (`bkshading_sbc_upload_wrapper_text SINK...`) probes each sink's…
+    - 617: Journal-upload only, no netconsole.
+    - 622: **No receiver change.** The strih's systemd-journal-remote runs `SplitMode=host`, so the board lands in its own…
+    - 625: **`--install`**: next to gphoto2 it apt-installs `systemd-journal-remote` when the uploader binary is missing; later it writes the wrapper…
+    - 630: **The clock file** (`bkshading_sbc_clock_file_refresh`, in the rw window before the ro fstab): the current UTC time goes into…
+    - 638: **`--check` row (7)** (`bkshading_sbc_remote_log_check`, every SBC): the uploader binary is there, the wrapper and the drop-in are…
+    - 641: The lib is `scripts/lib/bkshading-sbc-remote-log.sh`; `bkshading-provision-sbc.sh` gains one call per step.
+    - 647: Live runbook (supervisor, a board after this change)
+    - 668: Supervisor bench checklist (run when the prototype board arrives — the HARDWARE half, UNVERIFIED in code lanes)
+      - 670: ~~PD / power-role listener on the camera's USB-C port~~ — **DROPPED (owner ruling 17.9.2026): the box's power supply is the owner's…
+      - 673: `gphoto2 --auto-detect` on the real board
+      - 675: **WiFi join** — the board is on the rig WiFi SSID; on a **2.4 GHz-only** board bring up a 2.4 GHz SSID on site first.
+      - 677: Per-board port/power probe
+      - 681: **End-to-end** — deploy the aarch64 relay, `--install`, reboot, add the `handheld-N` record, and confirm the strih `bkshading` service sees…
+      - 683: Read-only root (the final bench step, owner ruling 5948648089)
+      - 697: WiFi roam + heal (design 5972548198)
 
 <!-- rules-split 713b40ed 42da86f1 7c25885e 9ce6bc9e 561ce70b 06fa467c 6e902811 ae1c5115 9718b16f edc3b814 ab0f3b77 2ec8fe6f 87245233 75814247 20fc34d7 adbe014e 4c12cc56 7ac43c57 ee6ae16d e344669f 39eb5861 2a6f3c6e 1078cc92 f99c878e 2fe77d83 360c85af f5da1e32 183d7c28 b6350d7d 95571467 09299187 89295c22 -->
 

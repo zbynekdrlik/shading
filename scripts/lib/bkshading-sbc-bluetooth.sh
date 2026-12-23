@@ -338,9 +338,10 @@ bkshading_sbc_relay_env_words() {
 }
 
 # bkshading_sbc_relay_env_install PATH -> write PATH = camera-box's lines + the board's relay id line, its
-# power-machine lines (name, then addresses), its focus peer line and the relay's own lines found in the current PATH, each
-# kept when valid (temp file + rename, 0644): each set is judged apart, a bad one never drops another. An invalid set and every line
-# that is none of these kinds is dropped, each named on stderr. rc 1 on a write failure.
+# power-machine lines (name, then addresses), its focus peer line and the relay's own lines found in the
+# current PATH, each kept when valid (temp file + rename, 0644): each set is judged apart, a bad one never
+# drops another. An invalid set and every line that is none of these kinds is dropped, each named on
+# stderr. rc 1 on a write failure.
 bkshading_sbc_relay_env_install() {
   local path="$1" old="" split relay id machine focus foreign why line
   local kept="" kept_id="" kept_machine="" kept_focus=""

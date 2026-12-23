@@ -486,8 +486,8 @@ UseDomains=no
     because the relay's API has no login on the rig LAN.
     - The allowed address (since v0.2.49, additive, shading#94) is `BKSHADING_FOCUS_PEER` in
       relay.env: on a wireless camera autofocus runs on the cambox and the relay on the Orange.
-      One IPv4 address, not loopback, link-local or 0.0.0.0. Not set, or not such an address (one
-      WARN, the relay still starts) = the box itself only.
+      One IPv4 address, not loopback, link-local or 0.0.0.0. Not set or empty, or not such an address
+      (one WARN, the relay still starts) = the box itself only.
     - It is compared with the peer of the connection. No header counts, so a client behind a
       proxy or NAT is the proxy.
     - shading's Orange install keeps a valid line and its `--check` shows it. A provisioning check

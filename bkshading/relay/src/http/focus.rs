@@ -3,7 +3,8 @@
 //! (shading#94).
 //!
 //! Only for loopback and the one address of `BKSHADING_FOCUS_PEER`. The relay's API has no login on
-//! the rig LAN, and no other program may move a live camera's focus. Every error answers JSON `{"error": text}`.
+//! the rig LAN, and no other program may move a live camera's focus. Every error answers JSON
+//! `{"error": text}`.
 
 use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};

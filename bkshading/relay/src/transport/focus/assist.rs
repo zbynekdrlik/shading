@@ -36,7 +36,8 @@ pub(super) type AssistAnswer = Result<AssistRead, FocusError>;
 /// How a read ended, for one log line per change.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum AssistHealth {
-    /// All the camera serves was read; a camera without a display list is no failure.
+    /// Every display was read, or the camera lists none, which is no failure. The focal length and
+    /// the off-speed state have their own log lines (`read_help`).
     #[default]
     Whole,
     /// Some displays were not read.
@@ -111,8 +112,9 @@ impl FocusLane {
         .await
     }
 
-    /// A value that is only a help beside the peaking: a failure never fails the answer by itself. One log line per change between read and failed, because a silent endpoint slows every
-    /// poll down; a camera that does not serve it is no failure. Blocking.
+    /// A value that is only a help beside the peaking: a failure never fails the answer by itself.
+    /// One log line per change between read and failed, because a silent endpoint slows every poll
+    /// down; a camera that does not serve it is no failure. Blocking.
     fn read_help<T: DeserializeOwned>(
         &self,
         client: &RestClient,
