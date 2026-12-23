@@ -288,6 +288,21 @@ fn the_first_measurement_waits_for_the_first_answer_but_not_for_long() {
     }
 }
 
+#[test]
+fn a_clock_read_just_before_the_answer_came_is_no_step_of_the_clock() {
+    let watch = listening();
+    watch.ask("cam1", None, T0);
+    watch.heard("cam1", T0 + 5, heard(both(Some(0))));
+    assert!(watch.look("cam1", &stage(), T0));
+    assert_eq!(watch.source("cam1", T0 - 5), Some(FaceSource::Autofocus));
+    assert_eq!(watch.source("cam1", T0 - 5000), None, "that is a step");
+    // Nor is an answer from before a step back used.
+    let back = T0 - 60_000;
+    watch.ask("cam1", None, back);
+    assert!(watch.look("cam1", &stage(), back));
+    assert_eq!(watch.source("cam1", back), Some(FaceSource::Own));
+}
+
 /// An autofocus on loopback: `None` = it takes the question and never answers.
 #[derive(Clone, Default)]
 struct Autofocus {
@@ -379,7 +394,7 @@ async fn it_is_asked_only_while_the_camera_is_measured() {
         previews.skin().ask("cam1", None, wall_clock_ms());
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let most = started.elapsed().as_millis() / autofocus::ASK_EVERY.as_millis() + 1;
+    let most = started.elapsed().as_millis() / autofocus::ASK_EVERY.as_millis() + 2;
     assert!((1..=most as usize).contains(&(af.asked() - before)));
     // The helper is closed.
     tokio::time::sleep(Duration::from_millis(DEMAND_MS + 1000)).await;
@@ -419,13 +434,13 @@ async fn a_silent_autofocus_holds_up_neither_its_own_camera_nor_another() {
     // While a question to cam1's hangs, its picture is measured from what is known.
     let asked = silent.asked();
     for _ in 0..6000 {
-        if silent.asked() > asked {
+        if silent.asked() > asked + 1 {
             break;
         }
         previews.skin().ask("cam1", None, wall_clock_ms());
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    assert!(silent.asked() > asked, "asked again and again");
+    assert!(silent.asked() > asked + 1, "asked again and again");
     // A second on, when the next measurement is due.
     let next = wall_clock_ms() + 1000;
     previews.skin().ask("cam1", None, next);

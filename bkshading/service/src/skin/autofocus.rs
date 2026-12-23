@@ -161,7 +161,8 @@ pub enum Choice {
     Autofocus(Found),
     /// The own detector, and why.
     Own(String),
-    /// The first answer is still under way.
+    /// The first answer is still under way. Not waited for: an autofocus that is switched off says at
+    /// first that nobody looked, so one measurement is made here before its faces come.
     Wait,
 }
 
