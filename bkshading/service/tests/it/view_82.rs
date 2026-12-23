@@ -201,7 +201,8 @@ async fn a_service_that_is_off_lets_the_card_alone() {
 /// falls behind for certain.
 #[tokio::test]
 async fn a_slow_page_goes_on_at_a_key_picture_and_holds_up_nobody() {
-    const COUNT: u64 = 300;
+    // the slow page is behind after a few; all have to go before the service gives it up (10 s)
+    const COUNT: u64 = 100;
     let place = Place::new();
     let server = Arc::new(Server::bind(&place.socket).unwrap());
     let url = place.service(Default::default()).await;
