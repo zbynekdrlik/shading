@@ -29,7 +29,7 @@ const VERSION: &str = "0.2.40-test";
 const LONG: Duration = Duration::from_secs(60);
 
 /// A session whose deadlines no loaded runner reaches.
-fn session(cam: &FakeCamera) -> CameraSession {
+pub(crate) fn session(cam: &FakeCamera) -> CameraSession {
     CameraSession::new(
         CameraLocator::Fixed(CameraAddr {
             host: "127.0.0.1".into(),
@@ -43,7 +43,7 @@ fn session(cam: &FakeCamera) -> CameraSession {
 }
 
 /// The same session with its camera already found, as after the relay's start.
-fn found(cam: &FakeCamera, s: CameraSession) -> Arc<CameraSession> {
+pub(crate) fn found(cam: &FakeCamera, s: CameraSession) -> Arc<CameraSession> {
     let s = Arc::new(s);
     assert!(s.detect().is_some());
     cam.clear_seen();
@@ -91,13 +91,13 @@ fn focus_puts(cam: &FakeCamera) -> Vec<f64> {
 
 /// A served router. `peer` = the address its clients seem to come from; `None` = the real one,
 /// served as `main.rs` does.
-struct Served {
+pub(crate) struct Served {
     port: u16,
     _rt: tokio::runtime::Runtime,
 }
 
 impl Served {
-    fn start(api: RelayApi, peer: Option<SocketAddr>) -> Served {
+    pub(crate) fn start(api: RelayApi, peer: Option<SocketAddr>) -> Served {
         let app = match peer {
             Some(p) => api.router().layer(MockConnectInfo(p)),
             None => api.router(),
@@ -131,7 +131,7 @@ impl Served {
         Served { port, _rt: rt }
     }
 
-    fn json(&self, method: &str, path: &str, body: &str) -> (u16, Value) {
+    pub(crate) fn json(&self, method: &str, path: &str, body: &str) -> (u16, Value) {
         call(self.port, method, path, body)
     }
 }
@@ -570,14 +570,14 @@ fn a_switched_off_relay_is_503_and_asks_the_camera_nothing_74() {
 
 // ---- GET /api/focus-assist ----
 
-const LIST: &str = "/monitoring/display";
+pub(crate) const LIST: &str = "/monitoring/display";
 const LCD: &str = "/monitoring/Main%20LCD/focusAssist";
 const HDMI: &str = "/monitoring/HDMI/focusAssist";
-const ZOOM: &str = "/lens/zoom";
-const FORMAT: &str = "/system/format";
+pub(crate) const ZOOM: &str = "/lens/zoom";
+pub(crate) const FORMAT: &str = "/system/format";
 
 /// A camera with peaking on on its own screen and off on HDMI. One name needs encoding.
-fn peaking() -> Cam {
+pub(crate) fn peaking() -> Cam {
     Cam {
         displays: Some(vec!["Main LCD".into(), "HDMI".into()]),
         focus_assist: [("Main LCD".to_string(), true), ("HDMI".to_string(), false)].into(),
@@ -585,7 +585,7 @@ fn peaking() -> Cam {
     }
 }
 
-fn assist(s: &Served) -> (u16, Value) {
+pub(crate) fn assist(s: &Served) -> (u16, Value) {
     s.json("GET", "/api/focus-assist", "")
 }
 

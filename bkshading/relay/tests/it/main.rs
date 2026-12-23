@@ -17,6 +17,7 @@ mod ble_transport_45;
 mod color_83;
 mod contract;
 mod focus_74;
+mod focus_94;
 mod lens_memory_6;
 mod lut_47;
 mod not_applied_reason_17;

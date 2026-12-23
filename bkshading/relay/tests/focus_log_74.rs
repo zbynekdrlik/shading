@@ -70,10 +70,11 @@ async fn commands_are_debug_changes_one_line_and_a_minute_one_summary_74() {
         "0.2.40-test",
     )
     .with_rest_timeout(long)
-    .with_focus_limits(long, long);
+    .with_focus_limits(long, long)
+    .with_min_read_interval_ms(0);
     let session = tokio::task::spawn_blocking(move || {
         assert!(session.detect().is_some());
-        session
+        Arc::new(session)
     })
     .await
     .unwrap();
@@ -216,4 +217,27 @@ async fn commands_are_debug_changes_one_line_and_a_minute_one_summary_74() {
     let lines = journal.above_debug();
     assert_eq!(lines.len(), 1, "{lines:#?}");
     assert!(lines[0].contains(" puts=1 "), "{}", lines[0]);
+    // shading#94: a camera without a display list says so once when it is found. What it does serve
+    // was read, so that is no failure, not even after the link was gone.
+    let state_read = || {
+        let session = Arc::clone(&session);
+        tokio::task::spawn_blocking(move || session.read_state().online)
+    };
+    cam.cam().down = true;
+    assert!(!state_read().await.unwrap());
+    assert!(lane.read_assist().await.is_err());
+    {
+        let mut c = cam.cam();
+        c.down = false;
+        c.displays = None;
+    }
+    assert!(state_read().await.unwrap());
+    journal.take();
+    for _ in 0..3 {
+        assert!(lane.read_assist().await.is_ok());
+    }
+    let lines = journal.above_debug();
+    assert_eq!(lines.len(), 2, "{lines:#?}");
+    assert!(lines[0].contains("INFO") && lines[0].contains("serves no display list"));
+    assert!(lines[1].contains("INFO") && lines[1].contains("works again"));
 }
