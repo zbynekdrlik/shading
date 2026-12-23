@@ -999,8 +999,9 @@ goes onto one camera, all, or the cameras selected on the cards, each camera get
   the picture: look at `color.active`.
 - The switch of the codec disturbs the HDMI output for a few frames, so it is only ever the
   operator's own press (`POST …/raw-codec`), never a side effect of a colour write.
-- The panel's wheel spans are narrower than the camera's ranges (`panel/src/behave/color.rs`); a
-  value set beyond them elsewhere shows at the rim and a drag starts from there.
+- The panel's wheels are deliberately slow (owner, 23.12.2026): a rim of 0.1 or 0.2, the point at half
+  the pace of the hand (`panel/src/behave/color.rs`). A value beyond the rim shows at the rim and a drag
+  goes on from the value itself. Extremes go in as typed numbers.
 - E2E `wheels.spec.js` runs on the presets instance (:8775); the stub serves `color` only after a
   test puts it in with `/__state`, so the other specs have no "Farby" button.
 
@@ -1026,12 +1027,15 @@ goes onto one camera, all, or the cameras selected on the cards, each camera get
   then build the default one for `BKSHADING_BIN`.
 
 ## Automatic grader (shading#90, v0.2.46)
-- **The corrector's answer is ASSUMED** (`grade/control.rs`, `mod assumed`): brightness of the face
-  per gamma, black per lift. Kelvin and tint are measured (`skin/propose.rs`). After the measurement
-  on cam5 replace the two numbers there; the simulations in `tests/grade_90.rs` hold for half to
-  twice the assumed answer.
-- The skin "120-124 / 0.14 / 0.58" of 22.12.2026 was read at 4500 K with neutral wheels, so it is the
-  look `natural`, not `film-warm`: that one's skin (124.5 / 0.175) is computed from it.
+- **The corrector's answer is measured on cam5 only** (`grade/control.rs`, `mod answer`, tables on
+  shading#90). Another camera, LUT or codec may answer differently: the simulations in
+  `tests/it/grade_90.rs` hold for half to twice of it.
+- A look's skin, brightness and black must be READ in that look with a person before the camera. The
+  first `film-warm` had a computed one (0.175 for a real 0.215): the grader went past the good picture
+  and stopped with `not-helping`.
+- Trying a new grader on the live camera without a deploy: run a second service on dev1 with only that
+  camera in its config (port 8779, `address` = the relay itself, the strih's tally url). `PUT /api/looks`
+  answers `no-reading` until somebody also fetches `preview.jpg`.
 - One face cannot tell a person's own colour from a wrong kelvin (see the skin helper), so the
   protection is the narrow range around the look (`MIRED_LIMIT`), not a better reading.
 - `ON_AIR.mired` 3.4 = one 50 K step from 3850 K up. A larger one breaks the Lab test on bright white
@@ -2708,6 +2712,7 @@ cert info, token file, TlsState, start), acme.rs (+ acme/double.rs, acme/tests.r
   one venue the other's receivers search. They are not dead: never delete them.
 
 ## Recording on the cameras' cards (shading#87, v0.2.48)
+- The panel shows NOTHING about recording (owner, 23.12.2026): only the API, for Companion.
 - Known only from cam5's swagger and answers without a card (22.12.2026). NOT seen on a real camera: a start
   over REST at all, how long `recording` lags behind it (the relay allows 3 s), whether HDMI stays
   undisturbed, `workingset` with a card in it, how a full card reads, a 6K's firmware 8.6.

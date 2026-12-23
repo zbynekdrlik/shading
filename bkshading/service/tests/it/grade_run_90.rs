@@ -890,7 +890,7 @@ async fn the_routes_refuse_with_a_word() {
         .call("DELETE", path, json!({ "camera": "cam1" }))
         .await
         .1;
-    assert_eq!(gone["looks"].as_array().unwrap().len(), 2, "{gone}");
+    assert_eq!(gone["looks"].as_array().unwrap().len(), 3, "{gone}");
     let report = rig.report().await;
     assert_eq!(
         (report.mode, report.look.as_str()),

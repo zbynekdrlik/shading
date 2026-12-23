@@ -206,7 +206,7 @@ test("without Blackmagic RAW it says so and changes only the white balance, a lo
   await status(page, "proposal");
   await role(page, "grade-look-name").fill("Kázeň");
   await role(page, "grade-look-save").click();
-  await expect(role(page, "grade-look").locator("option")).toHaveText(["Filmový teplý", "Prirodzený", "Kázeň"]);
+  await expect(role(page, "grade-look").locator("option")).toHaveText(["Živý prenos", "Filmový teplý", "Prirodzený", "Kázeň"]);
   await role(page, "grade-look").selectOption("Kázeň");
   await role(page, "grade-strength").fill("100");
   await status(page, "in-look");
@@ -217,7 +217,7 @@ test("without Blackmagic RAW it says so and changes only the white balance, a lo
   await expect(role(page, "grade-apply")).toBeDisabled();
 
   await role(page, "grade-look-delete").click();
-  await expect(role(page, "grade-look").locator("option")).toHaveText(["Filmový teplý", "Prirodzený"]);
+  await expect(role(page, "grade-look").locator("option")).toHaveText(["Živý prenos", "Filmový teplý", "Prirodzený"]);
   await expect(role(page, "grade-look")).toHaveValue("film-warm");
 
   // A camera that went away can still be read about and switched off.

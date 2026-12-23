@@ -3,7 +3,7 @@
 
 use bkshading_proto::grade::{
     GradeAdvice, GradeBadge, GradeChange, GradeEvent, GradeLogLine, GradeMode, GradeRefusal,
-    GradeReport, GradeStatus, FILM_WARM, NATURAL,
+    GradeReport, GradeStatus, FILM_WARM, LIVE, NATURAL,
 };
 
 use super::steppers::tint_text;
@@ -30,11 +30,12 @@ pub const EMPTY_LOG: &str = "Zatiaľ nič nezmenil.";
 /// How often the cards ask which cameras are graded.
 pub const BADGES_MS: u64 = 2_000;
 
-/// A look's name on the screen; the two built-in ones have Slovak names.
+/// A look's name on the screen; the built-in ones have Slovak names.
 pub fn look_text(name: &str) -> String {
     match name {
         NATURAL => "Prirodzený".into(),
         FILM_WARM => "Filmový teplý".into(),
+        LIVE => "Živý prenos".into(),
         own => own.into(),
     }
 }

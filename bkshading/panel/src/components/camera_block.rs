@@ -359,31 +359,6 @@ pub fn CameraBlock(id: String) -> impl IntoView {
                     {move || reg().map(|r| r.0).unwrap_or_default()}
                 </span>
             </div>
-            // shading#45 (mockup ble-connection-v1, frames A/D/D2): the handheld's connection row,
-            // its own fixed-height row (a switch moves nothing), the whole row is the button.
-            // Outside the panes: it works while the block is offline (an unpaired camera).
-            {move || link().map(|l| view! {
-                <button
-                    type="button"
-                    class="link"
-                    data-role="ble-open"
-                    aria-haspopup="dialog"
-                    title=LINK_TITLE
-                    on:click=move |_| store.ble_for.set(Some(id.get_value()))
-                >
-                    <span class="ico" aria-hidden="true">{l.icon()}</span>
-                    <span class="what">
-                        <span class="l1">
-                            <span data-role="ble-link-way">{l.way()}</span>
-                            <span class="dot" class:on=l.connected() class:wait=l.link == Link::Connecting class:off=l.link == Link::Down data-role="ble-link-dot">
-                                {l.dot()}
-                            </span>
-                        </span>
-                        <small data-role="ble-link-sub">{l.sub.clone()}</small>
-                    </span>
-                    <span class="chev" aria-hidden="true">"›"</span>
-                </button>
-            })}
             <div class="rows">
                 // shading#14: an overlay over the controls (never in their flow), never dimmed.
                 <button
@@ -515,6 +490,32 @@ pub fn CameraBlock(id: String) -> impl IntoView {
                     </button>
                 </div>
             </div>
+            // shading#45 (mockup ble-connection-v1, frames A/D/D2): the handheld's connection row,
+            // its own fixed-height row, the whole row is the button. The last one of the card, so the
+            // controls of all cameras stand side by side at one height (owner, 23.12.2026).
+            // Outside the panes: it works while the block is offline (an unpaired camera).
+            {move || link().map(|l| view! {
+                <button
+                    type="button"
+                    class="link"
+                    data-role="ble-open"
+                    aria-haspopup="dialog"
+                    title=LINK_TITLE
+                    on:click=move |_| store.ble_for.set(Some(id.get_value()))
+                >
+                    <span class="ico" aria-hidden="true">{l.icon()}</span>
+                    <span class="what">
+                        <span class="l1">
+                            <span data-role="ble-link-way">{l.way()}</span>
+                            <span class="dot" class:on=l.connected() class:wait=l.link == Link::Connecting class:off=l.link == Link::Down data-role="ble-link-dot">
+                                {l.dot()}
+                            </span>
+                        </span>
+                        <small data-role="ble-link-sub">{l.sub.clone()}</small>
+                    </span>
+                    <span class="chev" aria-hidden="true">"›"</span>
+                </button>
+            })}
             <Cover id=id.get_value() block=root ghost=Signal::from(ghost) />
         </section>
     }

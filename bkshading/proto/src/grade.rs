@@ -17,9 +17,10 @@ pub enum GradeMode {
     Auto,
 }
 
-/// The two looks that are always there, by name.
+/// The looks that are always there, by name.
 pub const NATURAL: &str = "natural";
 pub const FILM_WARM: &str = "film-warm";
+pub const LIVE: &str = "live";
 
 /// The most looks a venue stores, and the longest name.
 pub const MAX_LOOKS: usize = 20;

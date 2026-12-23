@@ -57,20 +57,25 @@ pub fn wheel_title(kind: WheelKind) -> &'static str {
     }
 }
 
-/// The balance at the wheel's rim.
+/// How far the point goes when the hand goes one wheel radius, in radii: a wheel is turned like a
+/// trackball, relative and at half the pace.
+const PACE: f64 = 0.5;
+
+/// The balance at the wheel's rim. Small: an approved look lives below 0.02, and 0.07 of gamma is
+/// already 6 % of the picture's brightness (cam5, shading#90). More goes in as a number.
 pub fn balance_span(kind: WheelKind) -> f64 {
     match kind {
-        WheelKind::Lift | WheelKind::Offset => 0.5,
-        WheelKind::Gamma | WheelKind::Gain => 1.0,
+        WheelKind::Lift | WheelKind::Offset => 0.1,
+        WheelKind::Gamma | WheelKind::Gain => 0.2,
     }
 }
 
 /// The luma slider's ends.
 pub fn luma_span(kind: WheelKind) -> (f64, f64) {
     match kind {
-        WheelKind::Lift | WheelKind::Offset => (-1.0, 1.0),
-        WheelKind::Gamma => (-2.0, 2.0),
-        WheelKind::Gain => (0.0, 4.0),
+        WheelKind::Lift | WheelKind::Offset => (-0.2, 0.2),
+        WheelKind::Gamma => (-0.5, 0.5),
+        WheelKind::Gain => (0.5, 1.5),
     }
 }
 
@@ -120,13 +125,14 @@ pub fn point_place(kind: WheelKind, w: &Wheel) -> (f64, f64) {
     (50.0 + 50.0 * x / rim, 50.0 - 50.0 * y / rim)
 }
 
-/// The write that moves the point of `start` by `(dx, dy)` wheel radii (screen axes, y down): the
-/// new red, green and blue with their average kept, inside the camera's range.
+/// The write for a hand that went `(dx, dy)` wheel radii (screen axes, y down) from `start`: the new
+/// red, green and blue with their average kept, inside the camera's range. A balance beyond the rim
+/// goes on from where it is and only never further out.
 pub fn drag(kind: WheelKind, start: &Wheel, dx: f64, dy: f64) -> WheelSet {
     let rim = balance_span(kind);
     let (x0, y0) = balance(start);
-    let (x0, y0) = within(x0, y0, rim);
-    let (x, y) = within(x0 + dx * rim, y0 - dy * rim, rim);
+    let step = PACE * rim;
+    let (x, y) = within(x0 + dx * step, y0 - dy * step, rim.max(x0.hypot(y0)));
     let mean = (start.red + start.green + start.blue) / 3.0;
     let (lo, hi) = kind.range();
     let part = |(ux, uy): (f64, f64)| Some(round3((mean + x * ux + y * uy).clamp(lo, hi)));

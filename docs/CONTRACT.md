@@ -912,7 +912,8 @@ UseDomains=no
   - `GET /api/grade` -> `{cameras: {<id>: {mode, status}}}`, only those not `off`.
   - `GET /api/looks`, `PUT /api/looks/<name> {"camera": <id>}`, `DELETE /api/looks/<name>` ->
     `{looks: [{name, builtin, camera?, savedAtMs?}]}`. `DELETE` with `{"camera": <id>}` moves that camera
-    to `film-warm` first; a look another graded camera uses is `in-use`. `film-warm` and `natural` are built in.
+    to `film-warm` first; a look another graded camera uses is `in-use`. `film-warm`, `natural` and (since v0.2.49)
+    `live` are built in.
   - A refusal is 200 `{"error": <word>}`: `malformed`, `unknown-look`, `no-preview`, `on-air`,
     `maybe-on-air`, `nothing-to-do`, `not-written`, `no-reading`, `coloured-light`, `no-values`,
     `invalid-name`, `full`, `in-use`, `unknown-camera` (in a body), `too-large`; an unknown camera in

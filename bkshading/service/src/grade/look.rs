@@ -8,7 +8,7 @@
 //! look to show the same as the reference camera. The look itself stays one for all cameras.
 
 use bkshading_proto::color::{READ_BACK_EPS, SATURATION_RANGE};
-use bkshading_proto::grade::{LookView, FILM_WARM, MAX_LOOK_NAME, NATURAL};
+use bkshading_proto::grade::{LookView, FILM_WARM, LIVE, MAX_LOOK_NAME, NATURAL};
 use bkshading_proto::mapping::{KELVIN_MAX_FALLBACK, KELVIN_MIN_FALLBACK, TINT_RANGE};
 use bkshading_proto::skin::{SkinColor, SkinReading, WhiteBalance};
 use serde::{Deserialize, Serialize};
@@ -165,12 +165,9 @@ pub fn natural() -> Look {
 }
 
 /// The look the pastor approved on cam5, the preset "Filmový teplý" of strih-snv (22.12.2026).
-/// The skin is the natural one moved by the measured response to 4800 K and by saturation 1.10:
-/// 124 / 0.175; the hand reading of two people in this look was 128 / 0.17. The black level under
-/// contrast 1.10 was not measured: assumed a little below the natural one.
+/// Skin, brightness and black were read there in this look on 23.12.2026 (one person, 50 pictures).
 pub fn film_warm() -> Look {
-    let mut corrector = neutral();
-    for (key, v) in [
+    let corrector = wheels(&[
         ("lift.red", -0.0025),
         ("lift.blue", 0.005),
         ("gamma.red", 0.008),
@@ -179,9 +176,7 @@ pub fn film_warm() -> Look {
         ("gain.blue", 0.996),
         (CONTRAST, 1.10),
         (SATURATION, 1.10),
-    ] {
-        corrector.set(key, v);
-    }
+    ]);
     Look {
         name: FILM_WARM.into(),
         balance: WhiteBalance {
@@ -191,19 +186,62 @@ pub fn film_warm() -> Look {
         corrector,
         skin: SkinReading {
             color: SkinColor {
-                hue: 124.5,
-                saturation: 0.175,
+                hue: 124.3,
+                saturation: 0.215,
             },
             brightness: 0.58,
         },
-        black: 0.02,
+        black: 0.022,
         ..natural()
     }
 }
 
+/// A clean, bright picture as in a large live broadcast: a clear warm face, white that is white,
+/// deep black, a little blue in the shadows (owner, 23.12.2026: "profi, as a big live or a film").
+/// Built and read on cam5 with a person before it.
+pub fn live() -> Look {
+    let corrector = wheels(&[
+        ("lift.red", -0.003),
+        ("lift.blue", 0.005),
+        ("lift.luma", -0.008),
+        ("gamma.red", 0.009),
+        ("gamma.blue", -0.006),
+        ("gamma.luma", 0.035),
+        ("gain.red", 1.005),
+        ("gain.blue", 0.995),
+        ("gain.luma", 1.03),
+        (CONTRAST, 1.22),
+        (SATURATION, 1.14),
+    ]);
+    Look {
+        name: LIVE.into(),
+        balance: WhiteBalance {
+            kelvin: 4700,
+            tint: 0,
+        },
+        corrector,
+        skin: SkinReading {
+            color: SkinColor {
+                hue: 124.1,
+                saturation: 0.221,
+            },
+            brightness: 0.626,
+        },
+        black: 0.012,
+        ..natural()
+    }
+}
+
+/// The corrector at rest but for `set`.
+fn wheels(set: &[(&str, f64)]) -> Values {
+    let mut out = neutral();
+    set.iter().for_each(|(key, v)| out.set(key, *v));
+    out
+}
+
 /// The looks no venue can change or remove.
-pub fn builtin() -> [Look; 2] {
-    [film_warm(), natural()]
+pub fn builtin() -> [Look; 3] {
+    [live(), film_warm(), natural()]
 }
 
 impl Look {
@@ -268,7 +306,7 @@ impl Look {
 }
 
 pub fn is_builtin(name: &str) -> bool {
-    [NATURAL, FILM_WARM].contains(&name)
+    [NATURAL, FILM_WARM, LIVE].contains(&name)
 }
 
 /// `name` as it is stored; `None` when it cannot be a look's name.
