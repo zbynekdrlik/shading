@@ -20,7 +20,6 @@ use super::webcodecs::{self, object, Canvas2d, EncodedVideoChunk, VideoDecoder, 
 use super::Shown;
 use crate::behave::view::{
     is_silent, notice, Clock, Decoder, Drawn, Facts, Flow, Link, Recent, Step, CONNECT_MS,
-    WORKS_AFTER,
 };
 use crate::store::conn::{reconnect_delay, socket_url};
 use crate::store::net::perf_now;
@@ -90,8 +89,6 @@ struct Running {
     decoder: VideoDecoder,
     stream: Stream,
     hardware: bool,
-    /// How many pictures it gave back.
-    given: u32,
     /// What it has and has not given back: timestamp, head, size, when it came.
     waiting: VecDeque<(u32, PictureHead, usize, f64)>,
     _output: Closure<dyn FnMut(VideoFrame)>,
@@ -319,9 +316,7 @@ impl Player {
             Step::Decode => {}
             Step::Skip => return,
             Step::StartAnew => {
-                leptos::logging::log!("[view] the decoder does not keep up");
-                self.stop_decoder();
-                return self.ask(Ask::Key);
+                return self.failed(&"it gives no picture back".into());
             }
         }
         if head.key {
@@ -364,7 +359,7 @@ impl Player {
     fn set_up(&mut self, shared: &Shared, stream: Stream) -> bool {
         // the key picture that asks for this one has come, so what follows can be decoded
         let left = self.take_decoder();
-        self.flow.lose(left);
+        self.flow.new_decoder(left);
         let hardware = match &self.chosen {
             Some((of, Decoder::Hardware)) if *of == stream => {
                 self.hardware_failures < HARDWARE_TRIES
@@ -409,7 +404,6 @@ impl Player {
                     decoder,
                     stream,
                     hardware,
-                    given: 0,
                     waiting: VecDeque::new(),
                     _output: output,
                     _error: error,
@@ -464,16 +458,21 @@ impl Player {
         let Some(running) = &mut self.decoder else {
             return;
         };
-        running.given = running.given.saturating_add(1);
-        if running.hardware && running.given == WORKS_AFTER {
-            self.hardware_failures = 0;
-        }
         while let Some((timestamp, head, size, came)) = running.waiting.pop_front() {
             if timestamp == at {
                 let drawn = Drawn::new(&head, size, came, perf_now(), &self.clock);
                 self.recent.drew(drawn);
                 break;
             }
+        }
+        let is_hardware = running.hardware;
+        let left = running.waiting.len();
+        if self.flow.gave_back(left) {
+            leptos::logging::log!("[view] the decoder was behind, it goes on at a key picture");
+            self.ask(Ask::Key);
+        }
+        if is_hardware && self.flow.works() {
+            self.hardware_failures = 0;
         }
     }
 

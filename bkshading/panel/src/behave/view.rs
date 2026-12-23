@@ -6,9 +6,19 @@ use std::collections::VecDeque;
 
 use bkshading_picture::message::{PictureHead, State};
 
-/// Pictures given to the decoder and not back yet. More than these and it does not keep up: it
-/// starts anew at a key picture instead of showing the past.
-pub const MOST_WAITING: usize = 8;
+/// Pictures given to the decoder and not back yet. With these it is behind and gets no more until it
+/// has only [`DRAINED`] left; then it goes on at a new key picture, so the delay stays bounded.
+const MOST_WAITING: usize = 8;
+/// The same before its first picture: a new decoder needs its time (190 ms were measured on a strih).
+const MOST_AT_START: usize = 30;
+/// It works on these while the key picture is on its way.
+const DRAINED: usize = 2;
+/// Pictures came for so long, ms, and a decoder that has some gave none back: it is replaced. Twice
+/// as long after each time, so that one that is only slow gets to show something.
+const STUCK_MS: f64 = 2000.0;
+const MOST_DOUBLED: u32 = 3;
+/// Between two pictures no more than this counts for it, ms: the stream or the page stood still.
+const LONGEST_STEP_MS: f64 = 250.0;
 /// No picture for so long is told, ms.
 pub const STALLED_MS: f64 = 1000.0;
 /// Nothing at all came for so long, ms, ...
@@ -18,8 +28,8 @@ const UNANSWERED: u32 = 3;
 /// A connection not made within so long is tried anew, ms: the machine was dark when it was begun,
 /// and the browser would hold on to it long after the machine is back.
 pub const CONNECT_MS: f64 = 5000.0;
-/// A hardware decoder that gave back so many pictures works: what failed before is forgotten.
-pub const WORKS_AFTER: u32 = 90;
+/// A decoder that gave back so many pictures works: what failed before is forgotten.
+const WORKS_AFTER: u32 = 90;
 /// The numbers are of this many last pictures (3 s).
 const RECENT: usize = 90;
 /// Answers about the clock that count: with one every 2 s it follows a clock that drifts.
@@ -74,26 +84,67 @@ pub enum Step {
 }
 
 /// Which pictures the decoder gets, and how many never got to the canvas.
-#[derive(Debug, Default)]
+///
+/// WebCodecs gives a configured decoder's pictures back in order, and takes a key picture at any time.
+/// So one that is behind leaves pictures out and keeps what it has; `reset` would only throw that away.
+#[derive(Debug)]
 pub struct Flow {
     last: Option<u64>,
+    came_at: f64,
     /// The decoder has begun and has got everything since.
     going: bool,
+    /// It was behind and works off what it has.
+    drains: bool,
+    /// So many waiting and it is behind.
+    limit: usize,
+    /// How many pictures this decoder gave back.
+    given: u32,
+    /// How long pictures have been coming and it gave none back, ms.
+    quiet: f64,
+    /// Decoders replaced since one worked.
+    replaced: u32,
     lost: u64,
 }
 
+impl Default for Flow {
+    fn default() -> Self {
+        Self {
+            last: None,
+            came_at: 0.0,
+            going: false,
+            drains: false,
+            limit: MOST_AT_START,
+            given: 0,
+            quiet: 0.0,
+            replaced: 0,
+            lost: 0,
+        }
+    }
+}
+
 impl Flow {
-    /// A picture came at `_now`, while `waiting` are in the decoder.
-    pub fn came(&mut self, head: &PictureHead, waiting: usize, _now: f64) -> Step {
+    /// A picture came at `now`, while `waiting` are in the decoder.
+    pub fn came(&mut self, head: &PictureHead, waiting: usize, now: f64) -> Step {
         // a number that goes back is another writer's
         if let Some(gap) = self.last.and_then(|last| head.number.checked_sub(last)) {
             self.lost += gap.saturating_sub(1);
         }
         self.last = Some(head.number);
-        self.going |= head.key;
-        if self.going && waiting >= MOST_WAITING {
+        let step = (now - self.came_at).clamp(0.0, LONGEST_STEP_MS);
+        self.came_at = now;
+        self.quiet = if waiting == 0 { 0.0 } else { self.quiet + step };
+        if self.quiet >= STUCK_MS * f64::from(1 << self.replaced.min(MOST_DOUBLED)) {
+            self.replaced += 1;
             self.begin_again(1);
             return Step::StartAnew;
+        }
+        if head.key && (!self.drains || waiting <= DRAINED) {
+            self.going = true;
+            self.drains = false;
+        }
+        if self.going && waiting >= self.limit {
+            self.going = false;
+            self.drains = true;
         }
         if self.going {
             Step::Decode
@@ -103,20 +154,37 @@ impl Flow {
         }
     }
 
-    /// The decoder gave a picture back and has `_left` more. Gives whether to ask for a key picture.
-    pub fn gave_back(&mut self, _left: usize) -> bool {
-        false
+    /// The decoder gave a picture back and has `left` more. Gives whether to ask for a key picture.
+    pub fn gave_back(&mut self, left: usize) -> bool {
+        self.quiet = 0.0;
+        self.given = self.given.saturating_add(1);
+        if self.works() {
+            self.replaced = 0;
+        }
+        // what came during its start may still wait, but it has to become less
+        self.limit = self.limit.min(MOST_WAITING.max(left + 2));
+        self.drains && left <= DRAINED
     }
 
-    /// So many pictures are in a decoder that gives them back no more.
-    pub fn lose(&mut self, in_it: usize) {
+    /// Whether this decoder has shown that it works.
+    pub fn works(&self) -> bool {
+        self.given >= WORKS_AFTER
+    }
+
+    /// There is a new decoder, for the key picture that has just come. So many pictures were in the
+    /// one before.
+    pub fn new_decoder(&mut self, in_it: usize) {
         self.lost += in_it as u64;
+        self.drains = false;
+        self.limit = MOST_AT_START;
+        self.given = 0;
+        self.quiet = 0.0;
     }
 
     /// The decoder is gone too: the next one starts at a key picture.
     pub fn begin_again(&mut self, in_it: usize) {
         self.going = false;
-        self.lose(in_it);
+        self.new_decoder(in_it);
     }
 
     pub fn lost(&self) -> u64 {
@@ -357,7 +425,7 @@ mod tests {
         assert_eq!(flow.came(&head(11, true), 0, 0.0), Step::Decode);
         assert_eq!(flow.lost(), 4);
         // another decoder for the key picture that has just come
-        flow.lose(1);
+        flow.new_decoder(1);
         assert_eq!(flow.came(&head(12, false), 0, 0.0), Step::Decode);
         flow.begin_again(1);
         assert_eq!(flow.came(&head(13, false), 0, 0.0), Step::Skip);
