@@ -301,6 +301,19 @@ async fn a_silent_vswitcher_is_left_after_three_seconds_and_found_again() {
     page.state(|s| s.grading == "cam1").await;
 }
 
+/// Its first word got lost or comes late; from then on it says every second that it lives.
+#[tokio::test]
+async fn a_connection_that_begins_without_the_layout_asks_for_it() {
+    let (fake, address) = Fake::start().await;
+    fake.mode(Mode::Silent);
+    let service = service(&address, Default::default()).await;
+    let mut page = Page::open(service).await;
+    until("no hello", || !fake.said().is_empty()).await;
+    fake.mode(Mode::Well);
+    let state = tokio::time::timeout(Duration::from_secs(8), page.state(|_| true)).await;
+    state.expect("the layout");
+}
+
 #[tokio::test]
 async fn a_missed_change_is_made_up_for() {
     let (fake, address) = Fake::start().await;
