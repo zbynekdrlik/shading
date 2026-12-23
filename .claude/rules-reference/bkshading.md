@@ -623,8 +623,8 @@ Bluetooth app was not connected (owner 16.12.2026) - never offer those as causes
   Orange SBC has no RTC and its wall clock can be days off before NTP -- the panel shows the age
   `pred 3 min`, the `atMs` clock only for a change without `ageMs`). Watched: aperture (f-number at 2 decimals), iso,
   shutter, kelvin, tint. ND and gain are NOT read by the relay at all.
-- **Service** `expected_shutter` per `[[camera]]` or top-level (venue default, filled into each
-  camera at load; must be > 0). `CameraView.expectedShutter` + `shutterMismatch` (pure
+- **Service** `expected_shutter` per `[[camera]]` or top-level (venue default;
+  must be > 0). `CameraView.expectedShutter` + `shutterMismatch` (pure
   `wire::shutter_mismatch`, both values known), copied in `merge_fresher` (derived from the relay
   state). `monitor::shutter_alert_transitions` = one WARN in, one INFO out. No built-in value: the
   owner decides it per venue (#47) -- owner 16.12.2026: `expected_shutter = 100` at both venues.
@@ -633,6 +633,10 @@ Bluetooth app was not connected (owner 16.12.2026) - never offer those as causes
   since v0.2.30 `ServiceConfig::shutter_check_problems` puts every unchecked camera on
   `/api/status` (health `warn`) and logs a WARN at start. Arm a new venue's config in the same
   deploy.
+  Since v0.2.51 (shading#98) the panel's stored choice (`service/src/settings.rs`) wins over the venue-wide
+  key, so editing the TOML of a venue that once chose in the panel changes nothing: `GET /api/settings`
+  names the `source`. `camera_view` alone knows only the camera's own key; `Aggregator::judge` adds the
+  venue's before every publish.
 - **Panel** `behave/alerts.rs` + one ALWAYS-present `.alerts` line above `.foot` (no layout shift):
   red `Uzávierka 1/60 — má byť 1/100`, amber `Zmenené mimo shadingu pred 3 min: ISO 1250 → 1000`
   (every kept change in the tooltip). The line adds 26 units to every card (the approved v4d
