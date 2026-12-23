@@ -38,13 +38,15 @@ pub(super) async fn put_settings(
             return Json(serde_json::json!({ "error": MALFORMED })).into_response();
         }
     };
-    // The save writes and flushes a file: off the async workers.
-    let store = state.agg.settings().clone();
-    match tokio::task::spawn_blocking(move || store.set(&put, &client)).await {
-        Ok(Ok(changed)) => {
-            state.agg.republish(&state.live_tx);
-            return Json(changed).into_response();
-        }
+    // The save writes and flushes a file: off the async workers. The push belongs to it: a client
+    // gone meanwhile drops this handler, not the closure.
+    let saved = tokio::task::spawn_blocking(move || {
+        let changed = state.agg.settings().set(&put, &client)?;
+        state.agg.republish(&state.live_tx);
+        std::io::Result::Ok(changed)
+    });
+    match saved.await {
+        Ok(Ok(changed)) => return Json(changed).into_response(),
         // The store logged why.
         Ok(Err(_)) => {}
         Err(e) => tracing::error!(error = %e, "settings: the save task failed"),

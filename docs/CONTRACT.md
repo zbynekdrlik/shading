@@ -708,7 +708,7 @@ UseDomains=no
     nothing. A taken change is pushed over `/ws` at once (`expectedShutter`, `shutterMismatch`) and logged with
     the caller, the old and the new value. It writes to no camera.
   - Stored in `bkshading-settings.json` beside `--layout-file` (else beside `--config`; `--settings-file`
-    overrides; with none of the three in memory only). It outlives a restart and WINS over a later change of
+    overrides; with none of the three, or while the file cannot be read, in memory only). It outlives a restart and WINS over a later change of
     the config's venue-wide value.
   - A camera left unchecked by the panel's `null` is a `GET /api/status` problem (`shutter check off for <id>:
     switched off in the panel`, health `warn`), like one the config never armed.

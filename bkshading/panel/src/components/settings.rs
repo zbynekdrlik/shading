@@ -29,7 +29,10 @@ pub fn Settings() -> impl IntoView {
             true => {
                 // Read, not only tracked: a memo nobody has read yet follows nothing.
                 on_cards.with(|_| ());
+                // Back after an outage: what the sheet shows may be old, or nothing.
+                store.ws_open.track();
                 if !d.open() {
+                    store.settings.set(None);
                     store.settings_note.set(None);
                     if let Err(e) = d.show_modal() {
                         leptos::logging::warn!("[settings] cannot open: {e:?}");
@@ -42,29 +45,12 @@ pub fn Settings() -> impl IntoView {
         }
     });
 
-    // Nothing is pressed or offered before the service said what holds.
-    let buttons = move || {
-        store.settings.get().map(|settings| {
-            let now = settings.expected_shutter;
-            choices(now)
-                .into_iter()
-                .map(|choice| {
-                    view! {
-                        <button
-                            type="button"
-                            data-role="settings-shutter"
-                            data-value=choice.map_or("off".to_string(), |v| v.to_string())
-                            aria-pressed=(choice == now).to_string()
-                            disabled=move || store.settings_saving.get()
-                            on:click=move |_| spawn_local(settings_io::choose(store, choice))
-                        >
-                            {label(choice)}
-                        </button>
-                    }
-                })
-                .collect_view()
-        })
-    };
+    // `None` = the service did not say yet what holds: nothing is offered or pressed.
+    let shown = Memo::new(move |_| {
+        store
+            .settings
+            .with(|s| s.as_ref().map(|s| s.expected_shutter))
+    });
     let own = move || {
         let ids = store
             .settings
@@ -89,7 +75,24 @@ pub fn Settings() -> impl IntoView {
             <h2 id="settings-title">"Nastavenia"</h2>
             <h3 id="settings-shutter-title">"Predvolená uzávierka"</h3>
             <p class="hint">{SHUTTER_HINT}</p>
-            <div class="pacts" role="group" aria-labelledby="settings-shutter-title">{buttons}</div>
+            <div class="pacts" role="group" aria-labelledby="settings-shutter-title">
+                <For
+                    each=move || shown.get().map(choices).unwrap_or_default()
+                    key=|choice| *choice
+                    let:choice
+                >
+                    <button
+                        type="button"
+                        data-role="settings-shutter"
+                        data-value=choice.map_or("off".to_string(), |v| v.to_string())
+                        aria-pressed=move || (shown.get() == Some(choice)).to_string()
+                        disabled=move || store.settings_saving.get()
+                        on:click=move |_| spawn_local(settings_io::choose(store, choice))
+                    >
+                        {label(choice)}
+                    </button>
+                </For>
+            </div>
             <p class="hint own" data-role="settings-own" hidden=move || own().is_none()>
                 {move || own().unwrap_or_default()}
             </p>

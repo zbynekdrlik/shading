@@ -166,7 +166,7 @@ impl SettingsStore {
         let settings = self.current();
         tracing::info!(caller, from = ?before.expected_shutter, from_source = ?before.source,
             to = ?settings.expected_shutter, persisted = self.inner.path.is_some(),
-            "settings: the venue's expected shutter changed");
+            "settings: the venue's expected shutter set");
         Ok(SettingsChanged {
             settings,
             caller: caller.to_string(),

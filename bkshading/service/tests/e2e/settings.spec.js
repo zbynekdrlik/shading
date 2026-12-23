@@ -126,6 +126,21 @@ test("a save the service refuses keeps the old value pressed and says so; an unu
   await shutter(page, "60").click();
   await expect(role(page, "settings-note")).toHaveText("Služba neodpovedala, skús to znova.");
   await expect(pressed(page)).toHaveText("1/96");
+
+  // A sheet that could not read anything offers nothing, and recovers on its own: here another
+  // panel's change. A camera with its own shutter in the config is named.
+  await role(page, "settings-close").click();
+  await role(page, "settings-open").click();
+  await expect(role(page, "settings-note")).toHaveText("Služba neodpovedala, skús to znova.");
+  await expect(role(page, "settings-shutter")).toHaveCount(0);
+  await page.unroute("**/api/settings");
+  await page.route("**/api/settings", (route) =>
+    route.fulfill({ json: { expectedShutter: 50, source: "panel", ownCameras: ["cam2"] } })
+  );
+  await store(request, 50);
+  await expect(pressed(page)).toHaveText("1/50");
+  await expect(role(page, "settings-note")).toHaveText("");
+  await expect(role(page, "settings-own")).toHaveText("Neplatí pre kamery s vlastnou uzávierkou: Cam 2.");
   gate.assertClean();
 });
 

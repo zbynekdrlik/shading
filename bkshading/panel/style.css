@@ -423,7 +423,7 @@ dialog.ble .list-head { display: flex; align-items: center; gap: 10px; margin: 0
 dialog.ble .list-head h3 { margin: 0; flex: 1; font-size: 15px; font-weight: 700; color: var(--label); }
 dialog.ble button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; white-space: nowrap; }
 dialog.ble button.small { min-height: 38px; padding: 0 12px; font-size: 14px; }
-dialog.ble button.primary { background: var(--accent); border-color: var(--accent); color: #0b1220; }
+dialog.ble button.primary { background: var(--accent); border-color: var(--accent); color: var(--card); }
 dialog.ble button:disabled { opacity: 0.5; cursor: default; }
 dialog.ble .spin {
     width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--track); border-top-color: var(--accent);
@@ -517,13 +517,14 @@ dialog.ble .dfoot button { margin-left: auto; }
    `display: contents` (its buttons sit in the bar as before) and the burger is gone. */
 .menu { display: contents; }
 .burger { display: none; }
-/* Between the phone menu (700 px) and ~1000 px the full bar would push the page sideways: the
-   version goes and the bar and the pills tighten (measured: theme.spec.js "the top bar never
-   scrolls the page sideways"). */
+/* shading#98: from 1100 px down the keys and the gaps tighten, so the version still fits. */
 @media (max-width: 1100px) {
     .bar { gap: 6px; }
     .bar .iconbtn { min-width: 44px; }
 }
+/* Between the phone menu (700 px) and ~1000 px the full bar would push the page sideways: the
+   version goes and the bar and the pills tighten (measured: theme.spec.js "the top bar never
+   scrolls the page sideways"). */
 @media (max-width: 1000px) {
     .bar { padding: 12px 10px; }
     .bar .title { font-size: 18px; }
@@ -604,7 +605,7 @@ dialog.presets .presults li[data-outcome="failed"] { color: var(--bad-text); }
 dialog.settings h3 { margin: 14px 0 4px; font-size: 16px; color: var(--text); }
 dialog.settings .pacts { min-height: 48px; margin-bottom: 12px; }
 dialog.settings .pacts button { min-width: 72px; }
-dialog.settings .pacts button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #0b1220; }
+dialog.settings .pacts button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--card); }
 @media (max-width: 700px) {
     .menu .settings-key::after { content: " Nastavenia"; font-size: 15px; font-weight: 600; }
 }

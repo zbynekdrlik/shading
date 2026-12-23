@@ -10,25 +10,46 @@ use crate::behave::settings::{read_answer, refusal_text, saved_note};
 /// A hung request would leave the buttons off for good.
 const TIMEOUT_MS: u64 = 10_000;
 
-/// Reads the settings. While a press is under way its answer is the newer word.
-pub async fn load(store: Store) {
-    let answer = net::fetch_within("GET", SETTINGS_URL, None, TIMEOUT_MS).await;
-    if store.settings_saving.get_untracked() {
-        return;
-    }
-    let word = match answer.map(|a| read_answer(&a.text)) {
-        Ok(Ok(settings)) => {
-            store.settings.set(Some(settings));
-            return;
-        }
-        Ok(Err(word)) => word,
-        Err(e) => {
-            leptos::logging::log!("[settings] read failed: {e}");
+/// Asks the service; the settings of its answer are shown unless a newer question is under way.
+/// `Err` = the refusal's word, `None` without an answer.
+async fn ask(store: Store, method: &str, body: Option<String>) -> Result<(), Option<String>> {
+    let mine = store
+        .settings_ask
+        .try_update_value(|n| {
+            *n = n.wrapping_add(1);
+            *n
+        })
+        .unwrap_or_default();
+    let text = net::fetch_within(method, SETTINGS_URL, body, TIMEOUT_MS)
+        .await
+        .map_err(|e| {
+            leptos::logging::log!("[settings] {method} failed: {e}");
             None
+        })?
+        .text;
+    let settings = read_answer(&text).inspect_err(|word| {
+        leptos::logging::log!("[settings] {method} refused: {word:?}");
+    })?;
+    if store.settings_ask.get_value() == mine {
+        store.settings.set(Some(settings));
+    }
+    Ok(())
+}
+
+/// Reads the settings. A failure is said only while there is nothing to show: a later read behind
+/// the operator's back must not replace the note of a press.
+pub async fn load(store: Store) {
+    let empty = move || store.settings.with_untracked(Option::is_none);
+    let first = empty();
+    match ask(store, "GET", None).await {
+        Ok(()) if first => store.settings_note.set(None),
+        Ok(()) => {}
+        Err(word) if empty() => {
+            let text = refusal_text(word.as_deref()).to_string();
+            store.settings_note.set(Some((text, true)));
         }
-    };
-    let text = refusal_text(word.as_deref()).to_string();
-    store.settings_note.set(Some((text, true)));
+        Err(_) => {}
+    }
 }
 
 /// Asks the service for `choice` (`None` = do not check). One press at a time.
@@ -37,26 +58,16 @@ pub async fn choose(store: Store, choice: Option<i64>) {
         return;
     }
     store.settings_saving.set(true);
-    let body = serde_json::to_string(&SettingsPut {
+    let put = SettingsPut {
         expected_shutter: choice,
-    })
-    .unwrap_or_default();
-    let answer = net::fetch_within("PUT", SETTINGS_URL, Some(body), TIMEOUT_MS).await;
-    let note = match answer.map(|a| read_answer(&a.text)) {
-        Ok(Ok(settings)) => {
-            leptos::logging::log!("[settings] expected shutter {choice:?} stored");
-            store.settings.set(Some(settings));
-            (saved_note(choice), false)
-        }
-        Ok(Err(word)) => {
-            leptos::logging::log!("[settings] {choice:?} refused: {word:?}");
-            (refusal_text(word.as_deref()).to_string(), true)
-        }
-        Err(e) => {
-            leptos::logging::log!("[settings] {choice:?} failed: {e}");
-            (refusal_text(None).to_string(), true)
-        }
+    };
+    let body = serde_json::to_string(&put).unwrap_or_default();
+    let note = match ask(store, "PUT", Some(body)).await {
+        Ok(()) => (saved_note(choice), false),
+        Err(word) => (refusal_text(word.as_deref()).to_string(), true),
     };
     store.settings_note.set(Some(note));
     store.settings_saving.set(false);
+    // Another panel may have changed it meanwhile, and a press without an answer may have landed.
+    load(store).await;
 }

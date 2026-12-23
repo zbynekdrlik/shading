@@ -631,6 +631,8 @@ async fn put_state(
             state
                 .live_tx
                 .send_modify(|current| *current = Arc::new(idle));
+            // The settings may have changed while that view was made (shading#98).
+            state.agg.republish(&state.live_tx);
         }
     }
     let s = state.clone();

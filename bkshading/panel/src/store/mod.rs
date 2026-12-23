@@ -95,6 +95,8 @@ pub struct Store {
     pub settings_open: RwSignal<bool>,
     /// The venue's settings as last read from the service.
     pub settings: RwSignal<Option<VenueSettings>>,
+    /// The newest question about the settings: an older one's answer is no longer the word.
+    settings_ask: StoredValue<u32>,
     /// A change of the settings is under way.
     pub settings_saving: RwSignal<bool>,
     /// The sheet's note (text, whether it is a refusal).
@@ -135,6 +137,7 @@ impl Store {
             recall: RwSignal::new(None),
             settings_open: RwSignal::new(false),
             settings: RwSignal::new(None),
+            settings_ask: StoredValue::new(0),
             settings_saving: RwSignal::new(false),
             settings_note: RwSignal::new(None),
         }

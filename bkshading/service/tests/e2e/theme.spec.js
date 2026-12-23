@@ -458,7 +458,7 @@ test("a phone without a saved layout starts in a row; a saved choice wins after 
 test("the top bar never scrolls the page sideways at any width, console clean (shading#24 version D)", async ({ page }) => {
   const gate = consoleGate(page);
   await openWith(page, 8, 1920, 1080);
-  for (const w of [390, 701, 800, 1000, 1280, 1920]) {
+  for (const w of [390, 701, 761, 800, 1000, 1001, 1101, 1280, 1341, 1920]) {
     await page.setViewportSize({ width: w, height: 900 });
     const m = await page.evaluate(() => {
       const bar = document.querySelector(".bar");

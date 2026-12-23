@@ -285,9 +285,9 @@ impl ServiceConfig {
         Ok(cfg)
     }
 
-    /// shading#47: one problem per camera whose shutter this config does not check (no `expected_shutter`, own
-    /// or venue-wide). `GET /api/status` lists them, so an unarmed check is a visible `warn` on
-    /// dcontroller's map instead of silence (12.12.2026: the alert existed, nobody had armed it).
+    /// shading#47: one problem per camera whose shutter this config does not check (no
+    /// `expected_shutter`, own or venue-wide). `GET /api/status` lists them, so an unarmed check is
+    /// a visible `warn` on dcontroller's map instead of silence (12.12.2026: the alert existed, nobody had armed it).
     pub fn shutter_check_problems(&self) -> Vec<String> {
         self.cameras
             .iter()
@@ -317,7 +317,8 @@ impl ServiceConfig {
             .collect()
     }
 
-    /// Every problem of the config's own checks (`/api/status` asks `settings::check_problems`): the shutter check, then the LUT check.
+    /// Every problem of the config's own checks, the shutter's first. `/api/status` asks
+    /// `SettingsStore::check_problems`, which knows the panel's choice too.
     pub fn check_problems(&self) -> Vec<String> {
         let mut p = self.shutter_check_problems();
         p.extend(self.lut_check_problems());
