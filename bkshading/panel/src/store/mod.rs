@@ -14,6 +14,7 @@ pub mod look_io;
 pub mod net;
 pub mod presence_io;
 pub mod presets_io;
+pub mod settings_io;
 pub mod skin_io;
 pub mod usage_io;
 
@@ -23,6 +24,7 @@ use std::time::Duration;
 use bkshading_proto::grade::GradeBadge;
 use bkshading_proto::layout::{hidden_count, LayoutDoc};
 use bkshading_proto::preset::{Preset, RecallAnswer};
+use bkshading_proto::settings::VenueSettings;
 use bkshading_proto::skin::WhiteBalance;
 use bkshading_proto::wire::{Aggregate, CameraView, ServerMsg, TlsStatus};
 use leptos::prelude::*;
@@ -89,6 +91,14 @@ pub struct Store {
     pub preset_note: RwSignal<Option<(String, bool)>>,
     /// The last recall's answer, shown per camera.
     pub recall: RwSignal<Option<RecallAnswer>>,
+    /// Whether the settings sheet is open (shading#98).
+    pub settings_open: RwSignal<bool>,
+    /// The venue's settings as last read from the service.
+    pub settings: RwSignal<Option<VenueSettings>>,
+    /// A change of the settings is under way.
+    pub settings_saving: RwSignal<bool>,
+    /// The sheet's note (text, whether it is a refusal).
+    pub settings_note: RwSignal<Option<(String, bool)>>,
 }
 
 impl Store {
@@ -123,6 +133,10 @@ impl Store {
             presets: RwSignal::new(Vec::new()),
             preset_note: RwSignal::new(None),
             recall: RwSignal::new(None),
+            settings_open: RwSignal::new(false),
+            settings: RwSignal::new(None),
+            settings_saving: RwSignal::new(false),
+            settings_note: RwSignal::new(None),
         }
     }
 
@@ -180,6 +194,21 @@ impl Store {
         self.skin_for.set(None);
         self.chart_for
             .update(|c| *c = (c.as_ref() != Some(&id)).then_some(id));
+    }
+
+    /// Opens the settings in place of any other sheet.
+    pub fn open_settings(&self) {
+        self.color_for.set(None);
+        self.skin_for.set(None);
+        self.chart_for.set(None);
+        self.presets_open.set(false);
+        self.settings_open.set(true);
+    }
+
+    /// Opens the preset dialog.
+    pub fn open_presets(&self) {
+        self.settings_open.set(false);
+        self.presets_open.set(true);
     }
 
     /// Whether one of the sheets at the bottom of the page is open (tracked).

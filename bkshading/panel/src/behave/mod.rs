@@ -19,7 +19,8 @@
 //! - `grade`: what the automatic grader does and why it waits, in Slovak (shading#90);
 //! - `chart`: matching the cameras with the colour chart, step by step in Slovak (shading#86);
 //! - `presence`: the panel's name and its beat (shading#68);
-//! - `presets`: the preset dialog's targets and the recall's result lines, in Slovak (shading#69).
+//! - `presets`: the preset dialog's targets and the recall's result lines, in Slovak (shading#69);
+//! - `settings`: the settings sheet's choices and sentences, in Slovak (shading#98).
 
 pub mod alerts;
 pub mod arrange_drag;
@@ -37,6 +38,7 @@ pub mod presence;
 pub mod presets;
 pub mod preview;
 pub mod refusal;
+pub mod settings;
 pub mod skin;
 pub mod slider;
 pub mod steppers;

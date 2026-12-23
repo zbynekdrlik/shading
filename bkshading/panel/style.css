@@ -520,12 +520,18 @@ dialog.ble .dfoot button { margin-left: auto; }
 /* Between the phone menu (700 px) and ~1000 px the full bar would push the page sideways: the
    version goes and the bar and the pills tighten (measured: theme.spec.js "the top bar never
    scrolls the page sideways"). */
+@media (max-width: 1100px) {
+    .bar { gap: 6px; }
+    .bar .iconbtn { min-width: 44px; }
+}
 @media (max-width: 1000px) {
-    .bar { gap: 6px; padding: 12px 10px; }
+    .bar { padding: 12px 10px; }
     .bar .title { font-size: 18px; }
     .ver, .tls { display: none; }
     .seg button { padding: 0 8px; font-size: 15px; }
 }
+/* The name of the page makes room for the last key (shading#98). */
+@media (min-width: 701px) and (max-width: 760px) { .bar .title { display: none; } }
 @media (max-width: 700px) {
     .ver, .tls, .note { display: none; }
     .burger { display: inline-block; }
@@ -592,6 +598,16 @@ dialog.presets .del.armed { background: var(--bad-bg); color: var(--bad-text); b
 dialog.presets .presults li { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 4px 0; font-size: 14.5px; }
 dialog.presets .presults li[data-outcome="partial"], dialog.presets .presults li[data-outcome="skipped"] { color: var(--warn-text); }
 dialog.presets .presults li[data-outcome="failed"] { color: var(--bad-text); }
+
+/* shading#98: the settings, in the manner of the presets. */
+.settings-key { padding: 0; }
+dialog.settings h3 { margin: 14px 0 4px; font-size: 16px; color: var(--text); }
+dialog.settings .pacts { min-height: 48px; margin-bottom: 12px; }
+dialog.settings .pacts button { min-width: 72px; }
+dialog.settings .pacts button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #0b1220; }
+@media (max-width: 700px) {
+    .menu .settings-key::after { content: " Nastavenia"; font-size: 15px; font-weight: 600; }
+}
 
 /* shading#83: the colour wheels, a sheet docked at the bottom: the cards stay visible above it and
    can be scrolled clear of it. */
