@@ -379,6 +379,8 @@ async fn the_routes_report_and_keep_the_reference_the_service_measured() {
         assert_eq!(answer, (200, json!({ "error": word })));
     }
 
+    // before the reading: the search takes seconds in a debug build, and a reading gets old
+    let found = Detector::new().unwrap().find(&bluford()).unwrap()[0];
     rig.show(&shot(&bluford(), wb(4500, 0), wb(4500, -45)));
     // cam1's relay is not there: the skin is judged, nothing is proposed.
     let report = rig.skin().await;
@@ -386,7 +388,6 @@ async fn the_routes_report_and_keep_the_reference_the_service_measured() {
     assert_eq!(report.faces, Some(FaceSource::Own));
     let face = report.face.expect("a square");
     let (x, y) = (face.x + face.width / 2.0, face.y + face.height / 2.0);
-    let found = Detector::new().unwrap().find(&bluford()).unwrap()[0];
     assert!((x - found.x / 320.0).abs() < 0.02 && (y - found.y / 180.0).abs() < 0.02);
     assert!(report.proposal.is_none() && report.reading.unwrap().color.past_line() > 10.0);
 

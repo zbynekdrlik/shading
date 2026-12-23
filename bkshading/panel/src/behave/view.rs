@@ -6,9 +6,21 @@ use std::collections::VecDeque;
 
 use bkshading_picture::message::{PictureHead, State};
 
-/// Pictures given to the decoder and not back yet. More than these and it does not keep up: it
-/// starts anew at a key picture instead of showing the past.
-pub const MOST_WAITING: usize = 8;
+/// Pictures given to the decoder and not back yet. With these it is behind and gets no more until it
+/// has only [`DRAINED`] left; then it goes on at a new key picture, so the delay stays bounded.
+const MOST_WAITING: usize = 8;
+/// The same before its first picture: a new decoder needs its time (190 ms were measured on a strih),
+/// and one that was flushed may need it again.
+/// Half a second. It works these off too, so they are also what a slow start can cost in delay.
+const MOST_AT_START: usize = 16;
+/// It works on these while the key picture is on its way.
+const DRAINED: usize = 2;
+/// Pictures came for so long, ms, and a decoder that has some gave none back: it is replaced. Twice
+/// as long after each time, so that one that is only slow gets to show something.
+const STUCK_MS: f64 = 2000.0;
+const MOST_DOUBLED: u32 = 3;
+/// Between two pictures no more than this counts for it, ms: the stream or the page stood still.
+const LONGEST_STEP_MS: f64 = 250.0;
 /// No picture for so long is told, ms.
 pub const STALLED_MS: f64 = 1000.0;
 /// Nothing at all came for so long, ms, ...
@@ -18,8 +30,8 @@ const UNANSWERED: u32 = 3;
 /// A connection not made within so long is tried anew, ms: the machine was dark when it was begun,
 /// and the browser would hold on to it long after the machine is back.
 pub const CONNECT_MS: f64 = 5000.0;
-/// A hardware decoder that gave back so many pictures works: what failed before is forgotten.
-pub const WORKS_AFTER: u32 = 90;
+/// A decoder that gave back so many pictures works: what failed before is forgotten.
+const WORKS_AFTER: u32 = 90;
 /// The numbers are of this many last pictures (3 s).
 const RECENT: usize = 90;
 /// Answers about the clock that count: with one every 2 s it follows a clock that drifts.
@@ -69,25 +81,84 @@ pub enum Step {
     Decode,
     /// It cannot be decoded: what it builds on was not.
     Skip,
+    /// Not this one either: the decoder is behind and is to give out all it has (`flush`).
+    Drain,
+    /// Not this one either, and the decoder is to be replaced by a new one.
+    StartAnew,
 }
 
 /// Which pictures the decoder gets, and how many never got to the canvas.
-#[derive(Debug, Default)]
+///
+/// WebCodecs gives a configured decoder's pictures back in order, and takes a key picture at any time.
+/// So one that is behind leaves pictures out and keeps what it has; `reset` would only throw that away.
+/// `flush` makes it give out the last ones too, which some keep until more come.
+#[derive(Debug)]
 pub struct Flow {
     last: Option<u64>,
+    came_at: f64,
     /// The decoder has begun and has got everything since.
     going: bool,
+    /// It was behind and works off what it has.
+    drains: bool,
+    /// So many waiting and it is behind.
+    limit: usize,
+    /// How many pictures this decoder gave back.
+    given: u32,
+    /// The same since it began, or went on after it was behind.
+    since: u32,
+    /// How long pictures have been coming and it gave none back, ms.
+    quiet: f64,
+    /// Decoders replaced since one worked.
+    replaced: u32,
     lost: u64,
 }
 
+impl Default for Flow {
+    fn default() -> Self {
+        Self {
+            last: None,
+            came_at: 0.0,
+            going: false,
+            drains: false,
+            limit: MOST_AT_START,
+            given: 0,
+            since: 0,
+            quiet: 0.0,
+            replaced: 0,
+            lost: 0,
+        }
+    }
+}
+
 impl Flow {
-    pub fn came(&mut self, head: &PictureHead) -> Step {
+    /// A picture came at `now`, while `waiting` are in the decoder.
+    pub fn came(&mut self, head: &PictureHead, waiting: usize, now: f64) -> Step {
         // a number that goes back is another writer's
         if let Some(gap) = self.last.and_then(|last| head.number.checked_sub(last)) {
             self.lost += gap.saturating_sub(1);
         }
         self.last = Some(head.number);
-        self.going |= head.key;
+        let step = (now - self.came_at).clamp(0.0, LONGEST_STEP_MS);
+        self.came_at = now;
+        self.quiet = if waiting == 0 { 0.0 } else { self.quiet + step };
+        if self.quiet >= STUCK_MS * f64::from(1 << self.replaced.min(MOST_DOUBLED)) {
+            self.replaced += 1;
+            self.begin_again(1);
+            return Step::StartAnew;
+        }
+        if head.key && (!self.drains || waiting <= DRAINED) {
+            self.going = true;
+            if std::mem::take(&mut self.drains) {
+                self.limit = MOST_AT_START;
+                self.since = 0;
+            }
+        }
+        if self.going && waiting >= self.limit {
+            self.going = false;
+            self.drains = true;
+            self.lost += 1;
+            return Step::Drain;
+        }
         if self.going {
             Step::Decode
         } else {
@@ -96,15 +167,44 @@ impl Flow {
         }
     }
 
-    /// So many pictures are in a decoder that gives them back no more.
-    pub fn lose(&mut self, in_it: usize) {
+    /// The decoder gave a picture back and has `left` more. Gives whether to ask for a key picture.
+    pub fn gave_back(&mut self, left: usize) -> bool {
+        self.quiet = 0.0;
+        self.given = self.given.saturating_add(1);
+        self.since = self.since.saturating_add(1);
+        if self.works() {
+            self.replaced = 0;
+        }
+        // what came during its start may still wait, but it has to become less, and soon be gone
+        let start = if self.since >= WORKS_AFTER {
+            0
+        } else {
+            left + 2
+        };
+        self.limit = self.limit.min(MOST_WAITING.max(start));
+        self.drains && left <= DRAINED
+    }
+
+    /// Whether this decoder has shown that it works.
+    pub fn works(&self) -> bool {
+        self.given >= WORKS_AFTER
+    }
+
+    /// There is a new decoder, for the key picture that has just come. So many pictures were in the
+    /// one before.
+    pub fn new_decoder(&mut self, in_it: usize) {
         self.lost += in_it as u64;
+        self.drains = false;
+        self.limit = MOST_AT_START;
+        self.given = 0;
+        self.since = 0;
+        self.quiet = 0.0;
     }
 
     /// The decoder is gone too: the next one starts at a key picture.
     pub fn begin_again(&mut self, in_it: usize) {
         self.going = false;
-        self.lose(in_it);
+        self.new_decoder(in_it);
     }
 
     pub fn lost(&self) -> u64 {
@@ -337,24 +437,180 @@ mod tests {
     #[test]
     fn decoding_starts_at_a_key_picture_and_what_is_not_shown_is_counted() {
         let mut flow = Flow::default();
-        assert_eq!(flow.came(&head(5, false)), Step::Skip);
-        assert_eq!(flow.came(&head(6, true)), Step::Decode);
-        assert_eq!(flow.came(&head(7, false)), Step::Decode);
+        assert_eq!(flow.came(&head(5, false), 0, 0.0), Step::Skip);
+        assert_eq!(flow.came(&head(6, true), 0, 0.0), Step::Decode);
+        assert_eq!(flow.came(&head(7, false), 0, 0.0), Step::Decode);
         assert_eq!(flow.lost(), 1);
         // three never came
-        assert_eq!(flow.came(&head(11, true)), Step::Decode);
+        assert_eq!(flow.came(&head(11, true), 0, 0.0), Step::Decode);
         assert_eq!(flow.lost(), 4);
         // another decoder for the key picture that has just come
-        flow.lose(1);
-        assert_eq!(flow.came(&head(12, false)), Step::Decode);
+        flow.new_decoder(1);
+        assert_eq!(flow.came(&head(12, false), 0, 0.0), Step::Decode);
         flow.begin_again(1);
-        assert_eq!(flow.came(&head(13, false)), Step::Skip);
-        assert_eq!(flow.came(&head(14, true)), Step::Decode);
+        assert_eq!(flow.came(&head(13, false), 0, 0.0), Step::Skip);
+        assert_eq!(flow.came(&head(14, true), 0, 0.0), Step::Decode);
         assert_eq!(flow.lost(), 7);
         // another writer counts from the beginning
-        assert_eq!(flow.came(&head(1, true)), Step::Decode);
-        assert_eq!(flow.came(&head(2, false)), Step::Decode);
+        assert_eq!(flow.came(&head(1, true), 0, 0.0), Step::Decode);
+        assert_eq!(flow.came(&head(2, false), 0, 0.0), Step::Decode);
         assert_eq!(flow.lost(), 7);
+    }
+
+    /// What a page saw in a time with a certain decoder.
+    #[derive(Debug, Default)]
+    struct Seen {
+        shown: usize,
+        restarts: usize,
+        lost: u64,
+        /// The longest way through the decoder, ms, and the longest time without a picture.
+        delay: u32,
+        still: u32,
+        /// The longest way in the second half of the time.
+        late: u32,
+    }
+
+    /// How the decoders of a machine are. Times in ms.
+    #[derive(Debug, Clone, Copy, Default)]
+    struct Machine {
+        /// Before the first picture, and for every one.
+        start: u32,
+        each: u32,
+        /// So many last ones it holds back until more come or it is flushed.
+        kept: usize,
+        /// It needs its start again after a flush.
+        starts_again: bool,
+        /// Once, after five seconds, it stands still for so long.
+        hangs: u32,
+    }
+
+    fn machine(start: u32, each: u32) -> Machine {
+        Machine {
+            start,
+            each,
+            ..Machine::default()
+        }
+    }
+
+    /// A page for so many `seconds`: 30 pictures a second, a key picture 60 ms after it is asked for.
+    fn watch(seconds: u32, machine: Machine) -> Seen {
+        let Machine {
+            start, each, kept, ..
+        } = machine;
+        let mut flow = Flow::default();
+        let mut seen = Seen::default();
+        let mut decoder: VecDeque<u32> = VecDeque::new();
+        let (mut ready, mut made, mut flushed) = (0, false, false);
+        let (mut key_at, mut number, mut last) = (Some(0), 0, 0);
+        for now in 0..seconds * 1000 {
+            if now == 5000 {
+                ready += machine.hangs;
+            }
+            if decoder.len() > (if flushed { 0 } else { kept }) && now >= ready {
+                let came = decoder.pop_front().unwrap();
+                seen.shown += 1;
+                seen.delay = seen.delay.max(now - came);
+                if now >= seconds * 500 {
+                    seen.late = seen.late.max(now - came);
+                }
+                seen.still = seen.still.max(now - last);
+                last = now;
+                ready = now + each;
+                if flow.gave_back(decoder.len()) {
+                    key_at = Some(now + 60);
+                }
+            }
+            if now % 33 != 0 {
+                continue;
+            }
+            number += 1;
+            let key = key_at.is_some_and(|at| now >= at);
+            if key {
+                key_at = None;
+            }
+            match flow.came(&head(number, key), decoder.len(), f64::from(now)) {
+                Step::Decode => {
+                    if !made || (std::mem::take(&mut flushed) && machine.starts_again) {
+                        (made, ready) = (true, now + start + each);
+                    } else if decoder.is_empty() {
+                        ready = ready.max(now + each);
+                    }
+                    decoder.push_back(now);
+                }
+                Step::Skip => {}
+                Step::Drain => flushed = true,
+                Step::StartAnew => {
+                    seen.restarts += 1;
+                    flow.begin_again(decoder.len());
+                    decoder.clear();
+                    made = false;
+                    key_at = Some(now + 60);
+                }
+            }
+        }
+        seen.lost = flow.lost();
+        seen
+    }
+
+    #[test]
+    fn a_decoder_that_starts_slowly_is_waited_for() {
+        for start in [190, 300, 450] {
+            let seen = watch(20, machine(start, 15));
+            assert_eq!((seen.restarts, seen.lost), (0, 0), "{start}: {seen:?}");
+        }
+        // longer, and it leaves some out once
+        let seen = watch(20, machine(1500, 15));
+        assert!(seen.restarts == 0 && seen.lost < 60, "{seen:?}");
+        // one that just keeps up gets rid of what its start has cost
+        let seen = watch(20, machine(500, 33));
+        assert!(seen.restarts == 0 && seen.late < 350, "{seen:?}");
+    }
+
+    #[test]
+    fn a_decoder_that_is_too_slow_shows_what_it_can() {
+        // it can do 10 a second
+        for kept in [0, 4] {
+            let seen = watch(
+                20,
+                Machine {
+                    kept,
+                    ..machine(300, 100)
+                },
+            );
+            assert_eq!(seen.restarts, 0, "{seen:?}");
+            assert!(seen.shown >= 160, "{seen:?}");
+            assert!(seen.delay < 1500 && seen.still < 500, "{seen:?}");
+        }
+        // four a second after a slow start
+        let seen = watch(20, machine(900, 250));
+        assert_eq!(seen.restarts, 0, "{seen:?}");
+        assert!(seen.delay < 5000 && seen.late < 3500, "{seen:?}");
+    }
+
+    #[test]
+    fn a_decoder_that_hung_once_is_as_before() {
+        for start in [190, 400] {
+            let seen = watch(
+                20,
+                Machine {
+                    starts_again: true,
+                    hangs: 600,
+                    ..machine(start, 15)
+                },
+            );
+            assert_eq!(seen.restarts, 0, "{start}: {seen:?}");
+            assert!(seen.lost > 0 && seen.lost < 40, "{start}: {seen:?}");
+            assert!(seen.late < 50, "{start}: {seen:?}");
+        }
+    }
+
+    #[test]
+    fn a_decoder_that_gives_nothing_back_is_replaced_ever_more_rarely() {
+        let never = watch(60, machine(1_000_000, 0));
+        assert!((3..=5).contains(&never.restarts), "{never:?}");
+        // so one that needs long gets its time (a hardware one twice, then the page takes the software)
+        let late = watch(60, machine(5000, 15));
+        assert!(late.restarts <= 2 && late.shown > 1000, "{late:?}");
     }
 
     #[test]

@@ -19,6 +19,11 @@ extern "C" {
     #[wasm_bindgen(method, catch)]
     pub fn decode(this: &VideoDecoder, chunk: &EncodedVideoChunk) -> Result<(), JsValue>;
 
+    /// Makes it give back all it has; the next chunk has to be a key picture. The promise fails when it
+    /// is closed before that.
+    #[wasm_bindgen(method, catch)]
+    pub fn flush(this: &VideoDecoder) -> Result<js_sys::Promise, JsValue>;
+
     /// Fails on one that is closed already, as after an error.
     #[wasm_bindgen(method, catch)]
     pub fn close(this: &VideoDecoder) -> Result<(), JsValue>;

@@ -97,6 +97,7 @@ async fn service(cfg: Arc<ServiceConfig>, power: ServicePower) -> Svc {
         version: "0.2.28".into(),
         tls: None,
         off: false,
+        view: None,
         cameras: vec![],
     }));
     let previews = PreviewStore::on_demand(10_000);
@@ -429,6 +430,7 @@ async fn off_stops_the_tally_polls_54() {
         version: "t".into(),
         tls: None,
         off: false,
+        view: None,
         cameras: vec![],
     }));
     let live_tx = Arc::new(live_tx);
@@ -570,6 +572,7 @@ async fn an_off_and_on_inside_one_tally_tick_brings_the_tally_back_54() {
         version: "t".into(),
         tls: None,
         off: false,
+        view: None,
         cameras: vec![],
     }));
     tokio::spawn(bkshading::tally::run(

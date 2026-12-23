@@ -1,6 +1,10 @@
 /* The page /view (shading#82): the picture from edge to edge on black. Always dark, whatever the
    panel's mode: colours are judged on it. */
-.view { position: fixed; inset: 0; background: #000; color: #e3e8ee; user-select: none; }
+.view {
+    --v-panel: #1a1a28; --v-hi: #20203a; --v-line: #2a2a44; --v-accent: #4ecdc4;
+    --v-text: #eaeaf0; --v-muted: #a6a6bf; --v-warn: #f5a623;
+    position: fixed; inset: 0; container-type: size; background: #000; color: #e3e8ee; user-select: none;
+}
 .view canvas { display: block; width: 100%; height: 100%; object-fit: contain; }
 /* A picture that stands is not one to grade by. */
 .view-off canvas { opacity: 0.25; }
@@ -9,6 +13,7 @@
     width: max-content; max-width: min(36rem, 90vw); margin: 0; padding: 1rem 1.4rem;
     border-radius: 8px; background: rgba(15, 18, 22, 0.92);
     font-size: 1.2rem; text-align: center;
+    pointer-events: none; /* the fields under it can be clicked */
 }
 .view-info {
     position: absolute; right: 12px; bottom: 12px; width: 44px; height: 44px;
@@ -24,3 +29,65 @@
 }
 .view-stats dt { color: #aab4c0; }
 .view-stats dd { margin: 0; text-align: right; }
+
+/* The editor (vswitcher's mockup shading-view-v3). This box is the picture's own rectangle, in the
+   middle as `object-fit: contain` puts it, so everything in it is placed in parts of the picture. */
+.view-picture {
+    position: absolute; inset: 0; margin: auto; pointer-events: none;
+    width: min(100cqw, 100cqh * var(--ratio, 1.7778)); aspect-ratio: var(--ratio, 1.7778);
+    container-type: inline-size; color: var(--v-text);
+}
+.view-picture > * { font-size: max(12px, 1.05cqw); line-height: 1.25; }
+.view-field {
+    position: absolute; padding: 0; border: max(1px, 0.18cqw) solid transparent; background: none;
+    cursor: pointer; pointer-events: auto; overflow: hidden;
+}
+/* Without a picture the page draws the layout itself. */
+.view-bare .view-field { border-color: #000; background: #15151f; background-clip: padding-box; }
+/* Between the settings of an upper field and the names. */
+.view-laid .view-notice { top: 36%; font-size: 1rem; padding: 0.5rem 0.8rem; }
+.view-field:hover, .view-field:focus-visible { border-color: var(--v-text); outline: none; }
+.view-field[aria-pressed="true"] { border-color: var(--v-accent); }
+.view-field span {
+    position: absolute; left: 50%; bottom: 5%; transform: translateX(-50%); max-width: 100%;
+    padding: 0 0.5em; background: #0009; font-weight: 600; white-space: nowrap;
+    overflow: hidden; text-overflow: ellipsis;
+}
+/* As high as the field, and higher when the settings need the room. */
+.view-beside { position: absolute; top: 0; bottom: 0; display: flex; flex-direction: column; padding: 1cqw; }
+.view-beside::before { content: ""; flex: 0 1 var(--top); }
+.view-menu {
+    position: relative; flex: none; max-height: 100%; overflow-y: auto; pointer-events: auto;
+    display: grid; gap: 0.5em; padding: 0.9em 1.1em;
+    background: var(--v-panel); border: 1px solid var(--v-line); border-radius: 0.6em;
+    box-shadow: 0 1cqw 3cqw #000a;
+}
+.view-menu b { font-size: 1.25em; }
+.view-menu small { font-size: 0.9em; color: var(--v-muted); }
+.view-choices { display: flex; flex-wrap: wrap; gap: 0.4em; }
+.view-choices > * {
+    padding: 0.35em 0.9em; border: 0; border-radius: 0.35em; background: var(--v-hi);
+    font-weight: 600; cursor: pointer;
+}
+.view-choices > button:hover { background: #2e2e52; }
+.view-choices > button:focus-visible, .view-close:focus-visible { outline: 2px solid var(--v-text); }
+.view-choices > button[aria-pressed="true"], .view-foreign { background: var(--v-accent); color: #07070c; }
+.view-choices > button[aria-busy="true"] { box-shadow: inset 0 0 0 2px var(--v-accent); }
+/* One change at a time. The usual answer comes sooner than this shows. */
+.view-choices > button[aria-disabled="true"]:not([aria-busy="true"]) {
+    opacity: 0.45; cursor: default; transition: opacity 0.1s 0.25s;
+}
+.view-dark { opacity: 0.55; }
+.view-close {
+    position: absolute; right: 0.4em; top: 0.4em; width: 2em; height: 2em; border: 0; padding: 0;
+    background: none; color: var(--v-muted); font-size: 1.2em; line-height: 1; cursor: pointer;
+}
+.view-failure { margin: 0; color: var(--v-warn); font-weight: 600; }
+.view-notes {
+    position: absolute; left: 12px; bottom: 12px; max-width: calc(100% - 80px);
+    display: grid; gap: 8px; justify-items: start; pointer-events: none;
+}
+.view-notes p {
+    margin: 0; padding: 0.5rem 0.8rem; border-radius: 8px;
+    background: rgba(15, 18, 22, 0.88); color: var(--v-warn);
+}

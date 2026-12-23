@@ -80,6 +80,7 @@ async fn service(
         version: "test".into(),
         tls: None,
         off: false,
+        view: None,
         cameras: vec![],
     }));
     let state = AppState {

@@ -197,11 +197,12 @@ async fn a_service_that_is_off_lets_the_card_alone() {
     page.state(State::Starting).await;
 }
 
-/// 300 pictures of 1 MB: far more than the buffers on the way hold, so the page that takes none
+/// 100 pictures of 1 MB: far more than the buffers on the way hold, so the page that takes none
 /// falls behind for certain.
 #[tokio::test]
 async fn a_slow_page_goes_on_at_a_key_picture_and_holds_up_nobody() {
-    const COUNT: u64 = 300;
+    // the slow page is behind after a few; all have to go before the service gives it up (10 s)
+    const COUNT: u64 = 100;
     let place = Place::new();
     let server = Arc::new(Server::bind(&place.socket).unwrap());
     let url = place.service(Default::default()).await;
@@ -320,6 +321,9 @@ async fn without_the_config_key_there_is_no_view() {
     assert_eq!(service.get(view::VIEW_WS_URL).await.0, 404);
     let url = format!("ws://{}{}", service.1, view::VIEW_WS_URL);
     assert!(tokio_tungstenite::connect_async(url).await.is_err());
+    assert_eq!(service.get(view::switcher::LAYOUT_WS_URL).await.0, 404);
+    assert_eq!(service.get(view::switcher::COMMAND_URL).await.0, 404);
+    assert!(!service.get("/api/cameras").await.1.contains("\"view\""));
     assert_eq!(service.get("/api/cameras").await.0, 200);
     assert_eq!(service.get("/view").await, service.get("/").await);
     drop(service);
@@ -334,7 +338,12 @@ async fn without_the_config_key_there_is_no_view() {
     let program = accept(&server).await;
     picture(&program, 1, true, 10);
     assert_eq!(page.picture().await, (1, true));
-    assert_eq!(service.get("/api/cameras").await.0, 200);
+    let (status, cameras) = service.get("/api/cameras").await;
+    assert_eq!(status, 200);
+    assert!(
+        cameras.contains(r#""view":{"secureUrl":null}"#),
+        "{cameras}"
+    );
 }
 
 #[test]

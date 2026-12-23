@@ -458,6 +458,9 @@ test("a phone without a saved layout starts in a row; a saved choice wins after 
 test("the top bar never scrolls the page sideways at any width, console clean (shading#24 version D)", async ({ page }) => {
   const gate = consoleGate(page);
   await openWith(page, 8, 1920, 1080);
+  // with the key of the page /view (shading#82)
+  await pushState(page, { ...cams(8), view: { secureUrl: null } });
+  await expect(page.locator('[data-role="view-open"]')).toBeVisible();
   // A hidden camera adds its chip to the bar, ARRANGE its "podľa čísel" (shading#98 review).
   for (const [hidden, arranging] of [[[], false], [["cam1"], false], [["cam1"], true]]) {
     const order = cams(8).cameras.map((c) => c.id);
@@ -465,7 +468,7 @@ test("the top bar never scrolls the page sideways at any width, console clean (s
     if (arranging) await page.locator('[data-role="arrange-key"]').click();
     await expect(page.locator('[data-role="hidden-chip"]')).toBeVisible({ visible: hidden.length > 0 && !arranging });
     await expect(page.locator('[data-role="reset-num"]')).toBeVisible({ visible: arranging });
-    for (const w of [390, 701, 800, 801, 1000, 1001, 1101, 1280, 1341, 1920]) {
+    for (const w of [390, 701, 800, 801, 1000, 1001, 1100, 1101, 1200, 1201, 1280, 1341, 1920]) {
       await page.setViewportSize({ width: w, height: 900 });
       const m = await page.evaluate(() => {
         const bar = document.querySelector(".bar");

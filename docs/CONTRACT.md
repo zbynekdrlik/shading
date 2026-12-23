@@ -678,6 +678,9 @@ UseDomains=no
   client's last attempt (Unix seconds, `null` before any) and the reason HTTPS is not right (a
   taken port first, then the ACME client's failure, then an unusable stored certificate; `null`
   when all is well). The panel shows it as one Slovak line in the top bar.
+- **`Aggregate.view` (shading#82, additive, `GET /api/cameras` and `/ws`).** Present only with
+  `[vswitcher]`: `{"secureUrl"}` — the address of the page `/view` at the `[tls]` name, `null` without
+  `[tls]`. The panel shows the key that opens the page only when it is there.
 - **Service config `expected_shutter` (v0.2.19, shading#47, optional, additive).** The shutter a
   camera must run, as a denominator (`100` = 1/100 s): `expected_shutter = 100` in a `[[camera]]`
   block, or top-level (before the first table) as the venue-wide value; a camera's own key wins.
@@ -1046,7 +1049,7 @@ UseDomains=no
 
 - **Service config `[vswitcher]` (shading#82, optional, additive).** The page `/view` shows the picture
   that vswitcher draws for shading on the strih's graphics card. Without the table nothing changes: no
-  route, no task, and `GET /api/view/ws` stays a 404.
+  route, no task, and everything under `/api/view/` stays a 404.
   ```toml
   [vswitcher]
   address = "http://127.0.0.1:8780"    # required: vswitcher's API on this strih, http://<host>:<port>
@@ -1055,10 +1058,15 @@ UseDomains=no
   Another key in the table, or an `address` that is more than host and port, is refused at load
   (`--check-config` reports it). The service connects to the socket only while a page is open and the
   service is on. A missing socket or program is no error of the service: the page says so, and the
-  service tries again each second. `GET /api/view/ws` (WebSocket, binary) is between the page and the
-  service of one release, not an interface for others.
+  service tries again each second. `GET /api/view/ws` (WebSocket, binary), `GET /api/view/layout`
+  (WebSocket, JSON) and `POST /api/view/command` are between the page and the service of one release,
+  not an interface for others.
+  - The page also changes the layout of that picture. For it the service is a client of vswitcher's API
+    (`<address>/api/v1/ws`, client name `shading`), connected only while a page is open and the service
+    is on. It passes on only the commands `divide`, `field` and `false-color` for the view `shading`,
+    with checked values: no page reaches another command of vswitcher.
   - A browser decodes the picture only on a secure page, so `/view` needs the `[tls]` name; at the bare
-    IP it says that https is needed.
+    IP it says that https is needed. The layout can be changed there too.
 
 ## Picture program (`bkshading-picture`, shading#82, optional, additive)
 

@@ -51,6 +51,7 @@ fn views(cfg: &ServiceConfig) -> Aggregate {
         version: "test".into(),
         tls: None,
         off: false,
+        view: None,
         cameras: cfg
             .cameras
             .iter()

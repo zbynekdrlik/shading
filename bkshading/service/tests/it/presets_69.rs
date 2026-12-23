@@ -123,6 +123,7 @@ impl Rig {
                 version: "test".into(),
                 tls: None,
                 off: false,
+                view: None,
                 cameras: views,
             })
         });
@@ -147,6 +148,7 @@ async fn serve_with(addresses: &[(&str, &str)], store: PresetStore, extra: &str)
         version: "test".into(),
         tls: None,
         off: false,
+        view: None,
         cameras: vec![],
     }));
     let live_tx = Arc::new(live_tx);

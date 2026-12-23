@@ -22,7 +22,10 @@
 //! - `presets`: the preset dialog's targets and the recall's result lines, in Slovak (shading#69);
 //! - `settings`: the settings sheet's choices and sentences, in Slovak (shading#98);
 //! - `view`: the page `/view` with the switcher's picture: what is decoded, its delay, and why there
-//!   is none, in Slovak (shading#82).
+//!   is none, in Slovak (shading#82);
+//! - `view_layout`: the editor of that picture's layout: the fields, their names and the sentences,
+//!   in Slovak (shading#82);
+//! - `view_link`: where the panel's button opens that page (shading#82).
 
 pub mod alerts;
 pub mod arrange_drag;
@@ -47,3 +50,5 @@ pub mod steppers;
 pub mod tls;
 pub mod usage;
 pub mod view;
+pub mod view_layout;
+pub mod view_link;

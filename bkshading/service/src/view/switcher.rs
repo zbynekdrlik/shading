@@ -1,0 +1,437 @@
+//! The layout of the shading picture between the page `/view` and vswitcher (shading#82).
+//!
+//! vswitcher's API refuses web pages from elsewhere, so the page asks this service: `GET
+//! /api/view/layout` (WebSocket, [`ViewNews`]) tells it the layout, `POST /api/view/command` takes a
+//! [`ViewRequest`]. Only the view `shading` goes through, and only what the editor offers
+//! ([`ViewState::check`]). One connection to vswitcher serves all pages, for as long as one is open
+//! and the service is on. Its rules are in vswitcher's `docs/API.md`, "WebSocket".
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::extract::ws::{Message as Frame, WebSocket, WebSocketUpgrade};
+use axum::extract::State as Shared;
+use axum::response::Response;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use bkshading_proto::view::{Away, Layout, Source, ViewAnswer, ViewNews, ViewRequest, ViewState};
+use futures::{SinkExt, StreamExt};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::time::{timeout, timeout_at, Instant};
+use tokio_tungstenite::tungstenite::Message as Text;
+
+use super::{while_wanted, Counted, Rest, DEAD};
+use crate::power::ServicePower;
+
+/// Where the page hears the layout, and where it sends its commands.
+pub const LAYOUT_WS_URL: &str = "/api/view/layout";
+pub const COMMAND_URL: &str = "/api/view/command";
+
+/// How vswitcher's log calls this service.
+const CLIENT: &str = "shading";
+/// The view that goes through, and no other.
+const VIEW: &str = "shading";
+/// vswitcher speaks every second. Nothing for so long and the connection is dead; it is also how
+/// long a command waits for its answer.
+const SILENCE: Duration = Duration::from_secs(3);
+/// How often a page hears that the service lives.
+const ALIVE: Duration = Duration::from_secs(1);
+/// Commands on their way to vswitcher. There is one operator with one mouse.
+const MOST_ORDERS: usize = 8;
+
+/// A command for vswitcher, and where its answer goes.
+type Order = (ViewRequest, oneshot::Sender<ViewAnswer>);
+
+/// What the pages share.
+struct Hub {
+    news: watch::Sender<ViewNews>,
+    pages: watch::Sender<usize>,
+    /// The way into the present connection. What is sent there after its end fails at once, so no
+    /// command waits for a later connection.
+    orders: Mutex<Option<mpsc::Sender<Order>>>,
+}
+
+impl Hub {
+    /// `detail` is for the log.
+    fn say(&self, news: ViewNews, detail: &str) {
+        self.news.send_if_modified(|last| {
+            let differs = *last != news;
+            if differs {
+                match &news {
+                    ViewNews::Away { why } => tracing::info!(?why, detail, "no shading layout"),
+                    _ if matches!(last, ViewNews::Away { .. }) => {
+                        tracing::info!("vswitcher tells the shading layout");
+                    }
+                    _ => {}
+                }
+                *last = news;
+            }
+            differs
+        });
+    }
+}
+
+/// The routes for the page, and the task behind them.
+pub(super) fn start(address: &str, power: Arc<ServicePower>) -> Router {
+    let starting = ViewNews::Away {
+        why: Away::Starting,
+    };
+    let hub = Arc::new(Hub {
+        news: watch::channel(starting).0,
+        pages: watch::channel(0).0,
+        orders: Mutex::new(None),
+    });
+    tokio::spawn(link(hub.clone(), socket_url(address), power));
+    Router::new()
+        .route(LAYOUT_WS_URL, get(upgrade))
+        .route(COMMAND_URL, post(command))
+        .with_state(hub)
+}
+
+/// vswitcher's WebSocket at `address`, which the config has checked.
+fn socket_url(address: &str) -> String {
+    let mut url = reqwest::Url::parse(address).expect("the config takes only http://<host>:<port>");
+    url.set_path("/api/v1/ws");
+    // the parser has written the scheme in small letters
+    url.as_str().replacen("http", "ws", 1)
+}
+
+/// Keeps the connection to vswitcher while it is wanted.
+async fn link(hub: Arc<Hub>, url: String, power: Arc<ServicePower>) {
+    let say = |rest| {
+        let End(why, detail) = match rest {
+            Rest::Nobody => End(Away::Starting, "nobody watches".into()),
+            Rest::ServiceOff => End(Away::ServiceOff, String::new()),
+            Rest::Lost(end) => end,
+        };
+        hub.say(ViewNews::Away { why }, &detail);
+    };
+    while_wanted(&hub.pages, &power, || talk(&hub, &url), say).await;
+}
+
+/// Why a connection ended: for the page, and for the log.
+struct End(Away, String);
+
+impl End {
+    fn silent(detail: impl ToString) -> Self {
+        Self(Away::NoAnswer, detail.to_string())
+    }
+
+    fn unreadable(detail: impl ToString) -> Self {
+        Self(Away::Unreadable, detail.to_string())
+    }
+}
+
+/// What of vswitcher's messages matters here. It may add more to them at any time.
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+enum Said {
+    State {
+        state: Whole,
+    },
+    Change {
+        rev: u64,
+        set: Parts,
+    },
+    Result {
+        id: String,
+        ok: bool,
+        error: Option<Value>,
+    },
+    Alive {
+        rev: u64,
+    },
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Deserialize)]
+struct Whole {
+    rev: u64,
+    #[serde(flatten)]
+    parts: Parts,
+}
+
+/// The parts of its state that this service follows. A change has only those that changed, each whole.
+#[derive(Deserialize)]
+struct Parts {
+    views: Option<Views>,
+    sources: Option<Vec<Source>>,
+    grading: Option<Grading>,
+}
+
+#[derive(Deserialize)]
+struct Views {
+    shading: Option<Layout>,
+}
+
+#[derive(Deserialize)]
+struct Grading {
+    source: String,
+}
+
+/// The state as vswitcher last told it.
+struct Followed {
+    rev: u64,
+    state: ViewState,
+}
+
+type Socket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+/// One connection to vswitcher.
+struct Talk<'a> {
+    hub: &'a Hub,
+    socket: Socket,
+    followed: Option<Followed>,
+    /// Since when the whole state is on its way: from the beginning, or after a missed change.
+    owed: Option<Instant>,
+    /// The commands without an answer.
+    waiting: HashMap<String, oneshot::Sender<ViewAnswer>>,
+    commands: u64,
+}
+
+/// Connects, and follows vswitcher until the connection ends; says why it did.
+async fn talk(hub: &Hub, url: &str) -> End {
+    let socket = match timeout(SILENCE, tokio_tungstenite::connect_async(url)).await {
+        Ok(Ok((socket, _))) => socket,
+        Ok(Err(e)) => return End::silent(e),
+        Err(_) => return End::silent("no answer to the connection"),
+    };
+    let talk = Talk {
+        hub,
+        socket,
+        followed: None,
+        owed: Some(Instant::now()),
+        waiting: HashMap::new(),
+        commands: 0,
+    };
+    let Err(end) = talk.run().await;
+    end
+}
+
+impl Talk<'_> {
+    async fn run(mut self) -> Result<std::convert::Infallible, End> {
+        self.send(json!({"type": "hello", "client": CLIENT}))
+            .await?;
+        let (sender, mut orders) = mpsc::channel(MOST_ORDERS);
+        *self.hub.orders.lock().unwrap_or_else(|e| e.into_inner()) = Some(sender);
+        let mut heard = Instant::now();
+        loop {
+            tokio::select! {
+                message = timeout_at(heard + SILENCE, self.socket.next()) => {
+                    let message = message.map_err(|_| End::silent("it is silent"))?;
+                    let message = message.ok_or_else(|| End::silent("it closed"))?;
+                    // its pings are answered by the library
+                    if let Text::Text(text) = message.map_err(End::silent)? {
+                        self.hear(&text).await?;
+                    }
+                    heard = Instant::now();
+                }
+                // this function holds no sender, but the hub does until the next connection
+                Some(order) = orders.recv() => self.order(order).await?,
+            }
+        }
+    }
+
+    async fn send(&mut self, message: Value) -> Result<(), End> {
+        let sent = timeout(SILENCE, self.socket.send(Text::Text(message.to_string()))).await;
+        sent.map_err(|_| End::silent("it takes nothing"))?
+            .map_err(End::silent)
+    }
+
+    async fn hear(&mut self, text: &str) -> Result<(), End> {
+        match serde_json::from_str(text).map_err(End::unreadable)? {
+            Said::State { state } => {
+                let Parts {
+                    views:
+                        Some(Views {
+                            shading: Some(layout),
+                        }),
+                    sources: Some(sources),
+                    grading: Some(Grading { source: grading }),
+                } = state.parts
+                else {
+                    return Err(End::unreadable(
+                        "a state without the view, sources or grading",
+                    ));
+                };
+                self.followed = Some(Followed {
+                    rev: state.rev,
+                    state: ViewState {
+                        layout,
+                        sources,
+                        grading,
+                    },
+                });
+                self.owed = None;
+                self.tell()
+            }
+            Said::Change { rev, set } => {
+                let Some(followed) = self.followed.as_mut().filter(|_| self.owed.is_none()) else {
+                    return Ok(());
+                };
+                if rev != followed.rev + 1 {
+                    return self.ask_again(rev).await;
+                }
+                followed.rev = rev;
+                let state = &mut followed.state;
+                if let Some(views) = set.views {
+                    state.layout = views
+                        .shading
+                        .ok_or_else(|| End::unreadable("the view is gone"))?;
+                }
+                if let Some(sources) = set.sources {
+                    state.sources = sources;
+                }
+                if let Some(grading) = set.grading {
+                    state.grading = grading.source;
+                }
+                self.tell()
+            }
+            Said::Alive { rev } => {
+                let missed = match self.owed {
+                    // it may be lost; this word may also have been on its way before the question
+                    Some(since) => since.elapsed() >= ALIVE,
+                    None => self.followed.as_ref().is_some_and(|f| f.rev != rev),
+                };
+                if missed {
+                    return self.ask_again(rev).await;
+                }
+                Ok(())
+            }
+            Said::Result { id, ok, error } => {
+                if let Some(answer) = self.waiting.remove(&id) {
+                    // the change came before its result, so the pages have it already
+                    let _ = answer.send(answer_of(ok, error.unwrap_or_default()));
+                }
+                Ok(())
+            }
+            Said::Other => Ok(()),
+        }
+    }
+
+    /// Something was missed: `rev` does not follow, or the whole state did not come.
+    async fn ask_again(&mut self, rev: u64) -> Result<(), End> {
+        let have = self.followed.as_ref().map(|f| f.rev);
+        tracing::warn!(
+            ?have,
+            rev,
+            "missed something of vswitcher, asking for its state"
+        );
+        self.owed = Some(Instant::now());
+        self.send(json!({"type": "state"})).await
+    }
+
+    fn tell(&self) -> Result<(), End> {
+        if let Some(Followed { state, .. }) = &self.followed {
+            if !state.layout.is_sound() {
+                return Err(End::unreadable("a layout that does not hold together"));
+            }
+            self.hub.say(ViewNews::State(state.clone()), "");
+        }
+        Ok(())
+    }
+
+    /// Checks the command against the newest layout, and sends it.
+    async fn order(&mut self, (request, answer): Order) -> Result<(), End> {
+        if answer.is_closed() {
+            // the page has been told that it was not answered, so it must not be done later
+            return Ok(());
+        }
+        // the page may be gone; then nobody hears the answer
+        let Some(followed) = &self.followed else {
+            let _ = answer.send(ViewAnswer::NotSent);
+            return Ok(());
+        };
+        if let Err(detail) = followed.state.check(&request) {
+            tracing::warn!(?request, detail, "not passed on to vswitcher");
+            let _ = answer.send(ViewAnswer::NotAllowed { detail });
+            return Ok(());
+        }
+        let command = request.command;
+        tracing::info!(?command, "shading layout");
+        self.waiting.retain(|_, answer| !answer.is_closed());
+        self.commands += 1;
+        let id = self.commands.to_string();
+        let mut message = json!(command);
+        message["type"] = "command".into();
+        message["id"] = id.as_str().into();
+        message["args"]["view"] = VIEW.into();
+        self.waiting.insert(id, answer);
+        self.send(message).await
+    }
+}
+
+fn answer_of(ok: bool, error: Value) -> ViewAnswer {
+    if ok {
+        return ViewAnswer::Done;
+    }
+    let word = |name: &str| error[name].as_str().unwrap_or_default().to_owned();
+    let (code, text) = (word("code"), word("message"));
+    tracing::warn!(code, text, "vswitcher refused a command");
+    // it was too late for the command and has left it out, or does not know
+    if code == "unavailable" {
+        return ViewAnswer::Unanswered;
+    }
+    ViewAnswer::Refused {
+        detail: format!("{code}: {text}"),
+    }
+}
+
+/// `POST /api/view/command`: 200 with a [`ViewAnswer`], also for a refusal (a browser writes every
+/// other status into its console).
+async fn command(
+    Shared(hub): Shared<Arc<Hub>>,
+    Json(request): Json<ViewRequest>,
+) -> Json<ViewAnswer> {
+    let orders = hub.orders.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let (answer, answered) = oneshot::channel();
+    let sent = orders.is_some_and(|orders| orders.try_send((request, answer)).is_ok());
+    if !sent {
+        return Json(ViewAnswer::NotSent);
+    }
+    // the connection that ends takes the answer with it
+    let answer = timeout(SILENCE, answered).await;
+    Json(match answer {
+        Ok(Ok(answer)) => answer,
+        _ => ViewAnswer::Unanswered,
+    })
+}
+
+async fn upgrade(Shared(hub): Shared<Arc<Hub>>, ws: WebSocketUpgrade) -> Response {
+    // the page says nothing here
+    ws.max_message_size(64)
+        .on_upgrade(move |socket| async move {
+            let _counted = Counted::new(&hub.pages);
+            serve(&hub, socket).await;
+        })
+}
+
+/// Tells one page the news until it goes.
+async fn serve(hub: &Hub, mut socket: WebSocket) {
+    let mut news = hub.news.subscribe();
+    news.mark_changed();
+    let mut alive = tokio::time::interval(ALIVE);
+    loop {
+        let message = tokio::select! {
+            changed = news.changed() => match changed {
+                Ok(()) => news.borrow_and_update().clone(),
+                Err(_) => return,
+            },
+            _ = alive.tick() => ViewNews::Alive,
+            said = socket.recv() => match said {
+                Some(Ok(Frame::Close(_)) | Err(_)) | None => return,
+                Some(Ok(_)) => continue,
+            },
+        };
+        let text = json!(message).to_string();
+        match timeout(DEAD, socket.send(Frame::Text(text))).await {
+            Ok(Ok(())) => {}
+            _ => return,
+        }
+    }
+}

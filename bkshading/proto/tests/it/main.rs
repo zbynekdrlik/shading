@@ -30,4 +30,5 @@ mod settings_98;
 mod skin_85;
 mod status_cameras_72;
 mod usage_43;
+mod view_82;
 mod ws_envelope;
