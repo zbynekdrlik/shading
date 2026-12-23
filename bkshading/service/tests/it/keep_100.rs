@@ -407,3 +407,76 @@ async fn a_restart_in_the_middle_of_a_restore_finishes_it() {
     again.run(6_000).await;
     assert!(again.tuned(), "{:?}", again.color());
 }
+
+#[tokio::test]
+async fn a_whole_look_sent_to_a_camera_that_just_went_off_does_not_cost_the_kept_one() {
+    let mut rig = Rig::new(ColorKeep::default()).await;
+    rig.tune();
+    rig.run(2_000).await;
+    *rig.relay.broken.lock().unwrap() = true;
+    let gamma = Wheel {
+        luma: -0.1,
+        ..Wheel::all(0.01)
+    };
+    let every = |v| Some(Wheel::all(v).into());
+    rig.press(ColorSet {
+        lift: every(0.01),
+        gamma: Some(gamma.into()),
+        gain: every(1.1),
+        offset: every(0.01),
+        saturation: Some(1.3),
+        hue: Some(0.1),
+        ..ColorSet::default()
+    })
+    .await;
+    *rig.relay.broken.lock().unwrap() = false;
+    rig.lose();
+    rig.run(QUIET_MS + SETTLE_MS + 2_000).await;
+    assert!(rig.tuned(), "{:?}", rig.color());
+}
+
+#[tokio::test]
+async fn a_part_the_relay_could_not_read_stays_in_the_look() {
+    let mut rig = Rig::new(ColorKeep::default()).await;
+    rig.tune();
+    rig.turn(|c| c.contrast.as_mut().unwrap().adjust = 1.22);
+    rig.run(2_000).await;
+    rig.lose();
+    rig.turn(|c| c.contrast = None);
+    rig.run(1_000).await;
+    let rest = Contrast {
+        adjust: 1.0,
+        pivot: 0.5,
+    };
+    rig.turn(|c| c.contrast = Some(rest));
+    rig.run(QUIET_MS + SETTLE_MS + 5_000).await;
+    assert!(rig.tuned(), "{:?}", rig.color());
+    assert_eq!(rig.color().contrast.unwrap().adjust, 1.22);
+}
+
+#[tokio::test]
+async fn a_reading_that_broke_off_after_the_start_is_not_the_look() {
+    let mut rig = Rig::new(ColorKeep::default()).await;
+    rig.tune();
+    rig.run(2_000).await;
+    // The first wheels are read anew, the rest is what the relay had before.
+    rig.turn(|c| c.gamma.as_mut().unwrap().luma = 0.0);
+    rig.run(9_000).await;
+    assert_eq!(rig.relay.written(), 0);
+    rig.lose();
+    rig.run(QUIET_MS + SETTLE_MS + 2_000).await;
+    assert!(rig.tuned(), "{:?}", rig.color());
+}
+
+#[tokio::test]
+async fn one_wheel_put_to_rest_outside_the_panel_is_the_look_after_a_while() {
+    let keep = ColorKeep::default();
+    let mut rig = Rig::new(keep.clone()).await;
+    rig.tune();
+    rig.run(2_000).await;
+    rig.turn(|c| c.gamma.as_mut().unwrap().luma = 0.0);
+    rig.run(QUIET_MS + 5_000).await;
+    assert_eq!(rig.relay.written(), 0);
+    let kept = keep.kept("cam1").unwrap().color;
+    assert_eq!(kept.gamma.unwrap().luma, Some(0.0));
+}
