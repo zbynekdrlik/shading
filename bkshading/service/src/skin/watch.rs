@@ -3,16 +3,18 @@
 //!
 //! The preview worker offers every raw frame ([`SkinWatch::look`]); it is measured only while a
 //! panel asks for that camera ([`SkinWatch::ask`]) and at most once in [`EVERY_MS`]. The network is
-//! loaded at the first measurement. All times are the previews' wall clock.
+//! loaded at the first measurement that needs it: a camera whose autofocus answers is read where
+//! that one sees the face ([`crate::skin::autofocus`]). All times are the previews' wall clock.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use bkshading_proto::grade::Picture;
-use bkshading_proto::skin::{SkinColor, SkinReading, SkinStatus, WhiteBalance};
+use bkshading_proto::skin::{FaceSource, SkinColor, SkinReading, SkinStatus, WhiteBalance};
 
 use crate::grade::picture;
 use crate::preview::frame::RawFrame;
+use crate::skin::autofocus::{Choice, Ear, Found, Heard};
 use crate::skin::detector::{Detector, Face, SAME};
 use crate::skin::measure::{median, read_skin};
 
@@ -45,6 +47,8 @@ pub type Outcome = Result<SkinReading, SkinStatus>;
 #[derive(Default)]
 struct Camera {
     asked_ms: Option<u64>,
+    /// When the questions that still go on began.
+    began_ms: u64,
     tried_ms: Option<u64>,
     outcomes: VecDeque<(u64, Outcome)>,
     /// The whole picture beside each outcome (shading#90).
@@ -55,9 +59,55 @@ struct Camera {
     settled_ms: u64,
     /// Grows with every restart: a measurement that began before one is dropped.
     round: u64,
+    /// The camera's autofocus, when it has one.
+    autofocus: Option<Ear>,
+    /// Whose faces the last measurement used, and when that was.
+    source: Option<(u64, FaceSource)>,
+}
+
+/// A measurement that is due.
+struct Due {
+    round: u64,
+    followed: Option<(Face, usize)>,
+    /// The faces, when autofocus gave them.
+    found: Option<Found>,
 }
 
 impl Camera {
+    /// Whether somebody asks for this camera's readings.
+    fn wanted(&mut self, now_ms: u64) -> bool {
+        // A question from before a step back of the clock moves to the new time, so the step never
+        // stretches the demand.
+        self.asked_ms = self.asked_ms.map(|at| at.min(now_ms));
+        self.asked_ms.is_some_and(|at| now_ms - at <= DEMAND_MS)
+    }
+
+    /// Whose faces are used now, with one log line per change; `None` = not known yet.
+    fn choose(&mut self, cam: &str, now_ms: u64) -> Option<Option<Found>> {
+        let (source, found, why) = match &self.autofocus {
+            None => (FaceSource::Own, None, None),
+            Some(ear) => match ear.choose(self.began_ms, now_ms) {
+                Choice::Wait => return None,
+                Choice::Autofocus(found) => (FaceSource::Autofocus, Some(found), None),
+                Choice::Own(why) => (FaceSource::Own, None, Some(why)),
+            },
+        };
+        if self.autofocus.is_some() && self.source.map(|s| s.1) != Some(source) {
+            match why {
+                None => tracing::info!(cam, "skin: autofocus gives the faces"),
+                Some(why) => {
+                    tracing::info!(
+                        cam,
+                        why,
+                        "skin: no faces from autofocus, looking for them here"
+                    )
+                }
+            }
+        }
+        self.source = Some((now_ms, source));
+        Some(found)
+    }
+
     fn restart(&mut self) {
         self.outcomes.clear();
         self.pictures.clear();
@@ -130,6 +180,9 @@ impl SkinWatch {
     pub fn ask(&self, cam: &str, balance: Option<WhiteBalance>, now_ms: u64) -> View {
         let mut cameras = self.lock();
         let c = cameras.entry(cam.to_string()).or_default();
+        if !c.wanted(now_ms) {
+            c.began_ms = now_ms;
+        }
         c.asked_ms = Some(now_ms);
         if c.balance != balance {
             // The old readings belong to the old white balance. One that only stopped being
@@ -162,15 +215,34 @@ impl SkinWatch {
         self.detector.get().is_some()
     }
 
-    /// Marks `cam` as being measured now, if it is due: the round and the followed face.
-    fn begin(&self, cam: &str, now_ms: u64) -> Option<(u64, Option<(Face, usize)>)> {
+    /// Whether somebody asks for `cam`'s readings.
+    pub fn wanted(&self, cam: &str, now_ms: u64) -> bool {
+        self.lock().get_mut(cam).is_some_and(|c| c.wanted(now_ms))
+    }
+
+    /// `cam` has an autofocus, whose answers come through [`Self::heard`].
+    pub fn listen(&self, cam: &str) {
+        self.lock().entry(cam.to_string()).or_default().autofocus = Some(Ear::default());
+    }
+
+    /// What `cam`'s autofocus said to the question of `asked_ms`.
+    pub fn heard(&self, cam: &str, asked_ms: u64, heard: Heard) {
+        if let Some(ear) = self.lock().get_mut(cam).and_then(|c| c.autofocus.as_mut()) {
+            ear.hear(asked_ms, heard);
+        }
+    }
+
+    /// Whose faces the last measurement of `cam` used; `None` when it was not measured lately.
+    pub fn source(&self, cam: &str, now_ms: u64) -> Option<FaceSource> {
+        let (at, source) = self.lock().get(cam)?.source?;
+        (at <= now_ms && now_ms - at <= WINDOW_MS).then_some(source)
+    }
+
+    /// Marks `cam` as being measured now, if it is due.
+    fn begin(&self, cam: &str, now_ms: u64) -> Option<Due> {
         let mut cameras = self.lock();
         let c = cameras.get_mut(cam)?;
-        // A question from before a step back of the clock moves to the new time, so the step never
-        // stretches the demand.
-        let asked = c.asked_ms?.min(now_ms);
-        c.asked_ms = Some(asked);
-        if now_ms - asked > DEMAND_MS {
+        if !c.wanted(now_ms) {
             return None;
         }
         // A settle time further ahead than it can be is one from before a step of the clock.
@@ -181,13 +253,18 @@ impl SkinWatch {
         if settling || recent {
             return None;
         }
+        let found = c.choose(cam, now_ms)?;
         c.tried_ms = Some(now_ms);
         c.forget_old(now_ms);
         // A face from a picture long ago says nothing about who is there now.
         if c.outcomes.iter().all(|o| o.1.is_err()) {
             c.face = None;
         }
-        Some((c.round, c.face))
+        Some(Due {
+            round: c.round,
+            followed: c.face,
+            found,
+        })
     }
 
     /// Something other than the white balance changed the picture of `cam`: the readings start
@@ -213,9 +290,14 @@ impl SkinWatch {
     /// The preview worker's raw frame of `cam`: measured when somebody asks and it is time, else
     /// nothing happens. Whether it was measured.
     pub fn look(&self, cam: &str, frame: &RawFrame, now_ms: u64) -> bool {
-        self.look_with(cam, now_ms, |followed| {
-            let faces = self.faces(frame);
-            let pick = faces.as_ref().ok().and_then(|f| follow(f, followed));
+        self.measure(cam, now_ms, |due| {
+            let (faces, locked, hidden) = match &due.found {
+                Some(_) if !frame.is_valid() => (Err(format!("invalid {frame:?}")), None, false),
+                Some(found) => (Ok(found.on(frame)), found.locked, found.hidden),
+                None => (self.faces(frame), None, false),
+            };
+            let seen = faces.as_ref().ok().filter(|_| !hidden);
+            let pick = seen.and_then(|f| follow(f, locked, due.followed.as_ref()));
             Seen {
                 skin: match (&faces, &pick) {
                     (Err(_), _) => Err(SkinStatus::Failed),
@@ -229,22 +311,26 @@ impl SkinWatch {
         })
     }
 
-    /// [`Self::look`] with the measurement given: when it is due, which readings count and whose
-    /// they are is decided here.
+    /// [`Self::look`] with the measurement given.
     pub fn look_with(
         &self,
         cam: &str,
         now_ms: u64,
         measure: impl FnOnce(Option<&(Face, usize)>) -> Seen,
     ) -> bool {
-        let Some((round, followed)) = self.begin(cam, now_ms) else {
+        self.measure(cam, now_ms, |due| measure(due.followed.as_ref()))
+    }
+
+    /// When a measurement is due, which readings count and whose they are is decided here.
+    fn measure(&self, cam: &str, now_ms: u64, measure: impl FnOnce(&Due) -> Seen) -> bool {
+        let Some(due) = self.begin(cam, now_ms) else {
             return false;
         };
         let started = std::time::Instant::now();
-        let seen = measure(followed.as_ref());
+        let seen = measure(&due);
         tracing::debug!(cam, skin = ?seen.skin, picture = ?seen.picture, took = ?started.elapsed(), "skin: measured");
         let mut cameras = self.lock();
-        let Some(c) = cameras.get_mut(cam).filter(|c| c.round == round) else {
+        let Some(c) = cameras.get_mut(cam).filter(|c| c.round == due.round) else {
             return true;
         };
         if let (Some((face, same)), Ok(faces)) = (seen.face, &seen.faces) {
@@ -288,11 +374,16 @@ struct Pick {
     same: bool,
 }
 
-/// The face to read: the followed one while its box overlaps, or while there was and is only one
-/// face (a person walks further than a box in a second); else the largest.
-fn follow(faces: &[Face], followed: Option<&(Face, usize)>) -> Option<Pick> {
+/// The face to read: the one autofocus is locked on. Without a lock the followed one while its box
+/// overlaps, or while there was and is only one face (a person walks further than a box in a
+/// second); else the largest. By the same rule a locked face is the person followed so far.
+fn follow(faces: &[Face], locked: Option<usize>, followed: Option<&(Face, usize)>) -> Option<Pick> {
+    let open = match locked {
+        Some(i) => faces.get(i..=i)?,
+        None => faces,
+    };
     if let Some((last, count)) = followed {
-        let nearest = faces
+        let nearest = open
             .iter()
             .max_by(|a, b| a.shared(last).total_cmp(&b.shared(last)))
             .filter(|f| f.shared(last) > SAME || (*count == 1 && faces.len() == 1));
@@ -304,7 +395,7 @@ fn follow(faces: &[Face], followed: Option<&(Face, usize)>) -> Option<Pick> {
         }
     }
     let area = |f: &Face| f.width * f.height;
-    let largest = faces.iter().max_by(|a, b| area(a).total_cmp(&area(b)))?;
+    let largest = open.iter().max_by(|a, b| area(a).total_cmp(&area(b)))?;
     Some(Pick {
         face: *largest,
         same: followed.is_none(),

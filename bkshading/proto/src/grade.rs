@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::skin::{SkinColor, SkinReading, SkinStatus};
+use crate::skin::{FaceSource, SkinColor, SkinReading, SkinStatus};
 
 /// What the grader may do on one camera.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -191,6 +191,9 @@ pub struct GradeReport {
     pub advice: Option<GradeAdvice>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reading: Option<SkinReading>,
+    /// Who found the face; `None` = nothing was measured in the last seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub faces: Option<FaceSource>,
     /// The skin the look asks for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<SkinReading>,

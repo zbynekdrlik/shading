@@ -1,8 +1,8 @@
 //! shading#85: the skin helper's wire shape as `docs/CONTRACT.md` writes it, and its colour maths.
 
 use bkshading_proto::skin::{
-    cb_cr_of, hue_past, SkinColor, SkinProposal, SkinReading, SkinReference, SkinReport,
-    SkinStatus, WhiteBalance,
+    cb_cr_of, hue_past, FaceSource, SkinColor, SkinProposal, SkinReading, SkinReference,
+    SkinReport, SkinStatus, WhiteBalance,
 };
 use serde_json::json;
 
@@ -34,6 +34,7 @@ fn the_report_has_the_contract_s_shape_and_leaves_out_what_it_does_not_know() {
             color,
             saved_at_ms: 7,
         }),
+        faces: Some(FaceSource::Autofocus),
     };
     let wire = json!({
         "status": "proposal",
@@ -41,6 +42,7 @@ fn the_report_has_the_contract_s_shape_and_leaves_out_what_it_does_not_know() {
         "target": {"hue": 140.5, "saturation": 0.25},
         "proposal": {"from": {"kelvin": 5600, "tint": 0}, "to": {"kelvin": 4700, "tint": 6}},
         "reference": {"camera": "cam1", "hue": 140.5, "saturation": 0.25, "savedAtMs": 7},
+        "faces": "autofocus",
     });
     assert_eq!(serde_json::to_value(&report).unwrap(), wire);
     assert_eq!(serde_json::from_value::<SkinReport>(wire).unwrap(), report);

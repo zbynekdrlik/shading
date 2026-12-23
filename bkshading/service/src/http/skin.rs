@@ -40,6 +40,7 @@ fn report(state: &AppState, id: &str, now: u64) -> SkinReport {
     };
     SkinReport {
         reference,
+        faces: state.previews.skin().source(id, now),
         ..report
     }
 }

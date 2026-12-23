@@ -139,6 +139,19 @@ pub struct SkinReference {
     pub saved_at_ms: u64,
 }
 
+/// Who found the face that was read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FaceSource {
+    /// The autofocus service on the camera.
+    Autofocus,
+    /// The shading service's own detector.
+    Own,
+    /// A word this reader does not know. Never sent.
+    #[serde(other)]
+    Unknown,
+}
+
 /// `GET /api/cameras/<id>/skin`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SkinReport {
@@ -152,6 +165,9 @@ pub struct SkinReport {
     pub proposal: Option<SkinProposal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference: Option<SkinReference>,
+    /// `None` = nothing was measured in the last seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub faces: Option<FaceSource>,
 }
 
 impl SkinReport {
@@ -163,6 +179,7 @@ impl SkinReport {
             target: None,
             proposal: None,
             reference: None,
+            faces: None,
         }
     }
 }
