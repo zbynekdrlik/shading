@@ -178,10 +178,8 @@ impl ColorLane {
 
 impl CameraSession {
     fn color_reader(&self, link: &Link) -> RestClient {
-        RestClient::new(
-            link.client.addr.clone(),
-            COLOR_READ_TIMEOUT.min(link.client.timeout),
-        )
+        link.client
+            .with_timeout(COLOR_READ_TIMEOUT.min(link.client.timeout))
     }
 
     /// The corrector's read, at the read floor or when it is [`ColorLane::stale`]. Skipped while a colour write holds the lane: the

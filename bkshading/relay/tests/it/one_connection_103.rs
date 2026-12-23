@@ -175,3 +175,14 @@ fn a_record_press_gets_its_own_connection_and_is_never_repeated_103() {
     assert!(ask(&c, "POST").is_err());
     assert_eq!(seen(&got), requests(&[(0, "GET"), (1, "POST")]));
 }
+
+#[test]
+fn clients_of_one_camera_share_its_connection_103() {
+    let (addr, got) = scripted(|_, _| Then::Keep);
+    let c = client(addr, 2000);
+    let quick = c.with_timeout(Duration::from_millis(300));
+    assert_eq!(quick.timeout.as_millis(), 300);
+    assert_eq!((ask(&c, "GET"), ask(&quick, "GET")), (Ok(200), Ok(200)));
+    assert_eq!(seen(&got), requests(&[(0, "GET"), (0, "GET")]));
+    assert_eq!(c.traffic(), (1, 2), "connections and requests");
+}

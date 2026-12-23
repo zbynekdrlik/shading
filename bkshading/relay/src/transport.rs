@@ -417,7 +417,7 @@ impl CameraSession {
                     );
                     *lock(&self.last_discovery) = None;
                     let link = Link { client, model };
-                    self.focus.set_camera(Some(addr));
+                    self.focus.set_camera(Some(&link.client));
                     *cached = Some(link.clone());
                     return Ok(link);
                 }
@@ -537,7 +537,8 @@ impl CameraSession {
         // Under the link lock, as in `link()`, so the two copies change in the same order.
         self.focus.set_camera(None);
         if let Some(l) = link.take() {
-            tracing::warn!(camera = %l.client.addr, model = %l.model, why, "camera link dropped; it is looked up again on the next read");
+            let (connections, requests) = l.client.traffic();
+            tracing::warn!(camera = %l.client.addr, model = %l.model, why, connections, requests, "camera link dropped; it is looked up again on the next read");
         }
     }
 

@@ -224,10 +224,9 @@ impl CameraSession {
         let Some(link) = lock(&self.link).clone() else {
             return;
         };
-        let client = RestClient::new(
-            link.client.addr.clone(),
-            COLOR_READ_TIMEOUT.min(link.client.timeout),
-        );
+        let client = link
+            .client
+            .with_timeout(COLOR_READ_TIMEOUT.min(link.client.timeout));
         let read = self.record.read_recording(&client, generation, now_ms);
         if !matches!(read, Err(RestError::Transport(_))) {
             // Kept in the memory; a failure is counted there.
@@ -364,7 +363,7 @@ impl CameraSession {
 
 /// The command itself: the POST, or the deprecated PUT where the firmware has no POST.
 fn send(client: &RestClient, press: RecordPress) -> Result<(), RestError> {
-    let patient = RestClient::new(client.addr.clone(), client.timeout.max(PRESS_TIMEOUT));
+    let patient = client.with_timeout(client.timeout.max(PRESS_TIMEOUT));
     let path = match press {
         RecordPress::Start => rest::RECORD,
         RecordPress::Stop => rest::RECORD_STOP,

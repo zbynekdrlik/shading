@@ -165,7 +165,7 @@ impl FocusLane {
     /// camera that serves neither is "not served". Blocking.
     fn get_assist(&self) -> AssistAnswer {
         let camera = self.camera()?;
-        let client = RestClient::new(camera.addr.clone(), self.timeout);
+        let client = camera.client.clone();
         let names = self.display_names(&camera, &client)?;
         let listed = names.is_some();
         let mut out = match names {

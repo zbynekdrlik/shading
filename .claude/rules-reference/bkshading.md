@@ -94,6 +94,10 @@ the camera's USB-C CDC-NCM link (since v0.2.0, shading#6; before that over USB-P
   path's no-client-crate rule, arm64 build stays light), `Connection: close`, one 1 s deadline per
   request, Content-Length / chunked / read-to-close bodies, 1 MB cap. A transport failure ends a
   read cycle (offline); a non-2xx or undecodable answer only leaves that endpoint `None`.
+- **One connection, used again** (shading#103, v0.2.54). A Pocket 4K's web server stopped after about
+  a million connections (12 a second for 22 h; the cause is a suspicion) and only its power switch
+  brought it back. Never make a second `RestClient::new` for a known camera: `with_timeout` shares
+  the pool. `connections` / `requests` in the read cycle's log line say how it goes.
 - **Field facts** (Blackmagic's `RESTAPIforBlackmagicCameras.pdf` + live cam5):
   - only `PUT lens/iris {"apertureStop": x}` moves the iris; `apertureNumber`/`normalised` writes
     answer 204 and do nothing. The camera snaps to the lens step; read back after ~1 s
