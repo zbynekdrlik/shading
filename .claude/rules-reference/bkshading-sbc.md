@@ -493,6 +493,11 @@ pripajat na shading bridge a nie bridge na shading pc".
   the value); one line per key. An invalid set is dropped whole with a WARNING per line; the id and the
   transport set stay. `--check`'s OK row names it (`the power machine: cam3-shading (10.77.9.197)` /
   `none (no BKSHADING_MACHINE_NAME line)`) and FAILs a bad set. Tests: `test_bkshading_sbc_machine_45.py`.
+- **The board's focus peer is the fifth kind (shading#94, v0.2.49).** `BKSHADING_FOCUS_PEER=<IPv4>` = the
+  cambox autofocus runs on, the one address besides the board that may use the relay's focus routes.
+  `--install` keeps a valid one, after the machine and before the transport lines; an invalid, empty or
+  repeated one is dropped with a WARNING (focus then only for the board itself), and `--check` FAILs it.
+  Tests: `test_bkshading_sbc_focus_peer_94.py`.
 - **Bluetooth on the board (issue 1556; settled with shading 14.12.2026).** The relay needs
   `bluetoothd` on the system D-Bus (its libdbus is vendored). `--install` installs `bluez` when
   `dpkg-query -W -f='${db:Status-Status}' bluez` is not `installed` (checked again after apt) and

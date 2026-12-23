@@ -34,8 +34,11 @@ let earlier = 0;
 const sentTo = async (request) => (await writes(request, "cam1")).slice(earlier);
 const program = (request, pgm) => request.post(`${STUBS.cam1}/__tally`, { data: { pgm } });
 
+/** Too blue for the portrait beyond doubt: at 3800 K its skin has just the look's strength of colour. */
+const BLUE = 3200;
+
 /** Both cameras with a relay at rest, cam1 with its corrector, cam2 in program. */
-async function ready(request, { raw = true, kelvin = 3800 } = {}) {
+async function ready(request, { raw = true, kelvin = BLUE } = {}) {
   await request.post(`${STUBS.cam1}/__state`, { data: { color: corrector(raw) } });
   await setBalance(request, "cam1", kelvin, 0);
   await program(request, 2);
@@ -93,20 +96,20 @@ test("a proposal says what it changes and why, one press writes it, undo gives i
   await status(page, "proposal");
   await expect(role(page, "skin-apply")).toBeHidden();
   await expect(role(page, "grade-headline")).toHaveText("Mám návrh.");
-  await expect(role(page, "grade-proposal")).toContainText("Farba pleti: Kelvin 3800 → ");
+  await expect(role(page, "grade-proposal")).toContainText(`Farba pleti: Kelvin ${BLUE} → `);
   await expect(role(page, "grade-proposal")).toContainText("sýtosť 1 → 1,1");
   await expect(button(page, "cam1")).toHaveText("Návrh");
   await page.screenshot({ path: info.outputPath("grade-propose.png") });
   expect(await sentTo(request)).toEqual([]);
 
   await role(page, "grade-apply").click();
-  await expect.poll(async () => (await relay(request, "cam1")).kelvin).toBeGreaterThan(3800);
+  await expect.poll(async () => (await relay(request, "cam1")).kelvin).toBeGreaterThan(BLUE);
   expect((await color(request, "cam1")).saturation).toBe(1.1);
   expect((await sentTo(request)).length).toBe(1);
   await expect(role(page, "grade-log")).toContainText("Použitý návrh.");
 
   await role(page, "grade-undo").click();
-  await expect.poll(async () => (await relay(request, "cam1")).kelvin).toBe(3800);
+  await expect.poll(async () => (await relay(request, "cam1")).kelvin).toBe(BLUE);
   expect((await color(request, "cam1")).saturation).toBe(1);
   await expect(role(page, "grade-undo")).toBeDisabled();
 
@@ -206,7 +209,7 @@ test("without Blackmagic RAW it says so and changes only the white balance, a lo
   await status(page, "proposal");
   await role(page, "grade-look-name").fill("Kázeň");
   await role(page, "grade-look-save").click();
-  await expect(role(page, "grade-look").locator("option")).toHaveText(["Filmový teplý", "Prirodzený", "Kázeň"]);
+  await expect(role(page, "grade-look").locator("option")).toHaveText(["Živý prenos", "Filmový teplý", "Prirodzený", "Kázeň"]);
   await role(page, "grade-look").selectOption("Kázeň");
   await role(page, "grade-strength").fill("100");
   await status(page, "in-look");
@@ -217,7 +220,7 @@ test("without Blackmagic RAW it says so and changes only the white balance, a lo
   await expect(role(page, "grade-apply")).toBeDisabled();
 
   await role(page, "grade-look-delete").click();
-  await expect(role(page, "grade-look").locator("option")).toHaveText(["Filmový teplý", "Prirodzený"]);
+  await expect(role(page, "grade-look").locator("option")).toHaveText(["Živý prenos", "Filmový teplý", "Prirodzený"]);
   await expect(role(page, "grade-look")).toHaveValue("film-warm");
 
   // A camera that went away can still be read about and switched off.

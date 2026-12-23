@@ -8,6 +8,7 @@ const fs = require("fs");
 const path = require("path");
 const { test, expect } = require("@playwright/test");
 const {
+  STUB,
   PANEL,
   consoleGate,
   neutraliseServiceWorker,
@@ -29,6 +30,27 @@ test("the rebuilt panel shows the service's version, console clean (version-on-d
   const svc = await (await page.request.get("/api/version")).json();
   await expect(page.locator('[data-role="version"]')).toHaveText(`v${svc.version}`, { timeout: 15000 });
   await expect(page.locator('[data-role="conn"]')).toHaveText("spojené");
+  gate.assertClean();
+});
+
+// The owner, 23.12.2026: the shader has nothing to do with the recording, Companion drives it (#87).
+test("a camera that records shows nothing about it on the panel (shading#87)", async ({ page }) => {
+  const gate = consoleGate(page);
+  const recording = { state: "recording", card: { name: "Karta A", remainingSeconds: 300 } };
+  await page.request.post(`${STUB}/__state`, { data: { recording } });
+  try {
+    const heard = async () => {
+      const got = await (await page.request.get(`${PANEL}api/cameras`)).json();
+      return (got.cameras ?? got).some((c) => c.state?.recording?.state === "recording");
+    };
+    await expect.poll(heard, { timeout: 15000 }).toBeTruthy();
+    await page.goto(PANEL);
+    await expect(page.locator('[data-role="aperture-inc"]')).toBeEnabled({ timeout: 15000 });
+    await expect(page.locator("body")).not.toContainText(/nahráva|Karta A/i);
+    await expect(page.locator('[data-role^="record"]')).toHaveCount(0);
+  } finally {
+    await page.request.post(`${STUB}/__state`, { data: { recording: null } });
+  }
   gate.assertClean();
 });
 

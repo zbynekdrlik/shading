@@ -43,8 +43,9 @@ fn a_drag_up_adds_red_and_keeps_the_average() {
     let set = drag(WheelKind::Lift, &Wheel::all(0.0), 0.0, -0.5);
     assert_eq!(set.luma, None, "the brightness belongs to the slider");
     let w = wheel_after(Wheel::all(0.0), set);
-    assert!(close(w.red, 0.25), "{w:?}");
-    assert!(close(w.green, -0.125) && close(w.blue, -0.125));
+    // Half a radius of the hand is a quarter of the wheel, and that is a fine change.
+    assert!(close(w.red, 0.025), "{w:?}");
+    assert!((w.green + 0.0125).abs() < 0.001 && close(w.green, w.blue));
     // Green is lower left, blue lower right.
     let left = drag(WheelKind::Gain, &Wheel::all(1.0), -0.5, 0.3);
     assert!(left.green > left.red && left.green > left.blue, "{left:?}");
@@ -53,12 +54,12 @@ fn a_drag_up_adds_red_and_keeps_the_average() {
 }
 
 #[test]
-fn the_point_follows_the_hand_and_stops_at_the_rim() {
+fn the_point_goes_half_as_far_as_the_hand_and_stops_at_the_rim() {
     let start = Wheel::all(1.0);
     let w = wheel_after(start, drag(WheelKind::Gain, &start, 0.3, -0.4));
     let (left, top) = point_place(WheelKind::Gain, &w);
     assert!(
-        (left - 65.0).abs() < 0.1 && (top - 30.0).abs() < 0.1,
+        (left - 57.5).abs() < 0.3 && (top - 40.0).abs() < 0.3,
         "{left} {top}"
     );
     // A second drag goes on from there.
@@ -67,7 +68,35 @@ fn the_point_follows_the_hand_and_stops_at_the_rim() {
     assert!((left - 50.0).abs() < 0.1 && (top - 50.0).abs() < 0.1);
     let far = wheel_after(start, drag(WheelKind::Gain, &start, 5.0, 0.0));
     let (left, _) = point_place(WheelKind::Gain, &far);
-    assert!((left - 100.0).abs() < 0.1);
+    assert!((left - 100.0).abs() < 0.3);
+}
+
+/// The owner, 23.12.2026: a gentle move made an extreme change. On cam5 0.07 of gamma is 6 % of the
+/// picture's brightness, and an approved look lives below 0.05.
+#[test]
+fn a_small_move_of_the_hand_is_a_small_change() {
+    for kind in WheelKind::ALL {
+        let start = Wheel::all(kind.neutral());
+        let w = wheel_after(start, drag(kind, &start, 0.0, -0.1));
+        let moved = w.red - start.red;
+        assert!(moved > 0.0 && moved <= 0.011, "{kind:?} {moved}");
+        let (lo, hi) = luma_span(kind);
+        assert!(hi - lo <= 1.0, "{kind:?}");
+    }
+}
+
+#[test]
+fn a_value_beyond_the_rim_is_not_pulled_in_by_a_touch() {
+    let start = Wheel {
+        red: 0.6,
+        green: -0.3,
+        blue: -0.3,
+        luma: 0.0,
+    };
+    let w = wheel_after(start, drag(WheelKind::Lift, &start, 0.01, 0.0));
+    assert!((w.red - 0.6).abs() < 0.002, "{w:?}");
+    let back = wheel_after(start, drag(WheelKind::Lift, &start, 0.0, 1.0));
+    assert!(back.red < 0.56 && back.red > 0.5, "{back:?}");
 }
 
 #[test]

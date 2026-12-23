@@ -82,6 +82,12 @@ struct Args {
     #[arg(long, env = "BKSHADING_MACHINE_ADDRESSES")]
     machine_addresses: Option<String>,
 
+    /// The one IPv4 address besides this box itself that may use `/api/focus` and
+    /// `/api/focus-assist` (shading#94): the cambox autofocus runs on while the relay runs on the
+    /// Orange. Unset or not a rig address: this box only. Also read from `BKSHADING_FOCUS_PEER`.
+    #[arg(long, env = "BKSHADING_FOCUS_PEER")]
+    focus_peer: Option<String>,
+
     /// Where a handheld keeps its on/off (`PUT /api/state`, shading#54), written in a rw window
     /// of the read-only root. A cambox is never switchable.
     #[arg(long, default_value = bkshading_relay::power::RELAY_STATE_FILE)]
@@ -288,12 +294,15 @@ async fn main() -> Result<()> {
         tokio::spawn(register::run(target, id, addr.port(), move || p.is_on()));
     }
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    let mut api = http::RelayApi::new(backend).with_power(power).with_rig(rig);
+    let mut api = http::RelayApi::new(backend)
+        .with_power(power)
+        .with_rig(rig)
+        .with_focus_peer(http::focus::focus_peer(args.focus_peer.as_deref()));
     if let Some(admin) = admin {
         api = api.with_admin(admin);
     }
     // ConnectInfo: `PUT /api/state` logs its caller (shading#54), and `/api/focus` answers only
-    // this box itself, so without it every focus request is refused (shading#74).
+    // this box itself and the focus peer, so without it every focus request is refused (shading#74).
     axum::serve(
         listener,
         api.router()

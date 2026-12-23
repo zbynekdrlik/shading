@@ -97,7 +97,7 @@ pub fn health_of(problems: &[String]) -> Health {
 
 /// One address of the machine: a dotted IPv4, neither loopback nor link-local (§2 leaves them
 /// out). Pure.
-pub fn rig_address(raw: &str) -> Result<String, String> {
+pub fn rig_ipv4(raw: &str) -> Result<Ipv4Addr, String> {
     let ip: Ipv4Addr = raw
         .trim()
         .parse()
@@ -107,7 +107,12 @@ pub fn rig_address(raw: &str) -> Result<String, String> {
             "{ip} is loopback, link-local or unspecified, not a rig address"
         ));
     }
-    Ok(ip.to_string())
+    Ok(ip)
+}
+
+/// [`rig_ipv4`] as text. Pure.
+pub fn rig_address(raw: &str) -> Result<String, String> {
+    rig_ipv4(raw).map(|ip| ip.to_string())
 }
 
 /// A [`Machine`] from a name and its addresses: the name trimmed and non-empty, every address a

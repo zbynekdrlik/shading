@@ -34,6 +34,7 @@ mod rig_status_54;
 mod service;
 mod shutter_alert_47;
 mod skin_85;
+mod skin_autofocus_90;
 mod skin_pictures;
 mod skin_watch_85;
 mod status_address_28;

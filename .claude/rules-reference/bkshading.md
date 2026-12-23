@@ -219,7 +219,7 @@ the camera's USB-C CDC-NCM link (since v0.2.0, shading#6; before that over USB-P
   relay does not use are not declared, so one odd value cannot fail a whole endpoint.
 
 ## Focus for autofocus: `PUT` / `GET /api/focus` (shading#74, v0.2.40)
-autofocus runs on the relay's own box and corrects focus up to ~10x/s; the contract (shape,
+autofocus runs on the relay's own box, or on the cambox (#94), up to ~10x/s; the contract (shape,
 statuses) is in `docs/CONTRACT.md`.
 - `transport/focus.rs` `FocusLane` (routes: `http/focus.rs`). **It must never wait on a lock held
   across camera IO:** not `SetQueue` (an iris press), not `read_cache` (a read cycle), not the `link`
@@ -234,15 +234,15 @@ statuses) is in `docs/CONTRACT.md`.
 - `GET /api/focus-assist` (`transport/focus/assist.rs`): peaking per display, polled ~2/s, because the
   cameraman's peaking button switches autofocus. The display list hangs on the lane's known camera
   (`Known.displays`, a `OnceLock` behind an `Arc`), so a newly found camera starts without one and a
-  read begun on the old camera cannot fill it. Only a list that names a display is kept. A failed display goes
-  into `unread`, never `false`: with the button's logic a false "off" would start autofocus.
+  read begun on the old camera cannot fill it. Kept: a list with a name, or "none served" (#94). A failed display goes
+  into `unread` (no list: `"*"`), never `false`: with the button's logic a false "off" would start autofocus.
   `focalLength` (v0.2.41, `lens/zoom`, last request) is only a help: any failure is `null`, never an error.
   `offSpeed` (v0.2.42, #77, `system/format offSpeedEnabled`, the HFR button) the same; both go through `read_help`.
 - Never put focus into `SetRequest`. The old "a focus write during a take is unsafe" (issue 1238) had
   no technical reason behind it: it was a precaution against moving a live focus by accident.
-- The loopback check needs `ConnectInfo`: a router served without
+- The peer check (loopback or `BKSHADING_FOCUS_PEER`) needs `ConnectInfo`: a router served without
   `into_make_service_with_connect_info` answers every focus request 403.
-- Tests `relay/tests/it/focus_74.rs`: the fake camera's `hold` (`"PUT /lens/focus"`) answers only when
+- Tests `relay/tests/it/focus_74.rs` (and `focus_94.rs`): the fake camera's `hold` (`"PUT /lens/focus"`) answers only when
   the test releases it, and one poll of a `put()` future = "it waits in the lane now"; with
   `with_rest_timeout` / `with_focus_limits` no test depends on a runner's speed. The log levels are
   pinned in `relay/tests/focus_log_74.rs` (its own binary with ONE global subscriber, because the
@@ -677,6 +677,8 @@ Bluetooth app was not connected (owner 16.12.2026) - never offer those as causes
     the SAME session; a display name is percent-encoded), the BLE case in
     `relay/tests/it/ble_live_camera_45.rs`, `service/tests/it/lut_alert_47.rs`, two `alerts.spec.js` tests
     (the stub STATE carries `lut` HDMI on, `e2e-config.toml` expects it).
+- An f-number that moves with `focalMm` (same read or the next one) is the zoom, not a hand: re-based
+  quietly (shading#97, v0.2.50).
 - Tests: `relay/tests/it/outside_change_46.rs` (fake camera; a 1 ms read floor makes every
   `read_state` real; the fake applies a PUT only AFTER its `put_delay`, so an in-flight read needs
   TWO PUTs -- iso fast, kelvin delayed -- and an unsettled read-back needs `iris_latency`; each
@@ -999,8 +1001,9 @@ goes onto one camera, all, or the cameras selected on the cards, each camera get
   the picture: look at `color.active`.
 - The switch of the codec disturbs the HDMI output for a few frames, so it is only ever the
   operator's own press (`POST …/raw-codec`), never a side effect of a colour write.
-- The panel's wheel spans are narrower than the camera's ranges (`panel/src/behave/color.rs`); a
-  value set beyond them elsewhere shows at the rim and a drag starts from there.
+- The panel's wheels are deliberately slow (owner, 23.12.2026): a rim of 0.1 or 0.2, the point at half
+  the pace of the hand (`panel/src/behave/color.rs`). A value beyond the rim shows at the rim and a drag
+  goes on from the value itself. Extremes go in as typed numbers.
 - E2E `wheels.spec.js` runs on the presets instance (:8775); the stub serves `color` only after a
   test puts it in with `/__state`, so the other specs have no "Farby" button.
 
@@ -1017,7 +1020,7 @@ goes onto one camera, all, or the cameras selected on the cards, each camera get
   Film + the HDMI LUT on cam5; another LUT needs a new measurement if proposals crawl or overshoot.
 - The measurement runs in the preview worker's own thread on the frame before the JPEG. The open
   sheet's GET is the demand: a new reader of that route makes the service measure. Frames need a
-  preview viewer as well (shading#19); alone the route answers `no-picture`.
+  preview viewer as well (shading#19); alone the route answers `no-picture`. With `autofocus` in the config the faces come from there (`skin/autofocus.rs`, #90); before autofocus 0.9.4 its answer has no `held` (a remembered place is read as a face) and no `ageMs` (stopped pictures read as an empty stage). The square in the sheet (`face`, additive) is the last measurement's, up to a second behind the picture.
 - Never commit a frame of the rig with a person: the repo is public. Fixtures are NASA portraits.
 - E2E `skin.spec.js` (:8777, stubs :8776 and :8789) runs a second binary built with
   `--no-default-features` (`BKSHADING_PICTURE_BIN`), whose `ndi_preview = "picture:<file>"` shows a
@@ -1026,12 +1029,18 @@ goes onto one camera, all, or the cameras selected on the cards, each camera get
   then build the default one for `BKSHADING_BIN`.
 
 ## Automatic grader (shading#90, v0.2.46)
-- **The corrector's answer is ASSUMED** (`grade/control.rs`, `mod assumed`): brightness of the face
-  per gamma, black per lift. Kelvin and tint are measured (`skin/propose.rs`). After the measurement
-  on cam5 replace the two numbers there; the simulations in `tests/grade_90.rs` hold for half to
-  twice the assumed answer.
-- The skin "120-124 / 0.14 / 0.58" of 22.12.2026 was read at 4500 K with neutral wheels, so it is the
-  look `natural`, not `film-warm`: that one's skin (124.5 / 0.175) is computed from it.
+- **The corrector's answer is measured on cam5 only** (`grade/control.rs`, `mod answer`, tables on
+  shading#90). Another camera, LUT or codec may answer differently: the simulations in
+  `tests/it/grade_90.rs` hold for half to twice of it.
+- A look's skin, brightness and black must be READ in that look with a person before the camera. The
+  first `film-warm` had a computed one (0.175 for a real 0.215): the grader went past the good picture
+  and stopped with `not-helping`.
+- Trying a new grader on the live camera without a deploy: run a second service on dev1 with only that
+  camera in its config (port 8779, `address` = the relay itself, the strih's tally url). `PUT /api/looks`
+  answers `no-reading` until somebody also fetches `preview.jpg`.
+- People differ in HUE (a child stood 10 degrees from the adult on cam5, 23.12.2026): with the look's own
+  tint the hue stays the person's up to `PERSON_HUE`; kelvin follows the strength of the colour. So a
+  tint turned wrong is brought back to the look's own, never to one person's skin.
 - One face cannot tell a person's own colour from a wrong kelvin (see the skin helper), so the
   protection is the narrow range around the look (`MIRED_LIMIT`), not a better reading.
 - `ON_AIR.mired` 3.4 = one 50 K step from 3850 K up. A larger one breaks the Lab test on bright white
@@ -2708,6 +2717,7 @@ cert info, token file, TlsState, start), acme.rs (+ acme/double.rs, acme/tests.r
   one venue the other's receivers search. They are not dead: never delete them.
 
 ## Recording on the cameras' cards (shading#87, v0.2.48)
+- The panel shows NOTHING about recording (owner, 23.12.2026): only the API, for Companion.
 - Known only from cam5's swagger and answers without a card (22.12.2026). NOT seen on a real camera: a start
   over REST at all, how long `recording` lags behind it (the relay allows 3 s), whether HDMI stays
   undisturbed, `workingset` with a card in it, how a full card reads, a 6K's firmware 8.6.

@@ -31,7 +31,7 @@ use bkshading_proto::grade::{
     GradeEvent, GradeMode, GradeRefusal, GradeReport, GradeStatus, Picture,
 };
 use bkshading_proto::rig::PowerState;
-use bkshading_proto::skin::{SkinColor, SkinReading};
+use bkshading_proto::skin::{FaceSource, SkinColor, SkinReading};
 use bkshading_proto::wire::{RelayState, SetRequest};
 use serde_json::{json, Value};
 
@@ -383,6 +383,8 @@ async fn automatic_writes_small_steps_of_white_balance_and_the_corrector_and_log
     // With no tally the camera counts as on air, and the panel says that nobody knows.
     let report = rig.report().await;
     assert!(report.on_air.is_none() && report.corrector == Some(true));
+    let faces = bkshading::grade::run::report(&rig.state, "cam1", rig.now).faces;
+    assert_eq!(faces, Some(FaceSource::Own));
     assert_eq!(report.status, GradeStatus::Correcting);
     let steps: Vec<_> = report
         .log
@@ -879,7 +881,7 @@ async fn the_routes_refuse_with_a_word() {
     rig.watched(7).await;
     let path = "/api/looks/Ve%C4%8Der";
     let (_, looks) = rig.call("PUT", path, json!({ "camera": "cam1" })).await;
-    assert_eq!(looks["looks"][2]["name"], "Večer", "{looks}");
+    assert_eq!(looks["looks"][3]["name"], "Večer", "{looks}");
     let look = rig.state.grade.store.doc().look("Večer").unwrap();
     assert_eq!((look.balance.kelvin, look.skin), (4500, rig.skin));
     rig.set(json!({ "look": "Večer" })).await;
@@ -890,7 +892,7 @@ async fn the_routes_refuse_with_a_word() {
         .call("DELETE", path, json!({ "camera": "cam1" }))
         .await
         .1;
-    assert_eq!(gone["looks"].as_array().unwrap().len(), 2, "{gone}");
+    assert_eq!(gone["looks"].as_array().unwrap().len(), 3, "{gone}");
     let report = rig.report().await;
     assert_eq!(
         (report.mode, report.look.as_str()),
@@ -1025,8 +1027,8 @@ async fn a_press_writes_only_the_proposal_that_was_on_the_screen() {
     rig.watched(12).await;
     let shown = rig.report().await.proposal;
     let body = json!({ "confirm": true, "proposal": shown });
-    // While the question waited, another person came.
-    rig.skin.color.hue = 122.0;
+    // While the question waited, the light changed.
+    rig.skin.color.saturation = 0.17;
     rig.watched(45).await;
     assert_ne!(rig.report().await.proposal, shown);
     let path = "/api/cameras/cam1/grade/apply";

@@ -10,7 +10,6 @@ use crate::components::color::ColorWheels;
 use crate::components::control_info::ControlInfo;
 use crate::components::header::Header;
 use crate::components::presets::Presets;
-use crate::components::record::RecordStrip;
 use crate::components::skin::SkinHelper;
 use crate::store::{conn, look_io, net, Store};
 
@@ -54,11 +53,7 @@ pub fn App() -> impl IntoView {
 
     view! {
         <div class="app" class:with-colors=move || store.sheet_open() data-testid="app" data-arrange=move || store.arrange.with(|a| a.is_on()).to_string()>
-            // shading#87: the recording strip stays in sight with the bar when the cards scroll.
-            <div class="top">
-                <Header />
-                <RecordStrip />
-            </div>
+            <Header />
             <div
                 id="conn-banner"
                 class="banner"

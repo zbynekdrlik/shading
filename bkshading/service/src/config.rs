@@ -263,6 +263,11 @@ pub struct CameraConfig {
     /// else no alert. After loading it holds the EFFECTIVE table.
     #[serde(default)]
     pub expected_display_lut: Option<BTreeMap<String, bool>>,
+    /// The autofocus service of this camera (shading#90), `http://<host>:<port>`: the skin helper and
+    /// the grader take the faces from it. Never derived from `address`: a wireless camera's relay
+    /// runs on another machine. Absent = the service looks for the faces itself.
+    #[serde(default)]
+    pub autofocus: Option<String>,
 }
 
 impl ServiceConfig {
@@ -348,6 +353,12 @@ impl ServiceConfig {
                     cam.id
                 );
             }
+            if let Some(url) = cam.autofocus.as_deref().filter(|u| !is_base_url(u)) {
+                anyhow::bail!(
+                    "camera '{}' autofocus {url:?} must be http://<host>:<port>",
+                    cam.id
+                );
+            }
             if cam.visiting && crate::registry::registered_id(&cam.address).is_none() {
                 anyhow::bail!(
                     "camera '{}' is visiting = true but its address '{}' is not register:<id> \
@@ -382,6 +393,16 @@ impl ServiceConfig {
             panels: Vec::new(),
         }
     }
+}
+
+/// Whether `url` is `http://<host>:<port>` and nothing more.
+fn is_base_url(url: &str) -> bool {
+    reqwest::Url::parse(url).is_ok_and(|u| {
+        let user = u.username().is_empty() && u.password().is_none();
+        let bare = u.path() == "/" && u.query().is_none() && u.fragment().is_none();
+        let port = u.port().is_some() && url.trim() == url;
+        u.scheme() == "http" && u.host().is_some() && port && user && bare
+    })
 }
 
 /// shading#47: a display name is the camera's (`HDMI`, `LCD`, `ble`): never empty, never two that

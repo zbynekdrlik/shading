@@ -28,6 +28,10 @@
 # /etc/mediabox/machine.json names one (relay/src/main.rs, relay/src/power.rs `machine_from_env`; live on
 # cam3-shading 18.12.2026). --install keeps a valid set (the relay's own rule, bkshading_sbc_relay_env_machine_problem)
 # and drops an invalid or repeated one with a WARNING; the id and the transport lines are judged apart.
+# A fifth kind (shading#94): `BKSHADING_FOCUS_PEER=<IPv4>`, the one address besides the board itself that may
+# use the relay's focus routes (the camera's cambox, where autofocus runs). --install keeps a valid one (the
+# relay's own rule, `rig_ipv4`); an invalid or repeated one is dropped with a WARNING, and focus is then
+# answered only for the board itself.
 
 # bkshading_sbc_relay_env_is_relay_line LINE -> rc 0 when LINE carries one of the relay's own keys, whatever
 # its value (the key = the text before the first `=`, trimmed: the relay's own reading of the file).
@@ -217,8 +221,41 @@ bkshading_sbc_relay_env_machine_words() {
   fi
 }
 
+# bkshading_sbc_relay_env_is_focus_line LINE -> rc 0 when LINE carries the focus peer key
+# (`BKSHADING_FOCUS_PEER`, the key read like bkshading_sbc_relay_env_is_relay_line), whatever its value.
+bkshading_sbc_relay_env_is_focus_line() {
+  [ "$(bkshading_sbc_trim "${1%%=*}")" = BKSHADING_FOCUS_PEER ]
+}
+
+# bkshading_sbc_relay_env_focus_problem FOCUS_LINES -> the first reason the board's focus peer lines (one
+# per line, as found) are not a valid set, or nothing (rc 0) when they are (none, or one valid line); rc 1
+# with the reason. The line must be exactly `BKSHADING_FOCUS_PEER=<IPv4>`: no quotes, no blanks. Pure.
+bkshading_sbc_relay_env_focus_problem() {
+  [ -n "$1" ] || return 0
+  if [ "$(printf '%s\n' "$1" | wc -l)" -gt 1 ]; then
+    printf 'BKSHADING_FOCUS_PEER twice (one line per key)\n'
+    return 1
+  fi
+  case "$1" in
+    BKSHADING_FOCUS_PEER=*) bkshading_sbc_rig_address_ok "${1#BKSHADING_FOCUS_PEER=}" && return 0 ;;
+  esac
+  printf "'%s' is malformed (the focus peer is one dotted-quad IPv4, never loopback, link-local or 0.0.0.0)\n" "$1"
+  return 1
+}
+
+# bkshading_sbc_relay_env_focus_words FOCUS_LINES -> who may use the focus routes, for an OK row: the
+# address of a valid line, or `the board itself only (no BKSHADING_FOCUS_PEER line)`. Pure.
+bkshading_sbc_relay_env_focus_words() {
+  if [ -z "$1" ]; then
+    printf '%s\n' 'the board itself only (no BKSHADING_FOCUS_PEER line)'
+  else
+    printf 'the board itself and %s (BKSHADING_FOCUS_PEER)\n' "${1#BKSHADING_FOCUS_PEER=}"
+  fi
+}
+
 # bkshading_sbc_relay_env_split TEXT -> TEXT's lines, each prefixed `relay|` (one of the relay's keys),
-# `id|` (the board's relay id), `machine|` (the board's power machine) or `cbx|` (any other line:
+# `id|` (the board's relay id), `machine|` (the board's power machine), `focus|` (the board's focus peer)
+# or `cbx|` (any other line:
 # camera-box's, or one nobody owns), in file order. Pure.
 bkshading_sbc_relay_env_split() {
   local line
@@ -229,6 +266,8 @@ bkshading_sbc_relay_env_split() {
       printf 'id|%s\n' "$line"
     elif bkshading_sbc_relay_env_is_machine_line "$line"; then
       printf 'machine|%s\n' "$line"
+    elif bkshading_sbc_relay_env_is_focus_line "$line"; then
+      printf 'focus|%s\n' "$line"
     else
       printf 'cbx|%s\n' "$line"
     fi
@@ -267,7 +306,7 @@ bkshading_sbc_relay_env_problem() {
 }
 
 # bkshading_sbc_relay_env_lines PREFIX SPLIT -> the lines of SPLIT (bkshading_sbc_relay_env_split output)
-# that carry PREFIX (`relay`, `id`, `machine` or `cbx`), the prefix removed. Pure.
+# that carry PREFIX (`relay`, `id`, `machine`, `focus` or `cbx`), the prefix removed. Pure.
 bkshading_sbc_relay_env_lines() {
   local line
   while IFS= read -r line; do
@@ -299,16 +338,19 @@ bkshading_sbc_relay_env_words() {
 }
 
 # bkshading_sbc_relay_env_install PATH -> write PATH = camera-box's lines + the board's relay id line, its
-# power-machine lines (name, then addresses) and the relay's own lines found in the current PATH, each
-# kept when valid (temp file + rename, 0644): each set is judged apart, a bad one never drops another. An invalid set and every line
-# that is none of the three kinds is dropped, each named on stderr. rc 1 on a write failure.
+# power-machine lines (name, then addresses), its focus peer line and the relay's own lines found in the
+# current PATH, each kept when valid (temp file + rename, 0644): each set is judged apart, a bad one never
+# drops another. An invalid set and every line that is none of these kinds is dropped, each named on
+# stderr. rc 1 on a write failure.
 bkshading_sbc_relay_env_install() {
-  local path="$1" old="" split relay id machine foreign why line kept="" kept_id="" kept_machine=""
+  local path="$1" old="" split relay id machine focus foreign why line
+  local kept="" kept_id="" kept_machine="" kept_focus=""
   [ ! -r "$path" ] || old="$(<"$path")"
   split="$(bkshading_sbc_relay_env_split "$old")"
   relay="$(bkshading_sbc_relay_env_lines relay "$split")"
   id="$(bkshading_sbc_relay_env_lines id "$split")"
   machine="$(bkshading_sbc_relay_env_lines machine "$split")"
+  focus="$(bkshading_sbc_relay_env_lines focus "$split")"
   foreign="$(bkshading_sbc_relay_env_foreign_lines "$(bkshading_sbc_relay_env_lines cbx "$split")")"
   while IFS= read -r line; do
     [ -z "$line" ] || echo "  NOTE: dropped a line of $path that is not camera-box's or the relay's: '$line'" >&2
@@ -329,6 +371,14 @@ bkshading_sbc_relay_env_install() {
       echo "  WARNING: dropped '$line' (write valid BKSHADING_MACHINE_NAME / BKSHADING_MACHINE_ADDRESSES lines back by hand if the board needs them)" >&2
     done <<<"$machine"
   fi
+  if why="$(bkshading_sbc_relay_env_focus_problem "$focus")"; then
+    kept_focus="$focus"
+  else
+    echo "  WARNING: $path: $why -- dropped the focus peer, the relay answers focus only for the board itself after the reboot" >&2
+    while IFS= read -r line; do
+      echo "  WARNING: dropped '$line' (write a valid BKSHADING_FOCUS_PEER line back by hand if autofocus runs on another box)" >&2
+    done <<<"$focus"
+  fi
   if why="$(bkshading_sbc_relay_env_problem "$relay")"; then
     kept="$relay"
   else
@@ -340,17 +390,18 @@ bkshading_sbc_relay_env_install() {
   mkdir -p "$(dirname "$path")" || return 1
   { bkshading_sbc_relay_env_text && { [ -z "$kept_id" ] || printf '%s\n' "$kept_id"; } \
     && { [ -z "$kept_machine" ] || printf '%s\n' "$kept_machine"; } \
+    && { [ -z "$kept_focus" ] || printf '%s\n' "$kept_focus"; } \
     && { [ -z "$kept" ] || printf '%s\n' "$kept"; }; } >"$path.new" \
     && chmod 0644 "$path.new" && mv -f "$path.new" "$path" \
     || { rm -f "$path.new"; echo "ERROR: could not write $path" >&2; return 1; }
-  echo "  wrote $path (the relay registers with $(bkshading_sbc_register_url) as $(bkshading_sbc_relay_env_id_words "$kept_id"); the power machine: $(bkshading_sbc_relay_env_machine_words "$kept_machine"); the relay's own lines: $(bkshading_sbc_relay_env_words "$kept"))"
+  echo "  wrote $path (the relay registers with $(bkshading_sbc_register_url) as $(bkshading_sbc_relay_env_id_words "$kept_id"); the power machine: $(bkshading_sbc_relay_env_machine_words "$kept_machine"); focus for: $(bkshading_sbc_relay_env_focus_words "$kept_focus"); the relay's own lines: $(bkshading_sbc_relay_env_words "$kept"))"
 }
 
-# bkshading_sbc_relay_env_check PATH -> one OK row (naming the relay id, the power machine and the relay's own lines), or a
-# FAIL row per gap on stderr; rc 1 on any FAIL. camera-box's lines are graded byte for byte, the id and the
-# relay's lines against the contract.
+# bkshading_sbc_relay_env_check PATH -> one OK row (naming the relay id, the power machine, the focus peer and the relay's
+# own lines), or a FAIL row per gap on stderr; rc 1 on any FAIL. camera-box's lines are graded byte for byte,
+# the others against the contract.
 bkshading_sbc_relay_env_check() {
-  local path="$1" text split cbx relay id machine foreign why line fail=0
+  local path="$1" text split cbx relay id machine focus foreign why line fail=0
   if [ ! -r "$path" ]; then
     echo "FAIL: $path missing or differs (the relay would not announce itself to the shading service) -- re-run --install" >&2
     return 1
@@ -361,6 +412,7 @@ bkshading_sbc_relay_env_check() {
   relay="$(bkshading_sbc_relay_env_lines relay "$split")"
   id="$(bkshading_sbc_relay_env_lines id "$split")"
   machine="$(bkshading_sbc_relay_env_lines machine "$split")"
+  focus="$(bkshading_sbc_relay_env_lines focus "$split")"
   if [ "$cbx" != "$(bkshading_sbc_relay_env_text)" ]; then
     echo "FAIL: $path missing or differs (the relay would not announce itself to the shading service) -- re-run --install" >&2
     foreign="$(bkshading_sbc_relay_env_foreign_lines "$cbx")"
@@ -377,12 +429,16 @@ bkshading_sbc_relay_env_check() {
     echo "FAIL: $path: the power machine: $why -- fix the lines by hand, or re-run --install (drops them: no machine from relay.env)" >&2
     fail=1
   fi
+  if ! why="$(bkshading_sbc_relay_env_focus_problem "$focus")"; then
+    echo "FAIL: $path: the focus peer: $why -- fix the line by hand, or re-run --install (drops it: focus only for the board itself)" >&2
+    fail=1
+  fi
   if ! why="$(bkshading_sbc_relay_env_problem "$relay")"; then
     echo "FAIL: $path: the relay's own lines: $why -- switch the transport again from the shading panel, or re-run --install (drops them: USB-C)" >&2
     fail=1
   fi
   [ "$fail" = 0 ] || return 1
-  echo "OK: $path registers the relay with $(bkshading_sbc_register_url) as $(bkshading_sbc_relay_env_id_words "$id"); the power machine: $(bkshading_sbc_relay_env_machine_words "$machine"); the relay's own lines: $(bkshading_sbc_relay_env_words "$relay")"
+  echo "OK: $path registers the relay with $(bkshading_sbc_register_url) as $(bkshading_sbc_relay_env_id_words "$id"); the power machine: $(bkshading_sbc_relay_env_machine_words "$machine"); focus for: $(bkshading_sbc_relay_env_focus_words "$focus"); the relay's own lines: $(bkshading_sbc_relay_env_words "$relay")"
 }
 
 # --- bluetoothd on the board + the bond on the read-only root (issue 1556) ---

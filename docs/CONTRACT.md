@@ -49,6 +49,8 @@ floor camera-box's own CI builds had. A box with an older glibc cannot run them.
   - `CAMERA_BOX_CAPTURE_FPS` — the box's grab rate, reported to the service.
   - `BKSHADING_RELAY_MIN_READ_INTERVAL_MS` — tunes the camera read floor (default 10 000 ms; it
     can never be switched off).
+  - `BKSHADING_FOCUS_PEER` — optional, since v0.2.49 (`--focus-peer`, shading#94): the one IPv4
+    address besides the box itself that may use the focus routes (below).
   - `BKSHADING_CAMERA` — optional fixed camera address `host[:port]` (`--camera`); unset = find
     the camera on its `cdc_ncm` link (below).
 - **Bluetooth LE transport (since v0.2.20, shading#45, additive; owner exception 14.12.2026: the
@@ -202,7 +204,7 @@ UseDomains=no
 | `transports/0/record` | `{recording}` | read right before a switch to Blackmagic RAW (v0.2.44, shading#83), and at the read floor (v0.2.48, shading#87); `POST` without a body starts a recording, `PUT {recording}` only where the POST answers 404 or 405 (v0.2.48) | — |
 | `transports/0/stop` | no body | `POST` stops the recording (v0.2.48, shading#87) | — |
 | `media/workingset` | `{workingset: [null \| {activeDisk, volume, deviceName, remainingRecordTime, remainingSpace, totalSpace}]}` | read only, with the recording state (v0.2.48, shading#87) | — |
-| `monitoring/display` | `{displays: [name]}` | read only: once per camera link for the displays whose LUT state is read (v0.2.31, shading#47), and once more, repeated until it names a display, for `GET /api/focus-assist` (v0.2.40, shading#74) | — |
+| `monitoring/display` | `{displays: [name]}` | read only: once per camera link for the displays whose LUT state is read (v0.2.31, shading#47), and once more, repeated until it names a display or is not served, for `GET /api/focus-assist` (v0.2.40, shading#74) | — |
 | `monitoring/{display}/focusAssist` | `{enabled}` | read only, and only for `GET /api/focus-assist` (v0.2.40, shading#74); the name percent-encoded | — |
 | `monitoring/{display}/displayLUT` | `{enabled}` | read only (v0.2.31, shading#47): whether the display LUT is applied on that output; the name percent-encoded | — |
 | `presets/active` | — | NOT read since v0.2.32: a preset is not a LUT (owner 16.12.2026, shading#47). v0.2.31 read it | — |
@@ -478,10 +480,18 @@ UseDomains=no
     come: read an unknown one as "not done".
   - A start waits up to 2 s for a codec or frame-rate change under way, and none begins during a start.
     A stop waits for neither. The codec switch stays refused while the camera records.
-- **Focus for autofocus on the same box: `PUT` / `GET /api/focus`, `GET /api/focus-assist` (since
+- **Focus for autofocus: `PUT` / `GET /api/focus`, `GET /api/focus-assist` (since
   v0.2.40, shading#74, additive).** Agreed with autofocus. autofocus sets only focus, shading everything else.
-  - **Loopback only.** Any other client gets 403, because the relay's API has no login on the rig
-    LAN.
+  - **Only for the box itself (loopback) and one allowed address.** Any other client gets 403,
+    because the relay's API has no login on the rig LAN.
+    - The allowed address (since v0.2.49, additive, shading#94) is `BKSHADING_FOCUS_PEER` in
+      relay.env: on a wireless camera autofocus runs on the cambox and the relay on the Orange.
+      One IPv4 address, not loopback, link-local or 0.0.0.0. Not set or empty, or not such an address
+      (one WARN, the relay still starts) = the box itself only.
+    - It is compared with the peer of the connection. No header counts, so a client behind a
+      proxy or NAT is the proxy.
+    - shading's Orange install keeps a valid line and its `--check` shows it. A provisioning check
+      that grades relay.env byte for byte must accept it.
   - `PUT /api/focus {"normalised": x}`, `x` a number from 0 to 1. The relay sends it to the camera
     (`PUT lens/focus`) and answers as soon as the camera does: no settle wait, no read-back.
     - 200 `{"superseded": false, "normalised": x, "waitedMs": a, "cameraMs": b}`: sent. `waitedMs` =
@@ -504,6 +514,13 @@ UseDomains=no
     300 ms for the list) to answer; a client needs a longer timeout than that. A request that joins
     a running read can get a value read before it, up to one whole answer time old. The
     relay never writes focus assist.
+    - **A camera without a display list** (404/501 for `monitoring/display`: the Pocket 6K)
+      answers 200 `{"displays": {}, "unread": ["*"], "focalLength": 24, "offSpeed": false}` since
+      v0.2.49 (additive, shading#94; 501 before). **`"*"` = no display could be read: its focus
+      assist is not known, never "off".** The missing list is asked for once while the camera is
+      known. `focalLength` and `offSpeed` are as below, so both can be `null` when the camera
+      does not answer; 501 only when it serves neither of them. Any other failure of the list is
+      502 as before.
     - `focalLength` (since v0.2.41, additive): the current focal length in whole mm from
       `lens/zoom`, read after the displays (up to 300 ms more). `null` = not known this time (not
       served, no answer, no usable number), never a zoom change; it never fails the answer and is
@@ -522,11 +539,11 @@ UseDomains=no
 
 | Status | Meaning |
 |---|---|
-| 403 | the client is not this box itself |
+| 403 | the client is neither this box itself nor the allowed address |
 | 422 | `normalised` is missing, not a number or outside 0..1, or the body is not JSON or over 1 KiB |
-| 501 | the relay drives its camera over Bluetooth; for focus-assist also a camera that does not serve it (404/501 for the display list or for every display) |
+| 501 | the relay drives its camera over Bluetooth; for focus-assist also a camera that does not serve it (404/501 for every display it lists, or for the display list, `lens/zoom` and `system/format` together) |
 | 503 | nothing was sent: no camera is known (yet), the value waited over 300 ms, or the relay is switched off |
-| 502 | the camera refused or did not answer within 300 ms; for focus-assist: no display could be read |
+| 502 | the camera refused or did not answer within 300 ms; for focus-assist: the display list or every display in it could not be read |
 | 500 | the relay itself failed |
 
   - After a 502 "no answer" the camera may still have taken the value.
@@ -536,7 +553,8 @@ UseDomains=no
     camera, at `GET /api/detect`, or at a shading write.
   - `PUT /api/params` still has no focus field, and `params.focusNorm` in `GET /api/state` keeps the
     read floor.
-  - Journal: one WARN when commands, reads or focus-assist reads start failing and one INFO
+  - Journal: one WARN when commands, reads or focus-assist reads start failing (a camera without a
+    display list is no failure: one INFO when it is found) and one INFO
     when they work again, plus one INFO
     summary per minute of use: counts of commands and reads, and the median and maximum `cameraMs`
     and `waitedMs` of the commands that were sent. Failed and dropped commands are only counted,
@@ -678,6 +696,18 @@ UseDomains=no
   is ignored; the service logs `shutter check: expected 1/N` or `off` per camera at start.
   `CameraView.state.outsideChanges` is the relay's field (shading#46) passed through; the panel
   shows the newest one in the card with its age (`pred 3 min`).
+- **Service config `autofocus` (since v0.2.49, shading#90, optional, additive).** In a `[[camera]]` block:
+  `autofocus = "http://cam5.lan:8797"`, the autofocus service of THAT camera, `http://<host>:<port>` and
+  nothing more (another scheme, a path or a password is refused at load, `--check-config` reports it). The
+  skin helper and the grader then take the faces from its `GET /api/faces?always=true`, asked about twice a
+  second and only while they measure that camera; so long the finding runs there also while autofocus is
+  switched off. Absent, or while it is silent, does not look (no pictures, a fixed area) or is not
+  understood = the service looks for the faces itself, as before.
+  - **camera-box:** the strih seed (`strih_bkshading_config_text`) adds the key for each camera whose box
+    runs autofocus (today cam5). The host is the box that grabs the camera's video. It is NOT derived from
+    `address`: a wireless camera's relay runs on another machine. An older service ignores the key.
+    autofocus must be 0.9.4 or newer: an older one does not say that a square is only the place where the
+    face was a moment ago, so the colour could be read from the backdrop.
 - **Service config `expected_display_lut` (v0.2.31, shading#47, optional, additive).** Whether the
   display LUT must be on or off, per display the camera names: `expected_display_lut = { HDMI =
   true }` in a `[[camera]]` block, or top-level (before the first table) as the venue-wide table;
@@ -867,7 +897,12 @@ UseDomains=no
   every existing route keeps its shape, the relay is not involved.
   - `GET /api/cameras/<id>/skin` -> `{status, reading?: {hue, saturation, brightness}, target?:
     {hue, saturation}, proposal?: {from: {kelvin, tint}, to: {kelvin, tint}}, reference?: {camera,
-    hue, saturation, savedAtMs}}`. `status`: `no-picture`, `no-face`, `face-too-small`, `too-dark`,
+    hue, saturation, savedAtMs}, faces?: "autofocus"|"own", face?: {x, y, width, height}}`. `faces`
+    (since v0.2.49, shading#90, additive) = who found the face, the camera's autofocus or the service itself;
+    absent when nothing was measured in the last seconds. `face` (since v0.2.49, additive) = where the face
+    of the last measurement is, also when its skin could not be read: the top left corner and the size in
+    parts of the picture, 0 to 1, cut at its edges; absent without a face,
+    or when nothing was measured for 4 s. `status`: `no-picture`, `no-face`, `face-too-small`, `too-dark`,
     `overexposed`, `coloured-light`, `measuring`, `good`, `proposal` (the only one with a
     `proposal`), `no-white-balance`, `at-limit`, `failed`. `hue` is in degrees on the Rec.709
     vectorscope, `saturation` the distance from grey over the luma. **The question itself is the
@@ -892,7 +927,8 @@ UseDomains=no
   - `GET /api/cameras/<id>/grade` -> `{mode: "off"|"propose"|"auto", look, strength: 0..100, status,
     onAir: true|false|null, corrector: true|false|null, advice?: "more-light"|"less-light"|"clipped", reading?,
     target?: {hue, saturation, brightness}, picture?, proposal?: [{key, from, to}], undo?: [...],
-    pausedBy?: [key], log: [{atMs, event, onAir, changes?}]}`. `status`: `off`, `in-look`,
+    pausedBy?: [key], log: [{atMs, event, onAir, changes?}], faces?: "autofocus"|"own", face?}`. `faces` and `face`
+    as with the skin helper (since v0.2.49). `status`: `off`, `in-look`,
     `correcting`, `proposal`, `at-limit`, `not-helping`, `paused`, `measuring`, `changing`,
     `no-picture`, `no-face`, `face-too-small`, `too-dark`, `overexposed`, `coloured-light`,
     `camera-offline`, `no-white-balance`, `write-failed`, `service-off`, `no-look`, `failed`. `key`:
@@ -912,7 +948,8 @@ UseDomains=no
   - `GET /api/grade` -> `{cameras: {<id>: {mode, status}}}`, only those not `off`.
   - `GET /api/looks`, `PUT /api/looks/<name> {"camera": <id>}`, `DELETE /api/looks/<name>` ->
     `{looks: [{name, builtin, camera?, savedAtMs?}]}`. `DELETE` with `{"camera": <id>}` moves that camera
-    to `film-warm` first; a look another graded camera uses is `in-use`. `film-warm` and `natural` are built in.
+    to `film-warm` first; a look another graded camera uses is `in-use`. `film-warm`, `natural` and (since v0.2.49)
+    `live` are built in.
   - A refusal is 200 `{"error": <word>}`: `malformed`, `unknown-look`, `no-preview`, `on-air`,
     `maybe-on-air`, `nothing-to-do`, `not-written`, `no-reading`, `coloured-light`, `no-values`,
     `invalid-name`, `full`, `in-use`, `unknown-camera` (in a body), `too-large`; an unknown camera in

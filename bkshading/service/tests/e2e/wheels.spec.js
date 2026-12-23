@@ -80,20 +80,20 @@ test("a wheel drag writes at most ten a second, the last value last, and the cam
   }
   await page.mouse.up();
   const took = Date.now() - t0;
-  // Half a radius up: red to 0.25 (the mouse lands on whole pixels), the average of the three kept.
-  await expect.poll(() => rgb(page, "lift")).toMatch(/^R 0,2[45]\d · G -0,12\d · B -0,12\d$/);
+  // Half a radius of the hand up is a quarter of the wheel: red to 0.025, the average kept.
+  await expect.poll(() => rgb(page, "lift")).toMatch(/^R 0,02[456] · G -0,01[23] · B -0,01[23]$/);
   await expect
-    .poll(async () => Math.abs((await colorWrites(request, "cam4", from)).at(-1).lift.red - 0.25))
-    .toBeLessThan(0.004);
+    .poll(async () => Math.abs((await colorWrites(request, "cam4", from)).at(-1).lift.red - 0.025))
+    .toBeLessThan(0.002);
   const writes = await colorWrites(request, "cam4", from);
   expect(writes.length).toBeGreaterThan(3);
   expect(writes.length).toBeLessThanOrEqual(Math.ceil(took / 100) + 2);
   for (const w of writes) expect(Object.keys(w)).toEqual(["lift"]);
-  // The point followed the hand and stays there after the next polls.
+  // The point went half as far as the hand and stays there after the next polls.
   await page.waitForTimeout(4500);
-  await expect.poll(() => rgb(page, "lift")).toMatch(/^R 0,2[45]\d · G -0,12\d · B -0,12\d$/);
+  await expect.poll(() => rgb(page, "lift")).toMatch(/^R 0,02[456] · G -0,01[23] · B -0,01[23]$/);
   const p = await role(page, "color-lift-point").boundingBox();
-  expect(Math.abs(p.y + p.height / 2 - (g.y - g.r * 0.5))).toBeLessThan(3);
+  expect(Math.abs(p.y + p.height / 2 - (g.y - g.r * 0.25))).toBeLessThan(3);
 
   // A touch alone changes nothing.
   const still = await count(request, "cam4");
@@ -103,9 +103,9 @@ test("a wheel drag writes at most ten a second, the last value last, and the cam
   expect(await count(request, "cam4")).toBe(still);
 
   // The luma slider, the knobs, the keyboard.
-  await role(page, "color-gain-luma").fill("2.5");
-  await expect.poll(async () => (await colorWrites(request, "cam4")).at(-1)).toEqual({ gain: { luma: 2.5 } });
-  await expect(role(page, "color-gain-luma-val")).toHaveValue("2,500");
+  await role(page, "color-gain-luma").fill("1.25");
+  await expect.poll(async () => (await colorWrites(request, "cam4")).at(-1)).toEqual({ gain: { luma: 1.25 } });
+  await expect(role(page, "color-gain-luma-val")).toHaveValue("1,250");
   await role(page, "color-contrast").fill("1.8");
   await expect.poll(async () => (await colorWrites(request, "cam4")).at(-1)).toEqual({ contrast: { adjust: 1.8 } });
   await role(page, "color-saturation").fill("0.5");
@@ -115,7 +115,7 @@ test("a wheel drag writes at most ten a second, the last value last, and the cam
   await role(page, "color-gamma-wheel").press("ArrowUp");
   await expect
     .poll(async () => (await colorWrites(request, "cam4")).at(-1))
-    .toEqual({ gamma: { red: 0.02, green: -0.01, blue: -0.01 } });
+    .toEqual({ gamma: { red: 0.002, green: -0.001, blue: -0.001 } });
 
   // Every control of the sheet is its own in the usage log.
   const bad = await page.evaluate(() => {
@@ -131,7 +131,7 @@ test("a wheel drag writes at most ten a second, the last value last, and the cam
   // One wheel's reset leaves the others; the reset of all clears them.
   await role(page, "color-lift-reset").click();
   await expect.poll(() => rgb(page, "lift")).toMatch("R 0,000 · G 0,000 · B 0,000");
-  await expect(role(page, "color-gain-luma-val")).toHaveValue("2,500");
+  await expect(role(page, "color-gain-luma-val")).toHaveValue("1,250");
   await expect.poll(async () => (await colorWrites(request, "cam4")).at(-1)).toEqual({ lift: wheel(0) });
   await role(page, "color-reset-all").click();
   await expect(role(page, "color-gain-luma-val")).toHaveValue("1,000");
@@ -156,10 +156,10 @@ test("the last value of a drag is written even when the wheels are closed at onc
   await page.keyboard.press("Escape");
   await expect(role(page, "colors")).toHaveCount(0);
   await expect(farby(page, "cam4")).toBeFocused();
-  // The mouse lands on whole pixels: 0.4 of the radius up is red 0.2 to about a pixel (0.006).
+  // 0.4 of the radius up is a fifth of the wheel: red 0.02.
   await expect
-    .poll(async () => Math.abs(((await colorWrites(request, "cam4")).at(-1)?.offset?.red ?? 9) - 0.2))
-    .toBeLessThan(0.01);
+    .poll(async () => Math.abs(((await colorWrites(request, "cam4")).at(-1)?.offset?.red ?? 9) - 0.02))
+    .toBeLessThan(0.002);
   const { offset } = (await colorWrites(request, "cam4")).at(-1);
   expect(offset.green).toBe(offset.blue);
   expect(offset.green).toBeLessThan(0);
@@ -169,9 +169,9 @@ test("the last value of a drag is written even when the wheels are closed at onc
 test("a value set elsewhere shows while another control is in use, and a touch alone leaves a value beyond the rim, console clean (shading#83)", async ({ page, request }) => {
   const gate = consoleGate(page);
   await open(page, "cam4");
-  await role(page, "color-gain-luma").fill("2.5");
-  await expect(role(page, "color-gain-luma-val")).toHaveValue("2,500");
-  await expect.poll(async () => (await colorWrites(request, "cam4")).at(-1)).toEqual({ gain: { luma: 2.5 } });
+  await role(page, "color-gain-luma").fill("1.25");
+  await expect(role(page, "color-gain-luma-val")).toHaveValue("1,250");
+  await expect.poll(async () => (await colorWrites(request, "cam4")).at(-1)).toEqual({ gain: { luma: 1.25 } });
   await page.waitForTimeout(500);
   // Another device sets the gain and the lift (beyond the wheel's rim) while this one drags the
   // hue, whose writes keep the shown values held.
@@ -261,7 +261,7 @@ test("a value the camera did not take is named and goes back; an offline camera 
   const gate = consoleGate(page);
   await open(page, "cam4");
   await request.post(`${STUBS.cam4}/__write`, { data: { refuse: true, reason: "camera-kept-value" } });
-  await role(page, "color-gain-luma").fill("3");
+  await role(page, "color-gain-luma").fill("1.4");
   await expect(role(page, "colors-trouble")).toHaveText("Kamera zápis prijala, ale ponechala si pôvodnú hodnotu");
   await expect(role(page, "color-gain-luma-val")).toHaveValue("1,000");
 
@@ -614,7 +614,7 @@ test("on a phone the wheels fit without sideways scrolling and no notice moves t
   await expect(role(page, "codec-notice")).toHaveText("Kamera pri tomto rozlíšení a snímkovaní Blackmagic RAW neponúka.");
   expect(await top()).toEqual(start);
   await request.post(`${STUBS.cam1}/__write`, { data: { refuse: true, reason: "camera-kept-value" } });
-  await role(page, "color-gain-luma").fill("3");
+  await role(page, "color-gain-luma").fill("1.4");
   await expect(role(page, "colors-trouble")).not.toHaveText("");
   expect(await top()).toEqual(start);
   await request.post(`${STUBS.cam1}/__write`, { data: { refuse: false } });
