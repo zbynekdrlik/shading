@@ -24,7 +24,8 @@ bind = "0.0.0.0:8770"
 # 1/100 at both venues). Without it (and without a camera's own `expected_shutter`) the camera is
 # not checked, and `GET /api/status` reports health `warn` naming it (v0.2.30). A camera
 # that reads another shutter gets a red alert on the panel and one WARN line in the service log.
-# A camera's own `expected_shutter = N` in its [[camera]] block wins over this one. This line
+# A camera's own `expected_shutter = N` in its [[camera]] block wins over this one, and so does a
+# value chosen in the panel's settings (v0.2.51, stored by the service, no restart). This line
 # must stay ABOVE the first table: below `[preview]` or `[tally]` it belongs to that table and
 # is ignored. The service logs `shutter check: expected 1/N` or `off` per camera at start.
 expected_shutter = 100

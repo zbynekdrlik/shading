@@ -8,6 +8,7 @@ use std::collections::HashSet;
 use bkshading::aggregator::camera_view;
 use bkshading::config::ServiceConfig;
 use bkshading::monitor::shutter_alert_transitions;
+use bkshading::settings::SettingsStore;
 use bkshading_proto::wire::{shutter_mismatch, RelayState};
 
 fn config(text: &str) -> ServiceConfig {
@@ -44,14 +45,19 @@ fn the_expected_shutter_is_per_camera_and_optional_47() {
 }
 
 #[test]
-fn a_venue_wide_expected_shutter_fills_cameras_without_their_own_47() {
+fn a_venue_wide_expected_shutter_applies_to_cameras_without_their_own_47() {
     let cfg = config(&format!("expected_shutter = 50\n{TWO_CAMS}"));
     assert_eq!(
         cfg.cameras[0].expected_shutter,
         Some(100),
         "the camera's own wins"
     );
-    assert_eq!(cfg.cameras[1].expected_shutter, Some(50));
+    // shading#98: the loader keeps the two apart, the settings put them together.
+    assert_eq!(cfg.cameras[1].expected_shutter, None);
+    assert_eq!(
+        SettingsStore::open(None, &cfg).expected_shutters(),
+        [("cam6".into(), Some(100)), ("cam7".into(), Some(50))]
+    );
 }
 
 #[test]

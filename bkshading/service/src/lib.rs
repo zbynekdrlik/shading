@@ -20,6 +20,7 @@ pub mod presets;
 pub mod preview;
 pub mod record;
 pub mod registry;
+pub mod settings;
 pub mod skin;
 pub mod tally;
 pub mod tls;

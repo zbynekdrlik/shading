@@ -28,6 +28,7 @@ use crate::power::ServicePower;
 use crate::preview::store::{wall_clock_ms, PreviewStore};
 use crate::record::{Learn, Moment, RecordBook};
 use crate::registry::RelayRegistry;
+use crate::settings::SettingsStore;
 use crate::tally::{apply_tally, TallyState};
 
 /// Pure assembly of a [`CameraView`] from a camera's config and its (optional) relay state.
@@ -72,7 +73,8 @@ pub fn camera_view(
     let has_preview = cam.ndi_preview.is_some();
     // shading#14: whether the panel can control this camera, and why not.
     let control = control_status(state.as_ref());
-    // shading#47: the camera's read shutter against the one the config expects.
+    // shading#47: the camera's read shutter against its own expected one; the venue's comes with
+    // `SettingsStore::apply` before the view is published.
     let read_shutter = state.as_ref().and_then(|s| s.params.shutter);
     let shutter_mismatch = shutter_mismatch(cam.expected_shutter, read_shutter);
     // shading#47: the camera's display LUT state against the one the config expects.
@@ -246,6 +248,8 @@ pub struct Aggregator {
     power: Arc<ServicePower>,
     /// Which cameras should record on their cards, and since when they do (shading#87).
     record: Arc<RecordBook>,
+    /// The venue's settings (shading#98): the shutter each camera is checked against.
+    settings: SettingsStore,
 }
 
 impl Aggregator {
@@ -278,6 +282,7 @@ impl Aggregator {
             tls: Arc::new(Mutex::new(None)),
             power: Arc::new(ServicePower::default()),
             record: Arc::new(RecordBook::default()),
+            settings: SettingsStore::default(),
         })
     }
 
@@ -295,6 +300,24 @@ impl Aggregator {
 
     pub fn record(&self) -> &Arc<RecordBook> {
         &self.record
+    }
+
+    /// This aggregator with the venue's settings (shading#98).
+    pub fn with_settings(mut self, settings: SettingsStore) -> Self {
+        self.settings = settings;
+        self
+    }
+
+    pub fn settings(&self) -> &SettingsStore {
+        &self.settings
+    }
+
+    /// The last step of every view before it is published: what the service itself holds against
+    /// it now (the expected shutter, the recordings). A snapshot polled before a change of the
+    /// settings is judged by the new ones.
+    fn judge(&self, agg: &mut Aggregate, learn: Learn<'_>) {
+        self.settings.apply(agg);
+        self.record.apply(agg, Moment::now(), learn);
     }
 
     pub(crate) fn write_client(&self) -> &reqwest::Client {
@@ -337,16 +360,17 @@ impl Aggregator {
             }
             let merged = merge_fresher(current, snapshot, polled_from, &self.last_writes());
             let mut next = apply_tally(&merged, self.tally().as_ref());
-            self.record.apply(&mut next, Moment::now(), Learn::All);
+            self.judge(&mut next, Learn::All);
             *current = Arc::new(next);
         });
     }
 
-    /// Shows what the service itself knows about the recordings now (shading#87): a press began.
+    /// Publishes the current view judged anew, no relay polled: a recording press began
+    /// (shading#87), the settings changed (shading#98).
     pub fn republish(&self, live_tx: &watch::Sender<Arc<Aggregate>>) {
         live_tx.send_modify(|current| {
             let mut next = Aggregate::clone(current);
-            self.record.apply(&mut next, Moment::now(), Learn::Nobody);
+            self.judge(&mut next, Learn::Nobody);
             *current = Arc::new(next);
         });
     }
@@ -374,7 +398,7 @@ impl Aggregator {
                 ),
                 _ => (Aggregate::clone(current), Learn::Nobody),
             };
-            self.record.apply(&mut next, Moment::now(), learn);
+            self.judge(&mut next, learn);
             *current = Arc::new(next);
         });
     }
@@ -397,8 +421,7 @@ impl Aggregator {
                 return;
             }
             let mut next = aggregate_with_camera_update(current, cam, relay_state);
-            self.record
-                .apply(&mut next, Moment::now(), Learn::One(&cam.id));
+            self.judge(&mut next, Learn::One(&cam.id));
             *current = Arc::new(next);
         });
     }
@@ -510,7 +533,7 @@ impl Aggregator {
             off,
         };
         let mut agg = apply_tally(&agg, self.tally().as_ref());
-        self.record.apply(&mut agg, Moment::now(), Learn::Nobody);
+        self.judge(&mut agg, Learn::Nobody);
         (agg, polled_from)
     }
 

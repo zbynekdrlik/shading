@@ -94,6 +94,12 @@ struct Args {
     #[arg(long, value_name = "FILE")]
     record_file: Option<PathBuf>,
 
+    /// The venue's settings chosen in the panel (shading#98, JSON). Default:
+    /// `bkshading-settings.json` next to `--layout-file`, else next to `--config`; with none of the
+    /// three they live in memory only.
+    #[arg(long, value_name = "FILE")]
+    settings_file: Option<PathBuf>,
+
     /// mediabox's machine identity file (shading#54): when it is there it names the machine in
     /// `GET /api/status`; else the config's `[machine]` table.
     #[arg(long, value_name = "FILE", default_value = bkshading_proto::rig::MACHINE_FILE)]
@@ -102,7 +108,7 @@ struct Args {
     /// Load this config file, print `ok: <N> cameras` and exit 0, or exit non-zero naming the
     /// file and the reason. Starts nothing and binds no port: camera-box runs it from the pinned
     /// release on its generated strih seed (shading#1, docs/CONTRACT.md).
-    #[arg(long, value_name = "FILE", conflicts_with_all = ["config", "bind", "layout_file", "state_file", "usage_file", "presets_file", "skin_file", "grade_file", "chart_file", "record_file"])]
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["config", "bind", "layout_file", "state_file", "usage_file", "presets_file", "skin_file", "grade_file", "chart_file", "record_file", "settings_file"])]
     check_config: Option<PathBuf>,
 }
 
@@ -159,10 +165,20 @@ async fn main() -> Result<()> {
             args.config.as_deref(),
         ),
     ));
+    // shading#98: the venue's settings chosen in the panel, before the first snapshot too.
+    let settings = bkshading::settings::SettingsStore::open(
+        bkshading::settings::settings_path(
+            args.settings_file.as_deref(),
+            args.layout_file.as_deref(),
+            args.config.as_deref(),
+        ),
+        &config,
+    );
     let agg = Arc::new(
         Aggregator::with_registry(VERSION, registry.clone())?
             .with_power(power.clone())
-            .with_record(record),
+            .with_record(record)
+            .with_settings(settings),
     );
     // shading#41: the HTTPS state exists before the first snapshot, so every push (the first
     // included) carries `tls`; its listener starts below, once the router exists.
@@ -209,11 +225,14 @@ async fn main() -> Result<()> {
         None => tracing::info!("tally: off (no [tally] url in the config)"),
     }
     // shading#47: the expected shutter each camera is checked against (absent = no check).
-    for cam in &config.cameras {
-        match cam.expected_shutter {
-            Some(s) => tracing::info!(camera = %cam.id, "shutter check: expected 1/{s}"),
-            None => tracing::warn!(camera = %cam.id, "shutter check: off (no expected_shutter)"),
+    for (id, expected) in agg.settings().expected_shutters() {
+        match expected {
+            Some(s) => tracing::info!(camera = %id, "shutter check: expected 1/{s}"),
+            None => tracing::warn!(camera = %id, source = ?agg.settings().current().source,
+                "shutter check: off (no expected_shutter)"),
         }
+    }
+    for cam in &config.cameras {
         // shading#47: absent = a /api/status problem + WARN; a deliberate `{}` = off by choice.
         match cam.expected_display_lut.as_ref() {
             Some(t) if !t.is_empty() => {
