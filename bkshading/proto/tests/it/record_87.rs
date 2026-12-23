@@ -25,6 +25,27 @@ fn a_camera_without_a_card_answers_only_empty_slots() {
 }
 
 #[test]
+fn a_6k_without_a_card_fills_its_slots_with_zeros() {
+    // Read on cam3's 6K, 23.12.2026.
+    let empty = |index: i64| {
+        json!({
+            "activeDisk": false, "clipCount": 0, "deviceName": "", "index": index,
+            "remainingRecordTime": 0, "remainingSpace": 0, "totalSpace": 0
+        })
+    };
+    let v = json!({ "size": 3, "workingset": [empty(0), empty(1), empty(2)] });
+    assert_eq!(read(v), Cards::NoCard);
+
+    // Beside a card they are no card either.
+    let v = json!({ "size": 2, "workingset": [empty(0), slot(false, 900, 9)] });
+    let Cards::In { card, all_full } = read(v) else {
+        panic!("a card is in")
+    };
+    assert_eq!(card.name.as_deref(), Some("CAM5"));
+    assert!(!all_full);
+}
+
+#[test]
 fn an_answer_without_a_slot_list_is_no_missing_card() {
     assert_eq!(read(json!({})), Cards::Unknown);
     assert_eq!(read(json!({ "size": 0, "workingset": [] })), Cards::Unknown);
