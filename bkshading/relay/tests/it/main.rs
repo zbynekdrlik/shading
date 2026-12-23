@@ -22,6 +22,7 @@ mod lens_memory_6;
 mod lut_47;
 mod not_applied_reason_17;
 mod offline_reason_14;
+mod one_connection_103;
 mod outside_change_46;
 mod record_87;
 mod register_808;

@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use bkshading_proto::rest::{Focus, FOCUS};
 use tokio::sync::oneshot;
 
-use super::rest::{body_tail, CameraAddr, RestClient, RestError};
+use super::rest::{body_tail, RestClient, RestError};
 use super::{lock, CameraSession};
 
 mod assist;
@@ -229,7 +229,8 @@ type Readers<T> = Mutex<Vec<oneshot::Sender<Result<T, FocusError>>>>;
 /// The known camera and what was read from it once.
 #[derive(Clone)]
 struct Known {
-    addr: CameraAddr,
+    /// Shares the session's connections, with the lane's own budget.
+    client: RestClient,
     /// The display names (`monitoring/display`), read once while this camera is known. `None` = it
     /// serves no such list (shading#94).
     displays: Arc<OnceLock<Option<Vec<String>>>>,
@@ -268,9 +269,9 @@ impl FocusLane {
     }
 
     /// The session found its camera (`Some`) or dropped it (`None`).
-    pub(super) fn set_camera(&self, addr: Option<CameraAddr>) {
-        *lock(&self.camera) = addr.map(|addr| Known {
-            addr,
+    pub(super) fn set_camera(&self, client: Option<&RestClient>) {
+        *lock(&self.camera) = client.map(|c| Known {
+            client: c.with_timeout(self.timeout),
             displays: Arc::default(),
         });
     }
@@ -280,7 +281,7 @@ impl FocusLane {
     }
 
     fn client(&self) -> Result<RestClient, FocusError> {
-        Ok(RestClient::new(self.camera()?.addr, self.timeout))
+        Ok(self.camera()?.client)
     }
 
     /// Sends `normalised` (already checked with [`valid_focus`]) to the camera, after the command

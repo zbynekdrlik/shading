@@ -673,7 +673,7 @@ fn requests_and_answers_are_plain_http11_6() {
     assert_eq!(
         build_request("GET", &addr, "/lens/iris", None),
         "GET /control/api/v1/lens/iris HTTP/1.1\r\nHost: 172.25.77.161:80\r\n\
-         Accept: application/json\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+         Accept: application/json\r\nContent-Length: 0\r\n\r\n"
     );
     let put = build_request("PUT", &addr, "/lens/iris", Some("{\"apertureStop\":8.0}"));
     assert!(put.starts_with("PUT /control/api/v1/lens/iris HTTP/1.1\r\n"));
