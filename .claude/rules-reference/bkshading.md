@@ -91,7 +91,7 @@ the camera's USB-C CDC-NCM link (since v0.2.0, shading#6; before that over USB-P
   confirms. `--camera`/`BKSHADING_CAMERA` pins an address. The found link is kept until a read
   fails. Tests point `DiscoverPaths` at a fake sysfs + lease tree.
 - **The client** (`transport/rest.rs`): hand-written HTTP/1.1 over std `TcpStream` (the register
-  path's no-client-crate rule, arm64 build stays light), `Connection: close`, one 1 s deadline per
+  path's no-client-crate rule, arm64 build stays light), one 1 s deadline per
   request, Content-Length / chunked / read-to-close bodies, 1 MB cap. A transport failure ends a
   read cycle (offline); a non-2xx or undecodable answer only leaves that endpoint `None`.
 - **One connection, used again** (shading#103, v0.2.54). A Pocket 4K's web server stopped after about

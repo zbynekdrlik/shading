@@ -4,9 +4,9 @@
 use crate::focus_74::{found, session};
 use crate::support::{Cam, FakeCamera};
 
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Barrier, Mutex};
 use std::time::Duration;
 
 use bkshading_relay::transport::rest::{CameraAddr, RestClient};
@@ -32,6 +32,8 @@ enum Then {
     Hang,
     /// Never answers.
     Silent,
+    /// Answers, and sends bytes nobody asked for a moment later.
+    Extra,
 }
 
 /// `(connection, method)` of every request a scripted camera read.
@@ -81,8 +83,13 @@ fn serve(mut stream: TcpStream, c: usize, script: fn(usize, usize) -> Then, log:
             )
             .unwrap(),
         }
-        if then == Then::Close {
-            return;
+        match then {
+            Then::Close => return,
+            Then::Extra => {
+                std::thread::sleep(Duration::from_millis(50));
+                stream.write_all(b"HTTP/1.1 500 Late\r\n\r\n").unwrap();
+            }
+            _ => {}
         }
     }
 }
@@ -185,4 +192,53 @@ fn clients_of_one_camera_share_its_connection_103() {
     assert_eq!((ask(&c, "GET"), ask(&quick, "GET")), (Ok(200), Ok(200)));
     assert_eq!(seen(&got), requests(&[(0, "GET"), (0, "GET")]));
     assert_eq!(c.traffic(), (1, 2), "connections and requests");
+}
+
+#[test]
+fn a_connection_with_bytes_nobody_asked_for_is_left_103() {
+    let (addr, got) = scripted(|c, _| if c == 0 { Then::Extra } else { Then::Keep });
+    let c = client(addr, 2000);
+    assert_eq!(ask(&c, "GET"), Ok(200));
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(ask(&c, "GET"), Ok(200));
+    assert_eq!(seen(&got), requests(&[(0, "GET"), (1, "GET")]));
+}
+
+#[test]
+fn one_dead_connection_takes_the_other_idle_ones_with_it_103() {
+    // Two requests at once, so there are two connections; then neither answers any more.
+    static BOTH: Barrier = Barrier::new(2);
+    let (addr, got) = scripted(|c, n| match (c, n) {
+        (0 | 1, 0) => {
+            BOTH.wait();
+            Then::Keep
+        }
+        (0 | 1, _) => Then::Silent,
+        _ => Then::Keep,
+    });
+    let c = client(addr, 500);
+    std::thread::scope(|s| {
+        let other = s.spawn(|| ask(&c, "GET"));
+        assert_eq!(ask(&c, "GET"), Ok(200));
+        assert_eq!(other.join().unwrap(), Ok(200));
+    });
+    assert!(ask(&c, "GET").is_err());
+    assert_eq!(ask(&c, "GET"), Ok(200));
+    assert_eq!(seen(&got).last().unwrap().0, 2);
+}
+
+#[test]
+fn a_command_that_failed_does_not_arrive_later_103() {
+    // A plain close would let the kernel send what still waits when the link is back, after a newer
+    // command. A reset drops it, and the camera sees the reset.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let c = client(listener.local_addr().unwrap(), 200);
+    let camera = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut buf = [0u8; 4096];
+        assert!(stream.read(&mut buf).unwrap() > 0);
+        stream.read(&mut buf).map_err(|e| e.kind())
+    });
+    assert!(ask(&c, "PUT").is_err());
+    assert_eq!(camera.join().unwrap(), Err(ErrorKind::ConnectionReset));
 }
