@@ -1,0 +1,26 @@
+# The shading picture from the graphics card to the shading service (shading#82).
+# What the box must have for it: docs/CONTRACT.md, "Picture program".
+[Unit]
+Description=bkshading-picture: the switcher's shading picture for the page /view
+Documentation=https://github.com/zbynekdrlik/shading
+# A card that is not usable now may be in a moment, so it never gives up.
+StartLimitIntervalSec=0
+
+[Service]
+User=bkshading-picture
+Group=bkshading-picture
+RuntimeDirectory=bkshading-picture
+RuntimeDirectoryMode=0750
+# OPTIONS=--codec hevc --bit-rate 80 (bkshading-picture serve --help has all)
+EnvironmentFile=-/etc/bkshading/picture.env
+ExecStart=/usr/local/bin/bkshading-picture serve $OPTIONS
+Restart=always
+RestartSec=2
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

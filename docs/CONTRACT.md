@@ -11,7 +11,7 @@ Tests that pin this contract here: `bkshading/relay/tests/it/contract.rs`,
 ## Releases
 
 - A release is the GitHub Release `vX.Y.Z` of `zbynekdrlik/shading`, where `X.Y.Z` is
-  `[workspace.package].version` in `Cargo.toml`. All three crates carry that one version.
+  `[workspace.package].version` in `Cargo.toml`. All crates carry that one version.
 - It is published only by the `release` job of CI, on a push to `main`, after every gate passed
   (`bkshading`, `bkshading-windows`, `coverage`, `python-tests`). The tag points at that commit.
 - **Published assets never change.** A re-run leaves a complete release alone; a partial release
@@ -26,6 +26,7 @@ Tests that pin this contract here: `bkshading/relay/tests/it/contract.rs`,
 | `bkshading-relay-linux-arm64` | relay binary, AArch64 ELF | handheld SBC |
 | `bkshading-service-linux-amd64.tar.gz` | `bkshading-service/bkshading` (executable) + `bkshading-service/web/` | strih (Linux) |
 | `bkshading-service-windows-amd64.exe` | service binary, PE | Windows strih PC, if any still runs it |
+| `bkshading-picture-linux-amd64.tar.gz` | `bkshading-picture/bkshading-picture` (executable) + `bkshading-picture/bkshading-picture.service`; since shading#82, additive | strih (Linux) with an NVIDIA card and vswitcher, optional |
 
 The panel web assets are also embedded in the service binary; `web/` is a copy, not needed at
 runtime.
@@ -1043,8 +1044,52 @@ UseDomains=no
     (`--record-file` moves it). For camera-box: one more file in the strih unit's state directory, nothing
     to provision.
 
+- **Service config `[vswitcher]` (shading#82, optional, additive).** The page `/view` shows the picture
+  that vswitcher draws for shading on the strih's graphics card. Without the table nothing changes: no
+  route, no task, and `GET /api/view/ws` stays a 404.
+  ```toml
+  [vswitcher]
+  address = "http://127.0.0.1:8780"    # required: vswitcher's API on this strih, http://<host>:<port>
+  # picture_socket = "/run/bkshading-picture/picture.sock"   # the default
+  ```
+  Another key in the table, or an `address` that is more than host and port, is refused at load
+  (`--check-config` reports it). The service connects to the socket only while a page is open and the
+  service is on. A missing socket or program is no error of the service: the page says so, and the
+  service tries again each second. `GET /api/view/ws` (WebSocket, binary) is between the page and the
+  service of one release, not an interface for others.
+  - A browser decodes the picture only on a secure page, so `/view` needs the `[tls]` name; at the bare
+    IP it says that https is needed.
+
+## Picture program (`bkshading-picture`, shading#82, optional, additive)
+
+Takes vswitcher's picture `vswitcher/shading` from the graphics card, encodes it there and gives it to
+the service. A process of its own, so the card's driver is never in the service. Without it, and
+without `[vswitcher]`, everything is as before; it needs installing only on a strih that shows `/view`.
+
+- **Version:** `bkshading-picture --version` prints `bkshading-picture X.Y.Z`, the service's release. Install
+  both from one release: when their messages differ, `/view` shows no picture and the service's log
+  says that the other side speaks another format.
+- **Install path:** `/usr/local/bin/bkshading-picture`, and the unit from the same tarball,
+  `bkshading-picture.service` (a system unit). Options go into `/etc/bkshading/picture.env` as
+  `OPTIONS=...` (optional; `bkshading-picture serve --help`): `--codec h264|hevc` (H.264),
+  `--bit-rate` in Mbit/s (60, at most 120), `--frame-rate` (30), `--share` (`vswitcher/shading`).
+- **camera-box must provide:**
+  - the system user and group `bkshading-picture`, which the unit runs as;
+  - the **service's** user in the group `bkshading-picture`: the socket
+    `/run/bkshading-picture/picture.sock` is mode 660 in a directory of mode 750 that the unit makes;
+  - reading vswitcher's share: vswitcher's engine runs with `--share-group <group>`, and a drop-in for
+    this unit says `SupplementaryGroups=<group>`. The folder `/run/vstack/share` is vswitcher's;
+  - an NVIDIA card with its Vulkan driver, usable by that user.
+- **What it does when something is missing:** no share, or vswitcher restarts = it waits and connects
+  again, also with another picture size. No usable card, or a card that fails = it exits with 1 and one
+  line that begins `Error: the graphics card`, and the unit starts it again after 2 s. While no page is
+  open it holds the socket and does no work on the card.
+- **For a measurement without vswitcher:** `bkshading-picture test-picture --share bkshading/test`
+  draws a moving picture with a running number, and `--share bkshading/test` in `OPTIONS` shows it.
+  Never let it draw into vswitcher's own share.
+
 ## Not shading's
 
 camera-box keeps the deploy and provisioning layer: every `scripts/bkshading-*` script and lib,
-the `systemd/bkshading-*` units, the rig gates (`bkshading-e2e-pause.sh`, the preflight, the
+the `systemd/bkshading-*` units (except `bkshading-picture.service`, which comes in its tarball), the rig gates (`bkshading-e2e-pause.sh`, the preflight, the
 relay mode switch), `deploy-fleet.sh`, the SBC flash script and the strih seed generator.
