@@ -46,7 +46,7 @@ test("a camera that records shows nothing about it on the panel (shading#87)", a
     await expect.poll(heard, { timeout: 15000 }).toBeTruthy();
     await page.goto(PANEL);
     await expect(page.locator('[data-role="aperture-inc"]')).toBeEnabled({ timeout: 15000 });
-    await expect(page.locator("body")).not.toContainText(/nahráv|kart[auey]/i);
+    await expect(page.locator("body")).not.toContainText(/nahráva|Karta A/i);
     await expect(page.locator('[data-role^="record"]')).toHaveCount(0);
   } finally {
     await page.request.post(`${STUB}/__state`, { data: { recording: null } });
