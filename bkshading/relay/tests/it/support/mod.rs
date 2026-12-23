@@ -203,6 +203,8 @@ pub struct Seen {
 pub struct Shared {
     pub cam: Mutex<Cam>,
     pub seen: Mutex<Vec<Seen>>,
+    /// The connections that carried a request (shading#103), by the client's address.
+    pub peers: Mutex<std::collections::BTreeSet<SocketAddr>>,
 }
 
 /// A running fake camera. The server lives on its own runtime thread for the test's life.
@@ -211,11 +213,27 @@ pub struct FakeCamera {
     pub shared: Arc<Shared>,
 }
 
+async fn note_peer(
+    State(shared): State<Arc<Shared>>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<SocketAddr>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    shared.peers.lock().unwrap().insert(peer);
+    next.run(request).await
+}
+
 impl FakeCamera {
+    /// How many connections carried a request so far.
+    pub fn connections(&self) -> usize {
+        self.shared.peers.lock().unwrap().len()
+    }
+
     pub fn start(cam: Cam) -> FakeCamera {
         let shared = Arc::new(Shared {
             cam: Mutex::new(cam),
             seen: Mutex::new(Vec::new()),
+            peers: Mutex::default(),
         });
         let (tx, rx) = std::sync::mpsc::channel();
         let state = shared.clone();
@@ -228,7 +246,14 @@ impl FakeCamera {
             rt.block_on(async move {
                 let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
                 tx.send(listener.local_addr().unwrap()).unwrap();
-                let app = Router::new().fallback(handle).with_state(state);
+                let app = Router::new()
+                    .fallback(handle)
+                    .layer(axum::middleware::from_fn_with_state(
+                        state.clone(),
+                        note_peer,
+                    ))
+                    .with_state(state)
+                    .into_make_service_with_connect_info::<SocketAddr>();
                 axum::serve(listener, app).await.unwrap();
             });
         });
