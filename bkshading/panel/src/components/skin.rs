@@ -17,7 +17,7 @@ use crate::behave::skin::{
     NO_ANSWER, REFERENCE_CLEAR_TEXT, REFERENCE_TEXT, REFERENCE_TITLE, UNDO_TEXT,
 };
 use crate::components::color::focus;
-use crate::components::grade::{GradeDo, GradeLook, GradeModes, GradeSay, Grading};
+use crate::components::grade::{forget_face, GradeDo, GradeLook, GradeModes, GradeSay, Grading};
 use crate::components::preview::Preview;
 use crate::store::{net, skin_io, Store};
 
@@ -50,6 +50,8 @@ fn Sheet(id: String) -> impl IntoView {
     let ask = move || {
         g.ask();
         if graded.try_get_untracked().unwrap_or(true) {
+            // The grader's report has the face meanwhile.
+            forget_face(report, |r| &mut r.face);
             return;
         }
         if asking.try_get_value().unwrap_or(true) || !net::page_visible() {
@@ -125,7 +127,7 @@ fn Sheet(id: String) -> impl IntoView {
             report.with(|r| r.as_ref()?.target)
         }
     });
-    // While the service does not answer nobody knows where the face is.
+    // While the service does not answer nobody knows where the face is (the grader's is forgotten).
     let face = Memo::new(move |_| {
         if graded.get() {
             g.report.with(|r| r.as_ref()?.face)

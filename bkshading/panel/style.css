@@ -799,7 +799,9 @@ dialog.presets .presults li[data-outcome="failed"] { color: var(--bad-text); }
     transition: left 0.3s, top 0.3s, width 0.3s, height 0.3s;
 }
 .prev .preview-img.ready ~ .sface { display: block; }
-@media (max-width: 1000px) {
+@media (prefers-reduced-motion: reduce) { .sface { transition: none; } }
+/* Narrower, the text would need more lines than its place has and move the buttons. */
+@media (max-width: 1100px) {
     .skin .sbody.pic { grid-template: "view say" "scope do" / 300px minmax(0, 1fr); }
 }
 /* shading#90: the automatic grader in the same sheet. */

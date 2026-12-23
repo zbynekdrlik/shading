@@ -883,7 +883,8 @@ UseDomains=no
     (since v0.2.49, shading#90, additive) = who found the face, the camera's autofocus or the service itself;
     absent when nothing was measured in the last seconds. `face` (since v0.2.49, additive) = where the face
     of the last measurement is, also when its skin could not be read: the top left corner and the size in
-    parts of the picture, 0 to 1, cut at its edges; absent without a face. `status`: `no-picture`, `no-face`, `face-too-small`, `too-dark`,
+    parts of the picture, 0 to 1, cut at its edges; absent without a face,
+    or when nothing was measured for 4 s. `status`: `no-picture`, `no-face`, `face-too-small`, `too-dark`,
     `overexposed`, `coloured-light`, `measuring`, `good`, `proposal` (the only one with a
     `proposal`), `no-white-balance`, `at-limit`, `failed`. `hue` is in degrees on the Rec.709
     vectorscope, `saturation` the distance from grey over the luma. **The question itself is the

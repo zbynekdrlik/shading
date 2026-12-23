@@ -323,7 +323,23 @@ test("the sheet shows the camera's picture with a square round the measured face
   // The grader measures the same face.
   await role(page, "grade-mode-propose").click();
   await expect(role(page, "grade-headline")).toBeVisible();
-  await page.waitForTimeout(3000);
+  // Longer than the helper's last question keeps the camera measured and its square alive.
+  await page.waitForTimeout(9000);
   await expect(face).toBeVisible();
+  for (const [name, width, height] of [["tablet", 1024, 768], ["phone", 390, 844]]) {
+    await page.setViewportSize({ width, height });
+    await expect(face).toBeVisible();
+    const fits = await role(page, "skin").evaluate((el) => {
+      const [pic, say] = [".sview", ".gsay"].map((s) => el.querySelector(s).getBoundingClientRect());
+      const text = el.querySelector(".gsay");
+      const apply = el.querySelector('[data-role="grade-apply"]').getBoundingClientRect();
+      return {
+        sideways: el.scrollWidth - el.clientWidth, cut: text.scrollHeight - text.clientHeight,
+        over: say.left < pic.right - 0.5 && say.top < pic.bottom - 0.5, apply: apply.bottom <= window.innerHeight,
+      };
+    });
+    expect({ name, ...fits }).toEqual({ name, sideways: 0, cut: 0, over: false, apply: true });
+    await role(page, "skin").screenshot({ path: info.outputPath(`skin-grade-${name}.png`) });
+  }
   gate.assertClean();
 });
