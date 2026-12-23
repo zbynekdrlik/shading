@@ -58,8 +58,11 @@ test("shows the moving picture and its numbers", async ({ page }) => {
 test("goes on by itself when the program or the service was away", async ({ page }) => {
   const gate = consoleGate(page);
   const sockets = [];
+  // how many messages of the service do not get through
+  let lose = 0;
   await page.routeWebSocket(/\/api\/view\/ws$/, (ws) => {
-    ws.connectToServer();
+    const service = ws.connectToServer();
+    service.onMessage((message) => (lose > 0 ? lose-- : ws.send(message)));
     sockets.push(ws);
   });
   await page.goto(`${VIEW}/view?stats`);
@@ -68,6 +71,11 @@ test("goes on by itself when the program or the service was away", async ({ page
   await film.stop();
   await expect(page.getByTestId("view-notice")).toHaveAttribute("data-why", "no-program");
   await expect(page.getByTestId("view-notice")).toContainText("nebeží program");
+  // the whole reason, for whoever looks after it
+  await expect(page.getByTestId("view-notice")).toHaveAttribute(
+    "title",
+    new RegExp(`^${process.env.VIEW_SOCKET}: .*\\(os error \\d+\\)$`)
+  );
   film = playFilm();
   await expectMoving(page);
 
@@ -75,6 +83,44 @@ test("goes on by itself when the program or the service was away", async ({ page
   await expect.poll(() => sockets.length).toBe(2);
   await expectMoving(page);
 
+  const lost = async () => Number(await page.getByTestId("view-lost").innerText());
+  const before = await lost();
+  lose = 5;
+  await expect.poll(lost).toBeGreaterThanOrEqual(before + 4);
+  await expectMoving(page);
+
+  // a service whose machine went dark closes nothing
+  lose = Infinity;
+  await expect(page.getByTestId("view-notice")).toHaveAttribute("data-why", "stalled");
+  await expect.poll(() => sockets.length, { timeout: 15000 }).toBe(3);
+  lose = 0;
+  await expectMoving(page);
+
+  film.assertPlays();
+  gate.assertClean();
+});
+
+test("goes over to the software decoder when the hardware one fails", async ({ page }) => {
+  const gate = consoleGate(page);
+  // a browser that promises a hardware decoder, which then breaks at every picture
+  await page.addInitScript(() => {
+    const Real = window.VideoDecoder;
+    window.brokenDecoders = 0;
+    window.VideoDecoder = class extends Real {
+      static async isConfigSupported(config) {
+        return { supported: true, config };
+      }
+      configure(config) {
+        if (config.hardwareAcceleration !== "prefer-hardware") return super.configure(config);
+        window.brokenDecoders += 1;
+        return super.configure({ codec: "vp8" });
+      }
+    };
+  });
+  await page.goto(`${VIEW}/view?stats`);
+  await expect(page.getByTestId("view-decoder")).toHaveText("procesor (softvér)");
+  await expectMoving(page);
+  expect(await page.evaluate(() => window.brokenDecoders)).toBe(2);
   film.assertPlays();
   gate.assertClean();
 });
