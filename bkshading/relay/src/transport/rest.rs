@@ -497,6 +497,12 @@ impl RestClient {
                 Ok(resp)
             }
             Err(e) => {
+                // Reset, not a plain close: the kernel would still deliver a command that waits in
+                // the socket when the link is back, after a newer one.
+                let reset = socket2::SockRef::from(&stream).set_linger(Some(Duration::ZERO));
+                if let Err(error) = reset {
+                    tracing::warn!(camera = %self.addr, %error, "a failed camera connection could not be reset");
+                }
                 self.pool.clear();
                 Err(e)
             }
