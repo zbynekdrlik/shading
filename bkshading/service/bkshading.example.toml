@@ -101,8 +101,8 @@ address = "cam5.lan:8771"
 ndi_preview = "CAM5 (usb)"
 grab_fps = 60
 # shading#90: the autofocus service of this camera, `http://<host>:<port>` and nothing more. The skin
-# helper and the grader take the faces from it while they measure this camera; without the key, or
-# while it does not answer, the service looks for them itself. It is where the camera's video is
+# helper and the grader take the faces from it (0.9.4 or newer) while they measure this camera; without
+# the key, or while it does not answer, the service looks for them itself. It is where the camera's video is
 # grabbed, not where its relay runs (a wireless camera has them on two machines).
 autofocus = "http://cam5.lan:8797"
 

@@ -1,6 +1,7 @@
 //! The faces from the autofocus service on the camera (shading#90): it finds them for itself anyway
 //! and knows whom it follows, so for a camera with `autofocus` in the config the service asks it
-//! (`GET <autofocus>/api/faces`) instead of looking a second time.
+//! (`GET <autofocus>/api/faces`) instead of looking a second time. `always=true` makes it look while
+//! it is switched off too, as long as somebody asks (since autofocus 0.9.4, an older one ignores it).
 //!
 //! Each camera has its own task, which asks only while that camera is measured and leaves the answer
 //! in the [`SkinWatch`]; the preview worker takes what lies there and never waits for the network.
@@ -22,6 +23,14 @@ pub const ASK_EVERY: Duration = Duration::from_millis(500);
 pub const MAX_AGE_MS: u64 = 1_500;
 /// A number further out than this is no place in a picture.
 const FAR: f64 = 100_000.0;
+
+/// The clock may be read a little before the answer beside it is written.
+const LEAD_MS: u64 = 1_000;
+
+/// Whether `at_ms` is at most `within_ms` ago. A time far ahead is from before a step of the clock.
+pub(super) fn recent(at_ms: u64, now_ms: u64, within_ms: u64) -> bool {
+    at_ms <= now_ms + LEAD_MS && now_ms.saturating_sub(at_ms) <= within_ms
+}
 
 /// The picture the boxes are in, when the answer does not say.
 const PICTURE: Size = Size {
@@ -55,11 +64,13 @@ struct Answer {
     /// The locked square is a person turned away.
     #[serde(default)]
     back: bool,
-    /// The locked square is where the face was a moment ago.
+    /// The locked square is where the face was a moment ago (since 0.9.4).
     #[serde(default)]
     held: bool,
+    /// Since 0.9.4, always.
     #[serde(default)]
     picture: Option<Size>,
+    /// Since 0.9.4: missing = nobody has looked lately.
     #[serde(default)]
     age_ms: Option<u64>,
 }
@@ -107,8 +118,12 @@ pub fn parse(body: &[u8]) -> Heard {
         Ok(answer) => answer,
         Err(e) => return Heard::Useless(format!("answer not understood: {e}")),
     };
-    // Without a face in it, only these say that somebody looked and saw nobody.
-    let looking = matches!(answer.activity.as_str(), "noface" | "holding" | "searching");
+    // Whether an empty list is an empty stage, or nobody looked: switched off, no pictures, a fixed
+    // area instead of a face. Before 0.9.4 only the activity tells.
+    let looking = match answer.picture {
+        Some(_) => answer.age_ms.is_some(),
+        None => answer.activity == "noface",
+    };
     if answer.faces.is_empty() && !looking {
         return Heard::Useless(format!("it is not looking ({:?})", answer.activity));
     }
@@ -171,13 +186,13 @@ impl Ear {
 
     /// `began_ms`: when the camera began to be measured.
     pub fn choose(&self, began_ms: u64, now_ms: u64) -> Choice {
-        // A time ahead of now is from before a step of the clock.
-        let recent = |at: u64| at <= now_ms && now_ms - at <= MAX_AGE_MS;
+        let recent = |at: u64| recent(at, now_ms, MAX_AGE_MS);
         let answer = self.answer.as_ref().filter(|(at, _)| recent(*at));
+        let young = |at: u64, found: &Found| {
+            now_ms.saturating_sub(at).saturating_add(found.age_ms) <= MAX_AGE_MS
+        };
         match answer {
-            Some((at, Ok(found)))
-                if now_ms - at + found.age_ms.min(MAX_AGE_MS + 1) <= MAX_AGE_MS =>
-            {
+            Some((at, Ok(found))) if young(*at, found) => {
                 return Choice::Autofocus(found.clone());
             }
             Some((_, Ok(_))) => return Choice::Own("its faces are from an old picture".into()),
@@ -203,7 +218,7 @@ pub fn start(cameras: &[CameraConfig], previews: &PreviewStore) -> reqwest::Resu
         let Some(base) = &cam.autofocus else {
             continue;
         };
-        let url = format!("{}/api/faces", base.trim_end_matches('/'));
+        let url = format!("{}/api/faces?always=true", base.trim_end_matches('/'));
         tracing::info!(camera = %cam.id, url, "skin: autofocus is asked for the faces");
         previews.skin().listen(&cam.id);
         tokio::spawn(ask(client.clone(), url, cam.id.clone(), previews.clone()));

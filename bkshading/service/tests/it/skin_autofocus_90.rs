@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use axum::extract::RawQuery;
 use axum::response::{IntoResponse, Response};
 use bkshading::config::ServiceConfig;
 use bkshading::preview::frame::RawFrame;
@@ -129,15 +130,19 @@ fn a_box_goes_from_its_corner_in_the_full_picture_to_its_middle_in_the_preview()
 fn an_answer_that_is_no_help_says_why_and_an_empty_stage_is_an_answer() {
     let useful = |answer: Value| matches!(heard(answer), Heard::Faces(_));
     let one = |activity: &str| json!({"activity": activity, "faces": [anna()], "locked": 0});
-    for activity in ["noface", "holding", "searching"] {
+    // Before 0.9.4 only the word tells whether somebody looked. "holding" with nobody is a fixed area.
+    assert!(useful(nobody()));
+    for activity in ["off", "waiting", "holding", "searching", "a-new-word"] {
         let empty = with(nobody(), "activity", json!(activity));
-        assert!(useful(empty) && useful(one(activity)), "{activity}");
-    }
-    // Nobody looked; but with faces in the answer somebody did, also while it is switched off.
-    for activity in ["off", "waiting", "a-new-word"] {
-        assert!(!useful(with(nobody(), "activity", json!(activity))));
+        assert!(!useful(empty.clone()), "{activity}");
         assert!(useful(one(activity)), "{activity}");
+        // Since then the age does, also while it is switched off.
+        let new = with(empty, "picture", json!({"width": 1920, "height": 1080}));
+        assert!(!useful(new.clone()), "{activity}");
+        assert!(useful(with(new, "ageMs", json!(80))), "{activity}");
     }
+    let stopped = with(nobody(), "picture", json!({"width": 1920, "height": 1080}));
+    assert!(!useful(stopped), "its pictures stopped");
     for broken in ["", "{", "[]", "<html>", r#"{"activity": "holding"}"#] {
         assert!(matches!(parse(broken.as_bytes()), Heard::Useless(_)));
     }
@@ -299,7 +304,8 @@ impl Autofocus {
         self.asked.load(Ordering::SeqCst)
     }
 
-    async fn answer(self) -> Response {
+    async fn answer(self, query: Option<String>) -> Response {
+        assert_eq!(query.as_deref(), Some("always=true"));
         self.asked.fetch_add(1, Ordering::SeqCst);
         let answer = self.answer.lock().unwrap().clone();
         match answer {
@@ -315,7 +321,7 @@ impl Autofocus {
         let this = self.clone();
         let app = axum::Router::new().route(
             "/api/faces",
-            axum::routing::get(move || this.clone().answer()),
+            axum::routing::get(move |RawQuery(q): RawQuery| this.clone().answer(q)),
         );
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = l.local_addr().unwrap();
@@ -367,7 +373,14 @@ async fn it_is_asked_only_while_the_camera_is_measured() {
     assert_eq!(af.asked(), 0, "no frames come");
     previews.viewer_seen(wall_clock_ms());
     until(&previews, "cam1", FaceSource::Autofocus).await;
-    assert!(af.asked() > 0);
+    // About twice a second, not as fast as it can.
+    let (before, started) = (af.asked(), std::time::Instant::now());
+    for _ in 0..40 {
+        previews.skin().ask("cam1", None, wall_clock_ms());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let most = started.elapsed().as_millis() / autofocus::ASK_EVERY.as_millis() + 1;
+    assert!((1..=most as usize).contains(&(af.asked() - before)));
     // The helper is closed.
     tokio::time::sleep(Duration::from_millis(DEMAND_MS + 1000)).await;
     let before = af.asked();
@@ -401,14 +414,18 @@ async fn a_silent_autofocus_holds_up_neither_its_own_camera_nor_another() {
     let config = config(&[&silent.serve().await, &good.serve().await]).unwrap();
     let previews = PreviewStore::new();
     autofocus::start(&config.cameras, &previews).unwrap();
-    until(&previews, "cam1", FaceSource::Own).await;
     until(&previews, "cam2", FaceSource::Autofocus).await;
+    until(&previews, "cam1", FaceSource::Own).await;
     // While a question to cam1's hangs, its picture is measured from what is known.
     let asked = silent.asked();
-    while silent.asked() == asked {
+    for _ in 0..6000 {
+        if silent.asked() > asked {
+            break;
+        }
         previews.skin().ask("cam1", None, wall_clock_ms());
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
+    assert!(silent.asked() > asked, "asked again and again");
     // A second on, when the next measurement is due.
     let next = wall_clock_ms() + 1000;
     previews.skin().ask("cam1", None, next);
@@ -424,6 +441,8 @@ fn the_address_is_a_host_and_a_port_and_nothing_more() {
     for bad in [
         "",
         "cam5.lan:8797",
+        "http://cam5.lan",
+        "http://cam5.lan:8797 ",
         "https://cam5.lan:8797",
         "http://cam5.lan:8797/api/faces",
         "http://cam5.lan:8797/?a=1",

@@ -1,5 +1,6 @@
 //! shading#85: the skin helper's wire shape as `docs/CONTRACT.md` writes it, and its colour maths.
 
+use bkshading_proto::grade::GradeReport;
 use bkshading_proto::skin::{
     cb_cr_of, hue_past, FaceSource, SkinColor, SkinProposal, SkinReading, SkinReference,
     SkinReport, SkinStatus, WhiteBalance,
@@ -86,4 +87,17 @@ fn a_colour_survives_the_way_to_rgb_and_the_exposure_does_not_change_it() {
 fn the_angle_between_hues_goes_the_short_way_round() {
     assert_eq!(hue_past(10.0, 350.0), 20.0);
     assert_eq!(hue_past(350.0, 10.0), -20.0);
+}
+
+#[test]
+fn the_grader_s_report_names_who_found_the_face_too() {
+    let wire = |faces: &str| {
+        json!({"mode": "auto", "look": "natural", "strength": 100, "status": "in-look",
+               "onAir": null, "corrector": null, "faces": faces, "log": []})
+    };
+    let read = |v| serde_json::from_value::<GradeReport>(v).unwrap();
+    let report = read(wire("own"));
+    assert_eq!(report.faces, Some(FaceSource::Own));
+    assert_eq!(serde_json::to_value(&report).unwrap(), wire("own"));
+    assert_eq!(read(wire("a-new-one")).faces, Some(FaceSource::Unknown));
 }

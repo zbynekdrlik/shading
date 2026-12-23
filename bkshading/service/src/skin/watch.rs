@@ -14,7 +14,7 @@ use bkshading_proto::skin::{FaceSource, SkinColor, SkinReading, SkinStatus, Whit
 
 use crate::grade::picture;
 use crate::preview::frame::RawFrame;
-use crate::skin::autofocus::{Choice, Ear, Found, Heard};
+use crate::skin::autofocus::{recent, Choice, Ear, Found, Heard};
 use crate::skin::detector::{Detector, Face, SAME};
 use crate::skin::measure::{median, read_skin};
 
@@ -82,30 +82,25 @@ impl Camera {
         self.asked_ms.is_some_and(|at| now_ms - at <= DEMAND_MS)
     }
 
-    /// Whose faces are used now, with one log line per change; `None` = not known yet.
-    fn choose(&mut self, cam: &str, now_ms: u64) -> Option<Option<Found>> {
-        let (source, found, why) = match &self.autofocus {
+    /// Whose faces are used now, and a line for the log when that changed; `None` = not known yet.
+    fn choose(&mut self, now_ms: u64) -> Option<(Option<Found>, Option<String>)> {
+        let (source, found, line) = match &self.autofocus {
             None => (FaceSource::Own, None, None),
             Some(ear) => match ear.choose(self.began_ms, now_ms) {
                 Choice::Wait => return None,
-                Choice::Autofocus(found) => (FaceSource::Autofocus, Some(found), None),
-                Choice::Own(why) => (FaceSource::Own, None, Some(why)),
+                Choice::Autofocus(found) => {
+                    let line = "autofocus gives the faces".to_string();
+                    (FaceSource::Autofocus, Some(found), Some(line))
+                }
+                Choice::Own(why) => {
+                    let line = format!("no faces from autofocus, looking for them here: {why}");
+                    (FaceSource::Own, None, Some(line))
+                }
             },
         };
-        if self.autofocus.is_some() && self.source.map(|s| s.1) != Some(source) {
-            match why {
-                None => tracing::info!(cam, "skin: autofocus gives the faces"),
-                Some(why) => {
-                    tracing::info!(
-                        cam,
-                        why,
-                        "skin: no faces from autofocus, looking for them here"
-                    )
-                }
-            }
-        }
+        let changed = self.source.map(|s| s.1) != Some(source);
         self.source = Some((now_ms, source));
-        Some(found)
+        Some((found, line.filter(|_| changed)))
     }
 
     fn restart(&mut self) {
@@ -235,7 +230,7 @@ impl SkinWatch {
     /// Whose faces the last measurement of `cam` used; `None` when it was not measured lately.
     pub fn source(&self, cam: &str, now_ms: u64) -> Option<FaceSource> {
         let (at, source) = self.lock().get(cam)?.source?;
-        (at <= now_ms && now_ms - at <= WINDOW_MS).then_some(source)
+        recent(at, now_ms, WINDOW_MS).then_some(source)
     }
 
     /// Marks `cam` as being measured now, if it is due.
@@ -253,7 +248,10 @@ impl SkinWatch {
         if settling || recent {
             return None;
         }
-        let found = c.choose(cam, now_ms)?;
+        let (found, changed) = c.choose(now_ms)?;
+        if let Some(line) = changed {
+            tracing::info!(cam, "skin: {line}");
+        }
         c.tried_ms = Some(now_ms);
         c.forget_old(now_ms);
         // A face from a picture long ago says nothing about who is there now.
@@ -292,7 +290,10 @@ impl SkinWatch {
     pub fn look(&self, cam: &str, frame: &RawFrame, now_ms: u64) -> bool {
         self.measure(cam, now_ms, |due| {
             let (faces, locked, hidden) = match &due.found {
-                Some(_) if !frame.is_valid() => (Err(format!("invalid {frame:?}")), None, false),
+                Some(_) if !frame.is_valid() => {
+                    tracing::warn!(cam, ?frame, "skin: invalid frame");
+                    (Err(format!("invalid frame {frame:?}")), None, false)
+                }
                 Some(found) => (Ok(found.on(frame)), found.locked, found.hidden),
                 None => (self.faces(frame), None, false),
             };
@@ -400,4 +401,34 @@ fn follow(faces: &[Face], locked: Option<usize>, followed: Option<&(Face, usize)
         face: *largest,
         same: followed.is_none(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::skin::autofocus::parse;
+
+    #[test]
+    fn a_change_of_the_source_is_one_log_line() {
+        let faces = br#"{"activity": "noface", "faces": [], "locked": null}"#;
+        let mut camera = Camera {
+            autofocus: Some(Ear::default()),
+            ..Camera::default()
+        };
+        let mut lines = Vec::new();
+        for (i, answer) in [&faces[..], faces, b"{", b"{", b"[", faces]
+            .iter()
+            .enumerate()
+        {
+            let now = 1_000_000 + i as u64 * 1000;
+            camera.autofocus.as_mut().unwrap().hear(now, parse(answer));
+            lines.push(camera.choose(now).unwrap().1);
+        }
+        let said: Vec<bool> = lines.iter().map(Option::is_some).collect();
+        assert_eq!(said, [true, false, true, false, false, true]);
+        let why = lines[2].as_ref().unwrap();
+        assert!(why.contains("not understood"), "{why}");
+        // A camera without an autofocus has nothing to say.
+        assert_eq!(Camera::default().choose(1_000_000).unwrap().1, None);
+    }
 }

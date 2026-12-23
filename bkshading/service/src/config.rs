@@ -395,12 +395,13 @@ impl ServiceConfig {
     }
 }
 
-/// Whether `url` is `http://<host>[:<port>]` and nothing more.
+/// Whether `url` is `http://<host>:<port>` and nothing more.
 fn is_base_url(url: &str) -> bool {
     reqwest::Url::parse(url).is_ok_and(|u| {
         let user = u.username().is_empty() && u.password().is_none();
         let bare = u.path() == "/" && u.query().is_none() && u.fragment().is_none();
-        u.scheme() == "http" && u.host().is_some() && user && bare
+        let port = u.port().is_some() && url.trim() == url;
+        u.scheme() == "http" && u.host().is_some() && port && user && bare
     })
 }
 

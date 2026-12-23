@@ -681,12 +681,15 @@ UseDomains=no
 - **Service config `autofocus` (since v0.2.49, shading#90, optional, additive).** In a `[[camera]]` block:
   `autofocus = "http://cam5.lan:8797"`, the autofocus service of THAT camera, `http://<host>:<port>` and
   nothing more (another scheme, a path or a password is refused at load, `--check-config` reports it). The
-  skin helper and the grader then take the faces from its `GET /api/faces`, asked about twice a second and
-  only while they measure that camera. Absent, or while it is off, silent or not understood = the service
-  looks for the faces itself, as before.
+  skin helper and the grader then take the faces from its `GET /api/faces?always=true`, asked about twice a
+  second and only while they measure that camera; so long the finding runs there also while autofocus is
+  switched off. Absent, or while it is silent, does not look (no pictures, a fixed area) or is not
+  understood = the service looks for the faces itself, as before.
   - **camera-box:** the strih seed (`strih_bkshading_config_text`) adds the key for each camera whose box
     runs autofocus (today cam5). The host is the box that grabs the camera's video. It is NOT derived from
     `address`: a wireless camera's relay runs on another machine. An older service ignores the key.
+    autofocus must be 0.9.4 or newer: an older one does not say that a square is only the place where the
+    face was a moment ago, so the colour could be read from the backdrop.
 - **Service config `expected_display_lut` (v0.2.31, shading#47, optional, additive).** Whether the
   display LUT must be on or off, per display the camera names: `expected_display_lut = { HDMI =
   true }` in a `[[camera]]` block, or top-level (before the first table) as the venue-wide table;
