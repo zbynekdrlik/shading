@@ -177,8 +177,6 @@ struct Grading {
 struct Followed {
     rev: u64,
     state: ViewState,
-    /// A change was missed, and the whole state is on its way.
-    asked: bool,
 }
 
 type Socket =
@@ -189,6 +187,8 @@ struct Talk<'a> {
     hub: &'a Hub,
     socket: Socket,
     followed: Option<Followed>,
+    /// Since when the whole state is on its way: from the beginning, or after a missed change.
+    owed: Option<Instant>,
     /// The commands without an answer.
     waiting: HashMap<String, oneshot::Sender<ViewAnswer>>,
     commands: u64,
@@ -205,6 +205,7 @@ async fn talk(hub: &Hub, url: &str) -> End {
         hub,
         socket,
         followed: None,
+        owed: Some(Instant::now()),
         waiting: HashMap::new(),
         commands: 0,
     };
@@ -265,12 +266,12 @@ impl Talk<'_> {
                         sources,
                         grading,
                     },
-                    asked: false,
                 });
+                self.owed = None;
                 self.tell()
             }
             Said::Change { rev, set } => {
-                let Some(followed) = self.followed.as_mut().filter(|f| !f.asked) else {
+                let Some(followed) = self.followed.as_mut().filter(|_| self.owed.is_none()) else {
                     return Ok(());
                 };
                 if rev != followed.rev + 1 {
@@ -291,11 +292,17 @@ impl Talk<'_> {
                 }
                 self.tell()
             }
-            // also while the whole state is owed, at the beginning or after a gap: it may be lost
-            Said::Alive { rev } => match &self.followed {
-                Some(f) if !f.asked && f.rev == rev => Ok(()),
-                _ => self.ask_again(rev).await,
-            },
+            Said::Alive { rev } => {
+                let missed = match self.owed {
+                    // it may be lost; this word may also have been on its way before the question
+                    Some(since) => since.elapsed() >= ALIVE,
+                    None => self.followed.as_ref().is_some_and(|f| f.rev != rev),
+                };
+                if missed {
+                    return self.ask_again(rev).await;
+                }
+                Ok(())
+            }
             Said::Result { id, ok, error } => {
                 if let Some(answer) = self.waiting.remove(&id) {
                     // the change came before its result, so the pages have it already
@@ -307,12 +314,15 @@ impl Talk<'_> {
         }
     }
 
-    /// Something was missed: `rev` does not follow.
+    /// Something was missed: `rev` does not follow, or the whole state did not come.
     async fn ask_again(&mut self, rev: u64) -> Result<(), End> {
-        if let Some(followed) = &mut self.followed {
-            tracing::warn!(have = followed.rev, rev, "missed a change of vswitcher");
-            followed.asked = true;
-        }
+        let have = self.followed.as_ref().map(|f| f.rev);
+        tracing::warn!(
+            ?have,
+            rev,
+            "missed something of vswitcher, asking for its state"
+        );
+        self.owed = Some(Instant::now());
         self.send(json!({"type": "state"})).await
     }
 
