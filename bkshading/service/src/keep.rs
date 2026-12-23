@@ -124,6 +124,14 @@ struct Press {
     set: Numbers,
 }
 
+impl Press {
+    fn only_rests(&self) -> bool {
+        let rest = numbers(&ColorSet::neutral());
+        let mut pairs = self.set.iter().zip(rest);
+        pairs.all(|(w, r)| w.zip(r).is_none_or(|(w, r)| resting(w, r)))
+    }
+}
+
 /// What came of a colour write.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Outcome<'a> {
@@ -174,6 +182,17 @@ fn within(at: Option<u64>, now: u64, span: u64) -> bool {
 }
 
 impl Keeper {
+    /// `now` with the parts that were not read as they are kept, or at rest when the last write to
+    /// them asked for that.
+    fn filled(&self, now: &Numbers, kept: &Numbers) -> Numbers {
+        let rest = numbers(&ColorSet::neutral());
+        std::array::from_fn(|i| {
+            let last = self.presses.iter().rev().find_map(|p| p.set[i]);
+            let reset = last.filter(|w| rest[i].is_some_and(|r| resting(*w, r)));
+            now[i].or(reset).or(kept[i])
+        })
+    }
+
     /// What `state` says about the colours that are kept.
     fn seen(&self, state: &RelayState) -> Seen {
         let kept = self.kept.as_ref().filter(|k| k.camera == state.camera);
@@ -183,18 +202,20 @@ impl Keeper {
         let all_rest = at_rest(&now);
         let (kept, now) = (numbers(&kept.color), numbers(&now));
         let rest = numbers(&ColorSet::neutral());
-        // A part that was not read stays as it is kept.
-        let mut out: Numbers = std::array::from_fn(|i| now[i].or(kept[i]));
+        let mut out = self.filled(&now, &kept);
         let (mut missing, mut held) = (false, false);
         for i in 0..now.len() {
             let (Some(k), Some(v), Some(r)) = (kept[i], now[i], rest[i]) else {
                 continue;
             };
             let gone = resting(v, r) && !same(v, k);
-            let mut written = self.presses.iter().filter_map(|p| p.set[i]).peekable();
-            if written.peek().is_some() {
+            if self.presses.iter().any(|p| p.set[i].is_some()) {
                 // Somebody put it to rest, or the camera took another value: that is what it has.
-                if gone && !written.any(|w| resting(w, r)) {
+                // A whole look with parts at rest, none of which the camera shows, is no reset.
+                let reset = |p: &Press| {
+                    p.set[i].is_some_and(|w| resting(w, r)) && (!all_rest || p.only_rests())
+                };
+                if gone && !self.presses.iter().any(reset) {
                     out[i] = Some(k);
                     missing |= all_rest;
                 }
@@ -310,7 +331,12 @@ impl Keeper {
     }
 
     fn learn(&mut self, state: &RelayState) {
-        let Some(color) = read(state) else { return };
+        let Some(mut color) = read(state) else {
+            return;
+        };
+        if let Some(kept) = self.kept.as_ref().filter(|k| k.camera == state.camera) {
+            color = color_of(&self.filled(&numbers(&color), &numbers(&kept.color)));
+        }
         self.forget_presses();
         // Another model at rest under this id says nothing about the colours of the one before it.
         let other = |k: &Kept| k.camera != state.camera && !at_rest(&k.color);
@@ -320,9 +346,6 @@ impl Keeper {
         self.away();
         self.owed = false;
         self.mixed = None;
-        let before = self.kept.take().filter(|k| k.camera == state.camera);
-        // A part that was not read stays as it is kept.
-        let color = before.map_or(color, |k| k.color.then(&color));
         self.kept = Some(Kept {
             camera: state.camera.clone(),
             color,
