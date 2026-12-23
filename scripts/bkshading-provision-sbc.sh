@@ -77,8 +77,8 @@ set -euo pipefail
 #              bluetooth.service enabled, bluetoothd in the host mount ns, the bond dir, the USB rescue
 #              console (issue 1556) + an active swap (shading#45); 0 if all OK, 1 + remediation.
 #   --install  install gphoto2 + bluez (if missing; bluetooth.service enabled, issue 1556), install +
-#              enable the (reused) relay unit (relay.env keeps the relay id + transport lines), take the
-#              WiFi over from netplan + install the heal (a wl* board), write the read-only fstab +
+#              enable the (reused) relay unit (relay.env keeps the relay id, machine, focus peer +
+#              transport lines), take the WiFi over from netplan + install the heal (a wl* board), write the read-only fstab +
 #              volatile journald + mask the root writers + the logrotate drop-in, ship the RAM journal
 #              to the venue strih (issue 808: strih.lan, the host the relay registers with) and move
 #              a stale /etc/fake-hwclock.data forward from a synchronized clock;

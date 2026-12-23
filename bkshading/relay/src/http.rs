@@ -4,6 +4,7 @@
 //! service can treat a cambox relay and a future SBC relay uniformly. The blocking camera
 //! REST calls run in `spawn_blocking` so the async runtime is never stalled.
 
+use std::net::Ipv4Addr;
 use std::sync::Arc;
 
 use axum::{
@@ -99,6 +100,8 @@ struct Shared {
     power: Arc<RelayPower>,
     /// What `GET /api/status` reports about the relay itself (shading#54).
     rig: Arc<RigInfo>,
+    /// The one address besides this box that may use the focus routes (shading#94).
+    focus_peer: Option<Ipv4Addr>,
     /// The machines `/api/focus` refused (shading#74, one log line per machine).
     focus_refused: focus::Refused,
 }
@@ -122,7 +125,7 @@ impl Shared {
 /// Builds the relay router. `GET /healthz` liveness, `GET /api/detect` model probe,
 /// `GET /api/state` live shading state, `PUT /api/params` write, and the rig-service contract's
 /// `GET /api/status` + `PUT /api/state` (shading#54; this router is never switchable), and the
-/// loopback-only `PUT` / `GET /api/focus` and `GET /api/focus-assist` (shading#74), and
+/// `PUT` / `GET /api/focus` and `GET /api/focus-assist` for this box itself (shading#74), and
 /// `POST /api/color/raw-codec` (shading#83), `POST /api/record/start` and `/stop` (shading#87).
 pub fn router(session: impl Into<Backend>) -> Router {
     RelayApi::new(session).router()
@@ -141,6 +144,7 @@ pub struct RelayApi {
     admin: Option<Arc<BleAdmin>>,
     power: Arc<RelayPower>,
     rig: Arc<RigInfo>,
+    focus_peer: Option<Ipv4Addr>,
 }
 
 impl RelayApi {
@@ -154,6 +158,7 @@ impl RelayApi {
             admin: None,
             power: Arc::new(RelayPower::fixed("this relay has no state store")),
             rig,
+            focus_peer: None,
         }
     }
 
@@ -172,6 +177,12 @@ impl RelayApi {
         self
     }
 
+    /// The one address besides this box that may use the focus routes ([`focus::focus_peer`]).
+    pub fn with_focus_peer(mut self, peer: Option<Ipv4Addr>) -> Self {
+        self.focus_peer = peer;
+        self
+    }
+
     pub fn router(self) -> Router {
         if let Some(admin) = &self.admin {
             // Camera-touching Bluetooth actions start only while the relay is on (shading#54).
@@ -182,6 +193,7 @@ impl RelayApi {
             admin: self.admin,
             power: self.power,
             rig: self.rig,
+            focus_peer: self.focus_peer,
             focus_refused: focus::Refused::default(),
         })
     }

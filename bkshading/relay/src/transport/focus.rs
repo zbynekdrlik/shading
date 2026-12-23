@@ -1,5 +1,5 @@
 //! The focus lane (shading#74): one focus command or focus read straight to the camera, for
-//! autofocus on the same box.
+//! autofocus.
 //!
 //! It shares no lock with the rest of the session that is held across camera IO:
 //! - not the write gate (`SetQueue`), which an iris press keeps shut for seconds;
@@ -230,8 +230,9 @@ type Readers<T> = Mutex<Vec<oneshot::Sender<Result<T, FocusError>>>>;
 #[derive(Clone)]
 struct Known {
     addr: CameraAddr,
-    /// The display names (`monitoring/display`), read once while this camera is known.
-    displays: Arc<OnceLock<Vec<String>>>,
+    /// The display names (`monitoring/display`), read once while this camera is known. `None` = it
+    /// serves no such list (shading#94).
+    displays: Arc<OnceLock<Option<Vec<String>>>>,
 }
 
 struct Command {
