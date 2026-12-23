@@ -530,6 +530,7 @@ fn judge_with(book: &RecordBook, state: Option<RelayState>, now_ms: u64, off: bo
         cameras: vec![cam],
         tls: None,
         off,
+        view: None,
     };
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     let start = *START.get_or_init(std::time::Instant::now);

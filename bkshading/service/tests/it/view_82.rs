@@ -320,6 +320,9 @@ async fn without_the_config_key_there_is_no_view() {
     assert_eq!(service.get(view::VIEW_WS_URL).await.0, 404);
     let url = format!("ws://{}{}", service.1, view::VIEW_WS_URL);
     assert!(tokio_tungstenite::connect_async(url).await.is_err());
+    assert_eq!(service.get(view::switcher::LAYOUT_WS_URL).await.0, 404);
+    assert_eq!(service.get(view::switcher::COMMAND_URL).await.0, 404);
+    assert!(!service.get("/api/cameras").await.1.contains("\"view\""));
     assert_eq!(service.get("/api/cameras").await.0, 200);
     assert_eq!(service.get("/view").await, service.get("/").await);
     drop(service);
@@ -334,7 +337,12 @@ async fn without_the_config_key_there_is_no_view() {
     let program = accept(&server).await;
     picture(&program, 1, true, 10);
     assert_eq!(page.picture().await, (1, true));
-    assert_eq!(service.get("/api/cameras").await.0, 200);
+    let (status, cameras) = service.get("/api/cameras").await;
+    assert_eq!(status, 200);
+    assert!(
+        cameras.contains(r#""view":{"secureUrl":null}"#),
+        "{cameras}"
+    );
 }
 
 #[test]

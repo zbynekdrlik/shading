@@ -303,6 +303,7 @@ async fn scan_rename_and_cancel_pass_the_service_router_to_the_relay_45() {
         version: "test".into(),
         tls: None,
         off: false,
+        view: None,
         cameras: vec![],
     }));
     let registry = RelayRegistry::new();

@@ -70,6 +70,7 @@ fn immediate_confirm_push_updates_only_the_target_camera_1337() {
         version: "1.7.0-dev.640".into(),
         tls: None,
         off: false,
+        view: None,
         cameras: vec![cam1_before, handheld.clone()],
     };
     // A write applied to cam1 returned iso 800.
@@ -130,6 +131,7 @@ fn not_applied_is_carried_through_the_camera_view_and_pushed_1343() {
         version: "1.7.0-dev.643".into(),
         tls: None,
         off: false,
+        view: None,
         cameras: vec![view],
     };
     let json = serde_json::to_string(&agg).unwrap();
@@ -701,6 +703,7 @@ fn immediate_confirm_push_keeps_the_preview_live_flag_808() {
             version: "1.7.0-dev.761".into(),
             tls: None,
             off: false,
+            view: None,
             cameras: vec![camera_view(&cfg.cameras[0], Some(state(400)), live)],
         };
         let updated = aggregate_with_camera_update(&agg, &cfg.cameras[0], state(800));

@@ -220,6 +220,7 @@ fn a_snapshot_older_than_a_write_keeps_the_written_lut_verdict_47() {
         version: "0.2.31".into(),
         tls: None,
         off: false,
+        view: None,
         cameras: vec![camera_view(
             &cfg.cameras[0],
             Some(online(Some(&[("HDMI", on)]))),

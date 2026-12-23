@@ -5,7 +5,7 @@
 //! relay / ethernet REST), and the relay `address`. `ndi_preview` is OPTIONAL — a handheld
 //! with no NDI feed simply has no preview name, and the panel renders a params-only block.
 
-use bkshading_proto::wire::Transport;
+use bkshading_proto::wire::{Transport, ViewLink};
 use serde::Deserialize;
 
 use std::collections::BTreeMap;
@@ -402,6 +402,18 @@ impl ServiceConfig {
             panels: Vec::new(),
             vswitcher: None,
         }
+    }
+}
+
+impl ServiceConfig {
+    /// `Aggregate.view`: where the panel's button leads (shading#82), `None` without `[vswitcher]`.
+    pub fn view_link(&self) -> Option<ViewLink> {
+        self.vswitcher.as_ref()?;
+        let secure_url = self.tls.as_ref().map(|tls| match tls.port {
+            443 => format!("https://{}/view", tls.name),
+            port => format!("https://{}:{port}/view", tls.name),
+        });
+        Some(ViewLink { secure_url })
     }
 }
 

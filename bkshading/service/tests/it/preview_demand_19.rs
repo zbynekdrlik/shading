@@ -192,6 +192,7 @@ async fn service(previews: PreviewStore) -> SocketAddr {
         version: "test".into(),
         tls: None,
         off: false,
+        view: None,
         cameras: vec![],
     }));
     let state = AppState {

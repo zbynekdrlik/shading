@@ -545,6 +545,7 @@ impl Aggregator {
             cameras,
             tls: self.tls_status(),
             off,
+            view: cfg.view_link(),
         };
         let mut agg = apply_tally(&agg, self.tally().as_ref());
         self.judge(&mut agg, Learn::Nobody);

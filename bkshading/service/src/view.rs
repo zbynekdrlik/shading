@@ -1,11 +1,14 @@
 //! The shading picture for the page `/view` (shading#82): from the socket of `bkshading-picture` to
-//! `GET /api/view/ws`. Exists only with `[vswitcher]` in the config.
+//! `GET /api/view/ws`. Exists only with `[vswitcher]` in the config. Its layout is [`switcher`]'s.
 //!
 //! The connection to the program lasts while somebody watches and the service is on, because the
 //! program works on the graphics card for as long as it lasts. Every viewer reads the same ring of
 //! the last [`RING`] pictures. One that falls out of it goes on at the next key picture, so it costs
 //! the others nothing and the service no memory.
 
+pub mod switcher;
+
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -87,31 +90,63 @@ pub fn start(config: &VswitcherConfig, power: Arc<ServicePower>) -> Router {
     });
     tracing::info!(vswitcher = %config.address, socket = %config.picture_socket.display(),
         "shading picture: on, at /view");
-    tokio::spawn(link(hub.clone(), config.picture_socket.clone(), power));
+    tokio::spawn(link(
+        hub.clone(),
+        config.picture_socket.clone(),
+        power.clone(),
+    ));
     Router::new()
         .route(VIEW_WS_URL, get(upgrade))
         .with_state(hub)
+        .merge(switcher::start(&config.address, power))
+}
+
+/// Why there is no connection now.
+enum Rest<T> {
+    Nobody,
+    ServiceOff,
+    /// It ended, or was never made.
+    Lost(T),
+}
+
+/// Makes a connection again and again for as long as somebody watches and the service is on, and
+/// lets go of it at once when that ends.
+async fn while_wanted<T, F: Future<Output = T>>(
+    viewers: &watch::Sender<usize>,
+    power: &ServicePower,
+    connect: impl Fn() -> F,
+    say: impl Fn(Rest<T>),
+) {
+    let mut viewers = viewers.subscribe();
+    // the caller holds the sender, so waiting cannot fail
+    while viewers.wait_for(|n| *n > 0).await.is_ok() {
+        if power.is_on() {
+            tokio::select! {
+                why = connect() => say(Rest::Lost(why)),
+                _ = viewers.wait_for(|n| *n == 0) => {
+                    say(Rest::Nobody);
+                    continue;
+                }
+                () = off(power) => continue,
+            }
+        } else {
+            say(Rest::ServiceOff);
+        }
+        tokio::time::sleep(AGAIN).await;
+    }
 }
 
 /// Keeps the connection to the program while it is wanted.
 async fn link(hub: Arc<Hub>, socket: PathBuf, power: Arc<ServicePower>) {
-    let mut viewers = hub.viewers.subscribe();
-    // `hub` holds the sender, so waiting cannot fail
-    while viewers.wait_for(|n| *n > 0).await.is_ok() {
-        if power.is_on() {
-            tokio::select! {
-                (state, why) = take(&hub, &socket) => hub.say(state, &why),
-                _ = viewers.wait_for(|n| *n == 0) => {
-                    hub.say(State::Starting, "");
-                    continue;
-                }
-                () = off(&power) => continue,
-            }
-        } else {
-            hub.say(State::ServiceOff, "");
+    let say = |rest| match rest {
+        Rest::Nobody => hub.say(State::Starting, ""),
+        Rest::ServiceOff => hub.say(State::ServiceOff, ""),
+        Rest::Lost((state, why)) => {
+            let why: String = why;
+            hub.say(state, &why);
         }
-        tokio::time::sleep(AGAIN).await;
-    }
+    };
+    while_wanted(&hub.viewers, &power, || take(&hub, &socket), say).await;
 }
 
 async fn off(power: &ServicePower) {
@@ -161,31 +196,41 @@ async fn take(_: &Hub, _: &Path) -> (State, String) {
 async fn upgrade(Shared(hub): Shared<Arc<Hub>>, ws: WebSocketUpgrade) -> Response {
     ws.max_message_size(LONGEST_QUESTION)
         .on_upgrade(move |socket| async move {
-            let viewer = Viewer::new(&hub);
+            let viewer = Viewer {
+                hub: &hub,
+                _counted: Counted::new(&hub.viewers),
+            };
             tracing::info!(viewers = *hub.viewers.borrow(), "a viewer of /view came");
             let why = viewer.serve(socket).await;
             tracing::info!(why, "a viewer of /view went");
         })
 }
 
-/// One open page. Counted for as long as it lives.
-struct Viewer<'a>(&'a Hub);
+/// An open page, counted for as long as this lives.
+struct Counted<'a>(&'a watch::Sender<usize>);
 
-impl Drop for Viewer<'_> {
-    fn drop(&mut self) {
-        self.0.viewers.send_modify(|n| *n -= 1);
+impl<'a> Counted<'a> {
+    fn new(pages: &'a watch::Sender<usize>) -> Self {
+        pages.send_modify(|n| *n += 1);
+        Self(pages)
     }
 }
 
-impl<'a> Viewer<'a> {
-    fn new(hub: &'a Hub) -> Self {
-        hub.viewers.send_modify(|n| *n += 1);
-        Self(hub)
+impl Drop for Counted<'_> {
+    fn drop(&mut self) {
+        self.0.send_modify(|n| *n -= 1);
     }
+}
 
+struct Viewer<'a> {
+    hub: &'a Hub,
+    _counted: Counted<'a>,
+}
+
+impl Viewer<'_> {
     /// Until the page goes; says why it did.
     async fn serve(&self, mut socket: WebSocket) -> &'static str {
-        let hub = self.0;
+        let hub = self.hub;
         let mut pictures = hub.pictures.subscribe();
         let mut status = hub.status.subscribe();
         status.mark_changed();

@@ -54,6 +54,7 @@ fn aggregate(cfg: &ServiceConfig) -> Aggregate {
         version: "0.2.11".into(),
         tls: None,
         off: false,
+        view: None,
         cameras: cfg
             .cameras
             .iter()
