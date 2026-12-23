@@ -1,5 +1,5 @@
 //! The focus lane (shading#74): one focus command or focus read straight to the camera, for
-//! autofocus on the same box.
+//! autofocus.
 //!
 //! It shares no lock with the rest of the session that is held across camera IO:
 //! - not the write gate (`SetQueue`), which an iris press keeps shut for seconds;
@@ -28,8 +28,8 @@ use super::rest::{body_tail, CameraAddr, RestClient, RestError};
 use super::{lock, CameraSession};
 
 mod assist;
-use assist::{AssistAnswer, AssistHealth};
 pub use assist::AssistRead;
+use assist::{AssistAnswer, AssistHealth};
 
 /// One focus request's whole budget at the camera (the other requests get `REST_TIMEOUT`, 1 s).
 pub const FOCUS_TIMEOUT: Duration = Duration::from_millis(300);

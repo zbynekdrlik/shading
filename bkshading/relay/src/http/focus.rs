@@ -1,16 +1,18 @@
 //! `PUT` / `GET /api/focus` and `GET /api/focus-assist` (shading#74): focus for autofocus, which
-//! runs on the relay's own box.
+//! runs on the relay's own box, or on the camera's cambox while the relay runs on the Orange
+//! (shading#94).
 //!
-//! Loopback only. The relay's API has no login on the rig LAN, and nothing but the box itself may
-//! move a live camera's focus. Every error answers JSON `{"error": text}`.
+//! Only for loopback and the one address of `BKSHADING_FOCUS_PEER`. The relay's API has no login on
+//! the rig LAN, and no other program may move a live camera's focus. Every error answers JSON `{"error": text}`.
 
 use std::collections::HashSet;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::body::{to_bytes, Body};
 use axum::extract::{ConnectInfo, State};
 use axum::response::{IntoResponse, Json, Response};
+use bkshading_proto::rig::rig_ipv4;
 
 use super::{error_json, Backend, Shared};
 use crate::transport::focus::{valid_focus, FocusError, FocusLane, FocusPut};
@@ -25,10 +27,30 @@ const MAX_REFUSED: usize = 64;
 /// The largest `PUT /api/focus` body read; a command is ~30 bytes.
 const MAX_BODY: usize = 1024;
 
-/// Whether a request's peer is this box itself. A request without a peer address is not. An IPv4
-/// client of an IPv6 socket shows as `::ffff:127.0.0.1`, hence the canonical form. Pure.
-pub fn from_this_box(peer: Option<SocketAddr>) -> bool {
-    peer.is_some_and(|a| a.ip().to_canonical().is_loopback())
+/// Whether a request's peer may use the focus routes: this box itself, or the one `allowed`
+/// address. A request without a peer address may not. An IPv4 client of an IPv6 socket shows as
+/// `::ffff:127.0.0.1`, hence the canonical form. Pure.
+pub fn may_use_focus(peer: Option<SocketAddr>, allowed: Option<Ipv4Addr>) -> bool {
+    peer.is_some_and(|a| {
+        let ip = a.ip().to_canonical();
+        ip.is_loopback() || allowed.is_some_and(|own| ip == own)
+    })
+}
+
+/// The address `--focus-peer` / `BKSHADING_FOCUS_PEER` allows, logged once at the start. Not set, or
+/// not a rig address (one WARN), it is none: the routes stay this box's own.
+pub fn focus_peer(raw: Option<&str>) -> Option<Ipv4Addr> {
+    let raw = raw.filter(|r| !r.trim().is_empty())?;
+    match rig_ipv4(raw) {
+        Ok(ip) => {
+            tracing::info!(peer = %ip, "focus requests are also answered for this address");
+            Some(ip)
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "BKSHADING_FOCUS_PEER ignored: focus requests only from this box itself");
+            None
+        }
+    }
 }
 
 /// The value of a `PUT /api/focus` body `{"normalised": 0..1}`, or why there is none. Pure.
@@ -64,15 +86,18 @@ fn lane(
     peer: Option<ConnectInfo<SocketAddr>>,
 ) -> Result<Arc<FocusLane>, (u16, &'static str)> {
     let peer = peer.map(|ConnectInfo(a)| a);
-    if !from_this_box(peer) {
+    if !may_use_focus(peer, s.focus_peer) {
         let mut refused = s
             .focus_refused
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         if refused.len() < MAX_REFUSED && refused.insert(peer.map(|a| a.ip())) {
-            tracing::warn!(caller = ?peer, "focus request refused: only this box itself may use it");
+            tracing::warn!(caller = ?peer, allowed = ?s.focus_peer, "focus request refused: only this box itself and the allowed address may use it");
         }
-        return Err((403, "focus requests are answered only for this box itself"));
+        return Err((
+            403,
+            "focus requests are answered only for this box itself and the address in BKSHADING_FOCUS_PEER",
+        ));
     }
     let Backend::Rest(session) = &s.backend else {
         return Err((
@@ -176,7 +201,7 @@ mod tests {
             "[::1]:5",
             "[::ffff:127.0.0.1]:5",
         ] {
-            assert!(from_this_box(Some(yes.parse().unwrap())), "{yes}");
+            assert!(may_use_focus(Some(yes.parse().unwrap()), None), "{yes}");
         }
         for no in [
             "10.77.9.5:5",
@@ -184,9 +209,45 @@ mod tests {
             "[::ffff:10.77.9.5]:5",
             "[fe80::1]:5",
         ] {
-            assert!(!from_this_box(Some(no.parse().unwrap())), "{no}");
+            assert!(!may_use_focus(Some(no.parse().unwrap()), None), "{no}");
         }
-        assert!(!from_this_box(None), "no peer address fails closed");
+        assert!(!may_use_focus(None, None), "no peer address fails closed");
+    }
+
+    #[test]
+    fn one_allowed_address_and_no_other_94() {
+        let allowed = Some(Ipv4Addr::new(10, 77, 9, 63));
+        for yes in ["10.77.9.63:5", "[::ffff:10.77.9.63]:5", "127.0.0.1:5"] {
+            assert!(may_use_focus(Some(yes.parse().unwrap()), allowed), "{yes}");
+        }
+        for no in ["10.77.9.6:5", "10.77.9.64:5", "[::10.77.9.63]:5"] {
+            assert!(!may_use_focus(Some(no.parse().unwrap()), allowed), "{no}");
+        }
+        assert!(!may_use_focus(None, allowed));
+    }
+
+    #[test]
+    fn the_setting_is_one_rig_address_or_nothing_94() {
+        assert_eq!(
+            focus_peer(Some(" 10.77.9.63 ")),
+            Some(Ipv4Addr::new(10, 77, 9, 63))
+        );
+        for none in [
+            None,
+            Some(""),
+            Some(" "),
+            Some("cam3"),
+            Some("10.77.9"),
+            Some("10.77.9.63:80"),
+            Some("10.77.9.0/24"),
+            Some("10.77.9.63,10.77.9.64"),
+            Some("0.0.0.0"),
+            Some("127.0.0.1"),
+            Some("169.254.1.1"),
+            Some("::1"),
+        ] {
+            assert_eq!(focus_peer(none), None, "{none:?}");
+        }
     }
 
     #[test]

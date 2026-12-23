@@ -136,7 +136,7 @@ impl Served {
     }
 }
 
-fn call(port: u16, method: &str, path: &str, body: &str) -> (u16, Value) {
+pub(crate) fn call(port: u16, method: &str, path: &str, body: &str) -> (u16, Value) {
     let mut c = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
     c.write_all(
         format!(

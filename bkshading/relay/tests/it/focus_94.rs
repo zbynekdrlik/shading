@@ -2,8 +2,12 @@
 //! zoom and HFR state of a camera that serves no display list (the Pocket 6K). Same real router and
 //! session as `focus_74.rs`.
 
-use crate::focus_74::{assist, found, peaking, session, Served, FORMAT, LIST, ZOOM};
+use crate::focus_74::{assist, call, found, peaking, session, Served, FORMAT, LIST, ZOOM};
 use crate::support::{Cam, FakeCamera};
+
+use std::io::{BufRead, BufReader, Read};
+use std::net::{Ipv4Addr, SocketAddr};
+use std::process::{Child, Command, Stdio};
 
 use bkshading_relay::http::RelayApi;
 use serde_json::{json, Value};
@@ -95,4 +99,110 @@ fn a_camera_found_again_is_asked_for_its_display_list_again_94() {
         assist(&s).1,
         json!({ "displays": { "Main LCD": true, "HDMI": false }, "unread": [], "focalLength": 24, "offSpeed": false })
     );
+}
+
+// ---- the one allowed address ----
+
+/// The status of each of the three focus requests.
+fn statuses(s: &Served) -> [u16; 3] {
+    [
+        s.json("PUT", "/api/focus", r#"{"normalised": 0.5}"#).0,
+        s.json("GET", "/api/focus", "").0,
+        assist(s).0,
+    ]
+}
+
+#[test]
+fn the_allowed_address_uses_all_three_routes_and_no_other_does_94() {
+    let cam = FakeCamera::start(peaking());
+    let camera = found(&cam, session(&cam));
+    let cambox = Ipv4Addr::new(10, 77, 9, 63);
+    let served = |allowed: Option<Ipv4Addr>, client: &str| {
+        let client: SocketAddr = client.parse().unwrap();
+        let api = RelayApi::new(camera.clone()).with_focus_peer(allowed);
+        Served::start(api, Some(client))
+    };
+    for client in ["10.77.9.64:40000", "[::ffff:10.77.9.64]:40000"] {
+        assert_eq!(
+            statuses(&served(Some(cambox), client)),
+            [403; 3],
+            "{client}"
+        );
+    }
+    assert_eq!(statuses(&served(None, "10.77.9.63:40000")), [403; 3]);
+    assert!(cam.seen().is_empty(), "{:?}", cam.seen());
+    for client in [
+        "10.77.9.63:40000",
+        "[::ffff:10.77.9.63]:40000",
+        "127.0.0.1:40000",
+    ] {
+        assert_eq!(
+            statuses(&served(Some(cambox), client)),
+            [200; 3],
+            "{client}"
+        );
+    }
+}
+
+#[test]
+fn a_header_never_makes_a_client_the_allowed_one_94() {
+    let cam = FakeCamera::start(peaking());
+    let api = RelayApi::new(found(&cam, session(&cam)))
+        .with_focus_peer(Some(Ipv4Addr::new(10, 77, 9, 63)));
+    let s = Served::start(api, Some("10.77.9.64:40000".parse().unwrap()));
+    for header in ["X-Forwarded-For: 10.77.9.63", "Forwarded: for=127.0.0.1"] {
+        // The header rides in the request line's tail: `call` writes the path as it is.
+        let path = format!("/api/focus HTTP/1.1\r\n{header}\r\nX-Rest:");
+        assert_eq!(s.json("GET", &path, "").0, 403, "{header}");
+    }
+}
+
+/// The real program, stopped when the test ends.
+struct Relay(Child);
+
+impl Drop for Relay {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn the_relay_starts_with_any_setting_and_says_what_it_made_of_it_94() {
+    for (value, level, text) in [
+        ("cam3", " WARN ", "BKSHADING_FOCUS_PEER ignored"),
+        ("10.77.9.63", " INFO ", "also answered for this address"),
+    ] {
+        // A port nobody listens on now; the camera's is closed too.
+        let free = || {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let port = free();
+        let mut relay = Relay(
+            Command::new(env!("CARGO_BIN_EXE_bkshading-relay"))
+                .args(["--bind", &format!("127.0.0.1:{port}")])
+                .args(["--camera", &format!("127.0.0.1:{}", free())])
+                .args(["--state-file", "/nonexistent/relay-state.json"])
+                .env("BKSHADING_FOCUS_PEER", value)
+                .env("NO_COLOR", "1")
+                .env("RUST_LOG", "info")
+                .env_remove("BKSHADING_REGISTER_URL")
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let mut journal = BufReader::new(relay.0.stdout.take().unwrap());
+        // It listens before it judges the setting, so the line means it is up. A relay that died
+        // ends the journal.
+        let line = journal
+            .by_ref()
+            .lines()
+            .map(Result::unwrap)
+            .find(|l| l.contains(text))
+            .unwrap_or_else(|| panic!("{value}: no such line"));
+        assert!(line.contains(level) && line.contains(value), "{line}");
+        // Loopback always works: 503 = past the address check, no camera.
+        assert_eq!(call(port, "GET", "/api/focus", "").0, 503, "{value}");
+    }
 }
