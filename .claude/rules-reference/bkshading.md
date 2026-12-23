@@ -677,6 +677,8 @@ Bluetooth app was not connected (owner 16.12.2026) - never offer those as causes
     the SAME session; a display name is percent-encoded), the BLE case in
     `relay/tests/it/ble_live_camera_45.rs`, `service/tests/it/lut_alert_47.rs`, two `alerts.spec.js` tests
     (the stub STATE carries `lut` HDMI on, `e2e-config.toml` expects it).
+- An f-number that moves with `focalMm` (same read or the next one) is the zoom, not a hand: re-based
+  quietly (shading#97, v0.2.50).
 - Tests: `relay/tests/it/outside_change_46.rs` (fake camera; a 1 ms read floor makes every
   `read_state` real; the fake applies a PUT only AFTER its `put_delay`, so an in-flight read needs
   TWO PUTs -- iso fast, kelvin delayed -- and an unsettled read-back needs `iris_latency`; each
@@ -1036,6 +1038,9 @@ goes onto one camera, all, or the cameras selected on the cards, each camera get
 - Trying a new grader on the live camera without a deploy: run a second service on dev1 with only that
   camera in its config (port 8779, `address` = the relay itself, the strih's tally url). `PUT /api/looks`
   answers `no-reading` until somebody also fetches `preview.jpg`.
+- People differ in HUE (a child stood 10 degrees from the adult on cam5, 23.12.2026): with the look's own
+  tint the hue stays the person's up to `PERSON_HUE`; kelvin follows the strength of the colour. So a
+  tint turned wrong is brought back to the look's own, never to one person's skin.
 - One face cannot tell a person's own colour from a wrong kelvin (see the skin helper), so the
   protection is the narrow range around the look (`MIRED_LIMIT`), not a better reading.
 - `ON_AIR.mired` 3.4 = one 50 K step from 3850 K up. A larger one breaks the Lab test on bright white
