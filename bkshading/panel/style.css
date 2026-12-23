@@ -94,8 +94,9 @@ button { font: inherit; color: inherit; }
     flex: none; min-width: 48px; min-height: 48px; border-radius: 12px; border: 1px solid var(--line);
     background: var(--btn); color: var(--btn-text); font-size: 22px; cursor: pointer;
 }
+/* It gives way in a narrow bar, down to its number; the title says the rest. */
 .hidden-chip {
-    flex: none; padding: 8px 12px; border-radius: 999px; border: 1px dashed var(--dim);
+    flex: 0 1 auto; min-width: 44px; overflow: hidden; text-overflow: ellipsis; padding: 8px 12px; border-radius: 999px; border: 1px dashed var(--dim);
     background: transparent; color: var(--label); font-size: 14px; font-weight: 600; cursor: pointer;
 }
 .note { font-size: 14px; font-weight: 600; color: var(--label); min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: right; }
@@ -423,7 +424,7 @@ dialog.ble .list-head { display: flex; align-items: center; gap: 10px; margin: 0
 dialog.ble .list-head h3 { margin: 0; flex: 1; font-size: 15px; font-weight: 700; color: var(--label); }
 dialog.ble button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; white-space: nowrap; }
 dialog.ble button.small { min-height: 38px; padding: 0 12px; font-size: 14px; }
-dialog.ble button.primary { background: var(--accent); border-color: var(--accent); color: #0b1220; }
+dialog.ble button.primary { background: var(--accent); border-color: var(--accent); color: var(--card); }
 dialog.ble button:disabled { opacity: 0.5; cursor: default; }
 dialog.ble .spin {
     width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--track); border-top-color: var(--accent);
@@ -517,15 +518,22 @@ dialog.ble .dfoot button { margin-left: auto; }
    `display: contents` (its buttons sit in the bar as before) and the burger is gone. */
 .menu { display: contents; }
 .burger { display: none; }
+/* shading#98: from 1100 px down the keys and the gaps tighten, so the version still fits. */
+@media (max-width: 1100px) {
+    .bar { gap: 6px; }
+    .bar .iconbtn { min-width: 44px; }
+}
 /* Between the phone menu (700 px) and ~1000 px the full bar would push the page sideways: the
    version goes and the bar and the pills tighten (measured: theme.spec.js "the top bar never
    scrolls the page sideways"). */
 @media (max-width: 1000px) {
-    .bar { gap: 6px; padding: 12px 10px; }
+    .bar { padding: 12px 10px; }
     .bar .title { font-size: 18px; }
     .ver, .tls { display: none; }
     .seg button { padding: 0 8px; font-size: 15px; }
 }
+/* The name of the page makes room for the last key (shading#98). */
+@media (min-width: 701px) and (max-width: 800px) { .bar .title { display: none; } }
 @media (max-width: 700px) {
     .ver, .tls, .note { display: none; }
     .burger { display: inline-block; }
@@ -592,6 +600,16 @@ dialog.presets .del.armed { background: var(--bad-bg); color: var(--bad-text); b
 dialog.presets .presults li { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 4px 0; font-size: 14.5px; }
 dialog.presets .presults li[data-outcome="partial"], dialog.presets .presults li[data-outcome="skipped"] { color: var(--warn-text); }
 dialog.presets .presults li[data-outcome="failed"] { color: var(--bad-text); }
+
+/* shading#98: the settings, in the manner of the presets. */
+.settings-key { padding: 0; }
+dialog.settings h3 { margin: 14px 0 4px; font-size: 16px; color: var(--text); }
+dialog.settings .pacts { min-height: 48px; margin-bottom: 12px; }
+dialog.settings .pacts button { min-width: 72px; }
+dialog.settings .pacts button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--card); }
+@media (max-width: 700px) {
+    .menu .settings-key::after { content: " Nastavenia"; font-size: 15px; font-weight: 600; }
+}
 
 /* shading#83: the colour wheels, a sheet docked at the bottom: the cards stay visible above it and
    can be scrolled clear of it. */

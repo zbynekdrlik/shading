@@ -510,8 +510,9 @@ pub struct CameraView {
     /// reads as `Ok` (no badge).
     #[serde(default)]
     pub control: ControlStatus,
-    /// The shutter (denominator) the service config expects for this camera (shading#47,
-    /// additive): the camera's `expected_shutter`, else the venue-wide one; `None` without either.
+    /// The shutter (denominator) this camera must run (shading#47, additive): the camera's own
+    /// `expected_shutter`, else the venue's (chosen in the panel, shading#98, else the config's);
+    /// `None` = not checked.
     /// `#[serde(default)]`: an older service's view reads as `None`.
     #[serde(default)]
     pub expected_shutter: Option<i64>,
