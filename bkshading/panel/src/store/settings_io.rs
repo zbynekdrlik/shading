@@ -11,8 +11,8 @@ use crate::behave::settings::{read_answer, refusal_text, saved_note};
 const TIMEOUT_MS: u64 = 10_000;
 
 /// Asks the service; the settings of its answer are shown unless a newer question is under way.
-/// `Err` = the refusal's word, `None` without an answer.
-async fn ask(store: Store, method: &str, body: Option<String>) -> Result<(), Option<String>> {
+/// `Ok` = whether they are; `Err` = the refusal's word, `None` without an answer.
+async fn ask(store: Store, method: &str, body: Option<String>) -> Result<bool, Option<String>> {
     let mine = store
         .settings_ask
         .try_update_value(|n| {
@@ -30,10 +30,11 @@ async fn ask(store: Store, method: &str, body: Option<String>) -> Result<(), Opt
     let settings = read_answer(&text).inspect_err(|word| {
         leptos::logging::log!("[settings] {method} refused: {word:?}");
     })?;
-    if store.settings_ask.get_value() == mine {
+    let newest = store.settings_ask.get_value() == mine;
+    if newest {
         store.settings.set(Some(settings));
     }
-    Ok(())
+    Ok(newest)
 }
 
 /// Reads the settings. A failure is said only while there is nothing to show: a later read behind
@@ -42,8 +43,8 @@ pub async fn load(store: Store) {
     let empty = move || store.settings.with_untracked(Option::is_none);
     let first = empty();
     match ask(store, "GET", None).await {
-        Ok(()) if first => store.settings_note.set(None),
-        Ok(()) => {}
+        Ok(true) if first => store.settings_note.set(None),
+        Ok(_) => {}
         Err(word) if empty() => {
             let text = refusal_text(word.as_deref()).to_string();
             store.settings_note.set(Some((text, true)));
@@ -63,7 +64,7 @@ pub async fn choose(store: Store, choice: Option<i64>) {
     };
     let body = serde_json::to_string(&put).unwrap_or_default();
     let note = match ask(store, "PUT", Some(body)).await {
-        Ok(()) => (saved_note(choice), false),
+        Ok(_) => (saved_note(choice), false),
         Err(word) => (refusal_text(word.as_deref()).to_string(), true),
     };
     store.settings_note.set(Some(note));

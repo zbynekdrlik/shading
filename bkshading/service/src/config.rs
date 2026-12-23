@@ -287,7 +287,8 @@ impl ServiceConfig {
 
     /// shading#47: one problem per camera whose shutter this config does not check (no
     /// `expected_shutter`, own or venue-wide). `GET /api/status` lists them, so an unarmed check is
-    /// a visible `warn` on dcontroller's map instead of silence (12.12.2026: the alert existed, nobody had armed it).
+    /// a visible `warn` on dcontroller's map instead of silence (12.12.2026: the alert existed,
+    /// nobody had armed it).
     pub fn shutter_check_problems(&self) -> Vec<String> {
         self.cameras
             .iter()
