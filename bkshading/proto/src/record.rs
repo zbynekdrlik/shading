@@ -93,7 +93,9 @@ pub fn cards(set: &WorkingSet) -> Cards {
     if set.workingset.is_empty() {
         return Cards::Unknown;
     }
-    let slots: Vec<&MediaSlot> = set.workingset.iter().flatten().collect();
+    // An empty slot is `null` on the Pocket 4K; the 6K fills it with zeros (cam3, 23.12.2026).
+    let has_card = |s: &&MediaSlot| s.total_space != Some(0);
+    let slots: Vec<&MediaSlot> = set.workingset.iter().flatten().filter(has_card).collect();
     let active = slots.iter().find(|s| s.active_disk == Some(true));
     match active.or(slots.first()) {
         None => Cards::NoCard,
