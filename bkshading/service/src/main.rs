@@ -459,7 +459,12 @@ async fn main() -> Result<()> {
         "bkshading service starting"
     );
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    let app = router(state.clone());
+    let mut app = router(state.clone());
+    // shading#82: the page /view's picture, only with `[vswitcher]`.
+    match &state.config.vswitcher {
+        Some(v) => app = app.merge(bkshading::view::start(v, power)),
+        None => tracing::info!("shading picture: off (no [vswitcher] in the config)"),
+    }
     // shading#41: with `[tls]`, the same router also over HTTPS on the `[tls]` port, its
     // certificate kept by ACME. Without it nothing below runs and nothing changes.
     match (&state.config.tls, &tls_state) {

@@ -339,6 +339,7 @@ dependencies = [
  "axum",
  "axum-server",
  "base64 0.22.1",
+ "bkshading-picture",
  "bkshading-proto",
  "bkshading-relay",
  "bytes",
@@ -372,6 +373,7 @@ dependencies = [
 name = "bkshading-panel"
 version = "0.2.54"
 dependencies = [
+ "bkshading-picture",
  "bkshading-proto",
  "console_error_panic_hook",
  "js-sys",
