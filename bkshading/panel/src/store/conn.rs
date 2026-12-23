@@ -41,8 +41,13 @@ pub fn reconnect_delay(attempt: u32) -> u32 {
 /// The push socket's URL for a page served over `scheme` (`http:` / `https:`) from `host`. The
 /// socket is the service's root `/ws`, wherever the panel itself is served.
 pub fn ws_url(scheme: &str, host: &str) -> String {
+    socket_url(scheme, host, "/ws")
+}
+
+/// The URL of the service's socket at `path`.
+pub fn socket_url(scheme: &str, host: &str, path: &str) -> String {
     let ws = if scheme == "https:" { "wss" } else { "ws" };
-    format!("{ws}://{host}/ws")
+    format!("{ws}://{host}{path}")
 }
 
 #[cfg(test)]

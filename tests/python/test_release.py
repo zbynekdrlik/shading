@@ -6,6 +6,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import stat
 import subprocess
 import tarfile
@@ -148,6 +149,7 @@ def make_build(tmp_path, **override):
         release.RELAY_ARM64: elf(183),
         release.SERVICE_LINUX: elf(62),
         release.SERVICE_WINDOWS: pe(0x8664),
+        release.PICTURE_LINUX: elf(62),
     }
     content.update(override)
     for name, src in release.ASSETS.items():
@@ -190,6 +192,33 @@ def test_stage_tarball_holds_the_executable_service_and_its_web_assets(tmp_path)
     assert members["bkshading-service/bkshading"].mode & 0o111 == 0o111
 
 
+def test_stage_tarball_holds_the_executable_picture_program_and_its_unit(tmp_path):
+    build, web = make_build(tmp_path)
+    dist = tmp_path / "dist"
+    release.stage(build, str(dist), web_dir=web)
+    with tarfile.open(dist / release.PICTURE_LINUX) as tar:
+        members = {m.name: m for m in tar.getmembers()}
+        unit = tar.extractfile("bkshading-picture/bkshading-picture.service").read().decode()
+    assert set(members) == {
+        "bkshading-picture/bkshading-picture",
+        "bkshading-picture/bkshading-picture.service",
+    }
+    assert members["bkshading-picture/bkshading-picture"].mode & 0o777 == 0o755
+    assert members["bkshading-picture/bkshading-picture.service"].mode & 0o111 == 0
+    assert "ExecStart=/usr/local/bin/bkshading-picture serve $OPTIONS\n" in unit
+
+
+def test_the_picture_unit_makes_the_folder_of_the_socket_the_service_looks_for():
+    with open(release.PICTURE_UNIT, encoding="utf-8") as fh:
+        unit = fh.read()
+    with open(os.path.join(REPO, "bkshading", "picture", "src", "lib.rs"), encoding="utf-8") as fh:
+        socket = re.search(r'DEFAULT_SOCKET: &str = "([^"]+)"', fh.read()).group(1)
+    folder = re.search(r"^RuntimeDirectory=(\S+)$", unit, re.MULTILINE).group(1)
+    assert os.path.dirname(socket) == f"/run/{folder}"
+    # the group gets in, nobody else
+    assert "\nRuntimeDirectoryMode=0750\n" in unit
+
+
 @pytest.mark.parametrize(
     "asset,data",
     [
@@ -200,6 +229,7 @@ def test_stage_tarball_holds_the_executable_service_and_its_web_assets(tmp_path)
         (release.SERVICE_WINDOWS, pe(0xAA64)),  # an ARM64 exe
         (release.SERVICE_WINDOWS, pe(0x014C)),  # a 32-bit x86 exe
         (release.SERVICE_LINUX, b"#!/bin/sh\n"),
+        (release.PICTURE_LINUX, elf(183)),
     ],
 )
 def test_stage_refuses_a_binary_built_for_the_wrong_machine(tmp_path, asset, data):
@@ -276,7 +306,7 @@ def test_publish_creates_the_release_at_the_commit_with_every_asset(tmp_path, mo
     dist = staged_dist(tmp_path)
     log = fake_gh(tmp_path, monkeypatch, 1, view_err="release not found\n")
     out = release.publish(dist, repo=workspace(tmp_path, "0.1.0"), env=ENV)
-    assert out == f"published v0.1.0 at {SHA} with 8 files"
+    assert out == f"published v0.1.0 at {SHA} with 10 files"
     create = calls(log)[-1]
     assert create[:7] == ["release", "create", "v0.1.0", "--target", SHA, "--title", "v0.1.0"]
     assert sorted(os.path.basename(f) for f in create[9:]) == sorted(os.listdir(dist))

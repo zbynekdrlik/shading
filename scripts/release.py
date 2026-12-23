@@ -9,7 +9,7 @@ Subcommands (each exits non-zero with a message naming what is wrong):
   stage BUILD DIST         check the CI binaries in BUILD are built for their asset's machine
                            (ELF e_machine / PE), copy them into DIST under their
                            release asset names (executable), the Linux service as a tarball with
-                           its web/ assets, and write one `<asset>.sha256` (sha256sum format) each.
+                           its web/ assets, the picture program as one with its unit, and write one `<asset>.sha256` (sha256sum format) each.
   publish DIST             create release v<version> at $GITHUB_SHA with every file in DIST.
                            Published assets never change (the intercom rule): a release that
                            already carries every asset is left alone (a CI re-run), one that
@@ -37,6 +37,7 @@ RELAY_AMD64 = "bkshading-relay-linux-amd64"
 RELAY_ARM64 = "bkshading-relay-linux-arm64"
 SERVICE_LINUX = "bkshading-service-linux-amd64.tar.gz"
 SERVICE_WINDOWS = "bkshading-service-windows-amd64.exe"
+PICTURE_LINUX = "bkshading-picture-linux-amd64.tar.gz"
 ASSETS = {
     RELAY_AMD64: os.path.join("linux", "release", "bkshading-relay"),
     RELAY_ARM64: os.path.join(
@@ -44,10 +45,13 @@ ASSETS = {
     ),
     SERVICE_LINUX: os.path.join("linux", "release", "bkshading"),
     SERVICE_WINDOWS: os.path.join("windows", "bkshading.exe"),
+    PICTURE_LINUX: os.path.join("linux", "release", "bkshading-picture"),
 }
 # The tarball's `web/` is a copy of the operator panel the service embeds (shading#16: Trunk's dist,
 # downloaded by the release job from the `panel` job's artifact). Not needed at runtime (CONTRACT).
 WEB_DIR = os.path.join(REPO, "bkshading", "panel", "dist")
+# The picture program's unit belongs to its version, so it travels with it (shading#82).
+PICTURE_UNIT = os.path.join(REPO, "systemd", "bkshading-picture.service")
 
 
 class ReleaseError(Exception):
@@ -121,7 +125,13 @@ def sha256_line(path):
 
 # The machine each asset must be built for: ELF e_machine (62 = x86-64, 183 = AArch64), or a PE
 # image's COFF Machine ("pe:0x8664" = x86-64).
-MACHINE = {RELAY_AMD64: 62, RELAY_ARM64: 183, SERVICE_LINUX: 62, SERVICE_WINDOWS: "pe:0x8664"}
+MACHINE = {
+    RELAY_AMD64: 62,
+    RELAY_ARM64: 183,
+    SERVICE_LINUX: 62,
+    SERVICE_WINDOWS: "pe:0x8664",
+    PICTURE_LINUX: 62,
+}
 
 
 def binary_machine(path):
@@ -139,8 +149,18 @@ def binary_machine(path):
 
 
 def _executable(info):
-    info.mode = 0o755 if info.isfile() and info.name.endswith("/bkshading") else info.mode
+    info.mode = 0o755
     return info
+
+
+def _tarball(dest, folder, binary, beside):
+    """One flat `folder`: `binary` under its own name, and each `beside` (path -> name). The binary
+    is stored executable, because download-artifact drops the exec bit."""
+    with tarfile.open(dest, "w:gz") as tar:
+        name = f"{folder}/{os.path.basename(binary)}"
+        tar.add(binary, arcname=name, filter=_executable)
+        for path, name in beside.items():
+            tar.add(path, arcname=f"{folder}/{name}")
 
 
 def stage(build, dist, web_dir=WEB_DIR):
@@ -157,18 +177,15 @@ def stage(build, dist, web_dir=WEB_DIR):
     os.makedirs(dist, exist_ok=True)
     for name, src in ASSETS.items():
         dest = os.path.join(dist, name)
+        binary = os.path.join(build, src)
+        # The layouts camera-box installs.
         if name == SERVICE_LINUX:
-            # One flat dir in the tarball: `bkshading` + `web/` (the layout camera-box installs).
-            # The binary is stored executable: download-artifact drops the exec bit.
-            with tarfile.open(dest, "w:gz") as tar:
-                tar.add(
-                    os.path.join(build, src),
-                    arcname="bkshading-service/bkshading",
-                    filter=_executable,
-                )
-                tar.add(web_dir, arcname="bkshading-service/web")
+            _tarball(dest, "bkshading-service", binary, {web_dir: "web"})
+        elif name == PICTURE_LINUX:
+            unit = {PICTURE_UNIT: os.path.basename(PICTURE_UNIT)}
+            _tarball(dest, "bkshading-picture", binary, unit)
         else:
-            shutil.copyfile(os.path.join(build, src), dest)
+            shutil.copyfile(binary, dest)
             os.chmod(dest, 0o755)
         with open(dest + ".sha256", "w", encoding="utf-8") as fh:
             fh.write(sha256_line(dest))
