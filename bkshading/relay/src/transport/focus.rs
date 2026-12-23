@@ -28,8 +28,8 @@ use super::rest::{body_tail, CameraAddr, RestClient, RestError};
 use super::{lock, CameraSession};
 
 mod assist;
-pub use assist::AssistRead;
 use assist::{AssistAnswer, AssistHealth};
+pub use assist::AssistRead;
 
 /// One focus request's whole budget at the camera (the other requests get `REST_TIMEOUT`, 1 s).
 pub const FOCUS_TIMEOUT: Duration = Duration::from_millis(300);
@@ -230,8 +230,9 @@ type Readers<T> = Mutex<Vec<oneshot::Sender<Result<T, FocusError>>>>;
 #[derive(Clone)]
 struct Known {
     addr: CameraAddr,
-    /// The display names (`monitoring/display`), read once while this camera is known.
-    displays: Arc<OnceLock<Vec<String>>>,
+    /// The display names (`monitoring/display`), read once while this camera is known. `None` = it
+    /// serves no such list (shading#94).
+    displays: Arc<OnceLock<Option<Vec<String>>>>,
 }
 
 struct Command {
