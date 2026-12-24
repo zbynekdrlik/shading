@@ -18,9 +18,9 @@ use crate::server::{Client, Server};
 use crate::unix_ns;
 
 /// From a share that went, or cannot be taken, to the next attempt.
-const AGAIN: Duration = Duration::from_millis(500);
+pub(super) const AGAIN: Duration = Duration::from_millis(500);
 /// How long the card may still draw a picture that was offered; after it the one before is taken.
-const DRAWN_WITHIN: Duration = Duration::from_millis(15);
+pub(super) const DRAWN_WITHIN: Duration = Duration::from_millis(15);
 /// Key pictures are large: no more than two a second, however many viewers ask.
 const KEY_PAUSE: Duration = Duration::from_millis(500);
 
@@ -149,14 +149,14 @@ impl Watch<'_> {
 }
 
 /// Why a share cannot be encoded.
-enum Refusal {
+pub(super) enum Refusal {
     /// This share or this moment: another attempt may succeed.
     Now(String),
     /// The card is not usable any more.
     Fatal(anyhow::Error),
 }
 
-fn unless_lost(e: CardError) -> Refusal {
+pub(super) fn unless_lost(e: CardError) -> Refusal {
     match e {
         CardError::Vulkan {
             result: vk::Result::ERROR_DEVICE_LOST,

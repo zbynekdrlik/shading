@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use bkshading_picture::message::{Codec, Message, PictureHead, State};
+use bkshading_picture::message::{Codec, Message, PictureHead, RawHead, State};
 use bkshading_picture::pattern::{PANEL_AT, SQUARE, SQUARES_AT};
 use bkshading_picture::reader::{connect, Asks, Messages};
 
@@ -69,15 +69,21 @@ impl Place {
             self.base(),
             "--socket",
             socket.to_str().expect("a path"),
+            "--previews-share",
+            "bkshading/test",
         ];
         let program = program(&[&args[..], more].concat()).spawn();
         Program(program.expect("start the encoder"))
     }
 
     async fn watch(&self) -> Watching {
+        self.watch_at(self.socket()).await
+    }
+
+    async fn watch_at(&self, socket: PathBuf) -> Watching {
         let end = Instant::now() + LIMIT;
         loop {
-            match connect(&self.socket()).await {
+            match connect(&socket).await {
                 Ok((messages, asks)) => return Watching { messages, asks },
                 Err(e) if Instant::now() > end => panic!("the encoder does not listen: {e}"),
                 Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
@@ -260,6 +266,73 @@ async fn a_killed_encoder_leaves_nothing_that_stops_the_next() {
     assert!(place.socket().exists(), "killed, so its socket stays");
     let _serving = place.serving(&[]);
     place.watch().await.pictures(5).await;
+}
+
+/// The number in the squares of a raw picture.
+fn squares(head: RawHead, pixels: &[u8]) -> u64 {
+    let y = PANEL_AT.1 + SQUARES_AT.1 + SQUARE / 2;
+    let on = |bit: usize| {
+        let x = PANEL_AT.0 + SQUARES_AT.0 + bit * SQUARE + SQUARE / 2;
+        u64::from(pixels[(y * usize::from(head.width) + x) * 4] > 127)
+    };
+    (0..32).fold(0, |n, bit| n << 1 | on(bit))
+}
+
+/// The size the previews have with seven cameras, beside somebody who watches the large picture.
+#[tokio::test]
+async fn the_previews_come_raw_and_only_when_asked_for() {
+    let place = Place::new();
+    let _drawing = place.drawing(3840, 1080);
+    let _serving = place.serving(&[]);
+    let mut large = place.watch().await;
+    large.pictures(3).await;
+    let mut small = place
+        .watch_at(place.socket().with_file_name("previews.sock"))
+        .await;
+    assert_eq!(small.next().await, Err(State::Live));
+    let quiet = tokio::time::timeout(Duration::from_millis(500), small.messages.next()).await;
+    assert!(quiet.is_err(), "nothing was asked for");
+
+    let mut last = 0;
+    for _ in 0..10 {
+        let from = Instant::now();
+        small.asks.key().await.expect("ask");
+        let message = tokio::time::timeout(LIMIT, small.messages.next()).await;
+        let message = message.expect("in time").expect("the program lives");
+        let Message::Raw(head, pixels) = Message::decode(&message).expect("a message") else {
+            panic!("not a raw picture");
+        };
+        println!("picture {} in {:?}", head.number, from.elapsed());
+        assert_eq!((head.width, head.height), (3840, 1080));
+        assert!(head.number > last);
+        last = head.number;
+        assert_eq!(
+            squares(head, pixels),
+            head.number,
+            "whole and the one it says"
+        );
+        // the bars and their grain, not only the panel
+        let end = &pixels[pixels.len() - 4..];
+        assert!(end[3] == 255 && end[..3].iter().any(|c| *c > 0), "{end:?}");
+        assert!(bkshading_picture::unix_ns() - head.grid_ns < 1_000_000_000);
+    }
+    large.pictures(30).await;
+}
+
+#[tokio::test]
+async fn a_question_before_there_is_a_share_is_answered_later() {
+    let place = Place::new();
+    let _serving = place.serving(&[]);
+    let mut small = place
+        .watch_at(place.socket().with_file_name("previews.sock"))
+        .await;
+    assert_eq!(small.next().await, Err(State::NoWriter));
+    small.asks.key().await.expect("ask");
+    let _drawing = place.drawing(1280, 720);
+    small.state(State::Live).await;
+    let message = tokio::time::timeout(LIMIT, small.messages.next()).await;
+    let message = message.expect("in time").expect("the program lives");
+    assert!(matches!(Message::decode(&message), Ok(Message::Raw(..))));
 }
 
 #[test]

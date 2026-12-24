@@ -11,6 +11,9 @@
 //! - `reader` and `server` (unix): the two ends of the socket;
 //! - `card` (feature `card`, Linux): the share, the encoder and the test picture on the card.
 //!
+//! The small pictures of all cameras (`vswitcher/previews`, shading#109) go another way through the
+//! same program: raw, over a socket of their own, one for each question, because they are measured.
+//!
 //! **The connection is the wish to watch.** The service connects while somebody watches and closes
 //! when nobody does; the program works on the card only while it is connected.
 
@@ -37,3 +40,6 @@ pub fn unix_ns() -> i64 {
 
 /// Where the program listens when nothing else is said (`RuntimeDirectory=bkshading-picture`).
 pub const DEFAULT_SOCKET: &str = "/run/bkshading-picture/picture.sock";
+
+/// Where the program gives the previews' picture, when nothing else is said (shading#109).
+pub const DEFAULT_PREVIEWS_SOCKET: &str = "/run/bkshading-picture/previews.sock";

@@ -10,15 +10,19 @@ use std::fmt;
 /// page can be of different releases.
 pub const FORMAT: u8 = 1;
 
-/// The largest message a reader takes: many times a key picture at the highest bit rate.
-pub const MAX_MESSAGE: usize = 8 << 20;
+/// The largest message a reader takes: a raw picture of 3840x2160, twice what the previews need.
+pub const MAX_MESSAGE: usize = 34 << 20;
 
 /// The bytes in front of a picture's stream.
 pub const PICTURE_HEAD: usize = 32;
 
+/// The bytes in front of a raw picture's pixels.
+pub const RAW_HEAD: usize = 22;
+
 const PICTURE: u8 = 1;
 const STATUS: u8 = 2;
 const CLOCK: u8 = 3;
+const RAW: u8 = 4;
 
 const KEY: u8 = 1;
 
@@ -43,6 +47,24 @@ pub struct PictureHead {
     pub grid_ns: i64,
     /// When its stream was finished, Unix time in ns.
     pub encoded_ns: i64,
+}
+
+/// What is said about one raw picture (shading#109).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RawHead {
+    pub width: u16,
+    pub height: u16,
+    /// The writer's running number.
+    pub number: u64,
+    /// When the picture was due on the writer's grid, Unix time in ns.
+    pub grid_ns: i64,
+}
+
+impl RawHead {
+    /// The bytes of its pixels.
+    pub fn pixels(&self) -> usize {
+        usize::from(self.width) * usize::from(self.height) * 4
+    }
 }
 
 /// How the way from the card stands, when it is not a picture that says so.
@@ -86,6 +108,9 @@ impl State {
 pub enum Message<'a> {
     /// One picture: its head and its access unit (Annex B, a key picture with its parameter sets).
     Picture(PictureHead, &'a [u8]),
+    /// One picture as it is on the card: RGBA, 8 bit, row by row without gaps. Only on the socket of
+    /// the previews (shading#109), never to a page.
+    Raw(RawHead, &'a [u8]),
     /// `detail` is technical and in English, for the log and a tooltip.
     Status(State, &'a str),
     /// The answer to [`Ask::Clock`]: the page's own number back, and the service's Unix time in ns.
@@ -140,6 +165,16 @@ impl<'a> Message<'a> {
                 out.extend_from_slice(stream);
                 out
             }
+            Message::Raw(head, pixels) => {
+                let mut out = Vec::with_capacity(RAW_HEAD + pixels.len());
+                out.extend([RAW, FORMAT]);
+                out.extend(head.width.to_le_bytes());
+                out.extend(head.height.to_le_bytes());
+                out.extend(head.number.to_le_bytes());
+                out.extend(head.grid_ns.to_le_bytes());
+                out.extend_from_slice(pixels);
+                out
+            }
             Message::Status(state, detail) => {
                 let mut out = vec![STATUS, FORMAT, state.code()];
                 out.extend_from_slice(detail.as_bytes());
@@ -181,6 +216,20 @@ impl<'a> Message<'a> {
                 };
                 Ok(Message::Picture(head, stream))
             }
+            RAW => {
+                let short = WireError::Malformed("a raw picture shorter than its head");
+                let (head, pixels) = rest.split_at_checked(RAW_HEAD - 2).ok_or(short)?;
+                let head = RawHead {
+                    width: u16::from_le_bytes([head[0], head[1]]),
+                    height: u16::from_le_bytes([head[2], head[3]]),
+                    number: u64::from_le_bytes(eight(&head[4..])?),
+                    grid_ns: i64::from_le_bytes(eight(&head[12..])?),
+                };
+                if pixels.len() != head.pixels() {
+                    return Err(WireError::Malformed("a raw picture of another size"));
+                }
+                Ok(Message::Raw(head, pixels))
+            }
             STATUS => {
                 let (code, detail) = rest
                     .split_first()
@@ -221,7 +270,8 @@ fn eight(bytes: &[u8]) -> Result<[u8; 8], WireError> {
 /// What the page asks the service, and the service the program.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ask {
-    /// A picture to start at: the one asking has just come, or lost some.
+    /// A picture to start at: the one asking has just come, or lost some. On the socket of the
+    /// previews: the next picture; none comes that was not asked for.
     Key,
     /// The service's clock. The number comes back with the answer ([`Message::Clock`]).
     Clock(u64),
