@@ -1,6 +1,7 @@
 //! shading#44: the panel lifecycle log in the service — `POST /api/panel/lifecycle` through the
 //! real router logs one INFO line per event and lists it at `GET /api/panel/lifecycle`; a garbage
-//! body is refused with 200 `{error}` and stores nothing; the list keeps the last 200.
+//! body is refused with 200 `{error}` and stores nothing; the list keeps the last 200. And
+//! shading#109: what the preview worker logs of a camera that is off.
 //!
 //! A program of its own, not in `tests/it/` (shading#88): these tests read the log through a
 //! subscriber of their own thread, but `tracing` remembers per PROCESS whether a log line is wanted.
@@ -10,13 +11,19 @@
 use std::io::Write;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use bkshading::aggregator::Aggregator;
 use bkshading::config::ServiceConfig;
 use bkshading::http::{router, AppState};
 use bkshading::layout::LayoutStore;
 use bkshading::lifecycle::{LifecycleLog, KEPT_EVENTS};
+use bkshading::preview::decimate::Decimator;
+use bkshading::preview::frame::RawFrame;
+use bkshading::preview::source::PreviewSource;
 use bkshading::preview::store::PreviewStore;
+use bkshading::preview::worker::{cycle, RepeatGate};
+use bkshading::preview::PreviewConfig;
 use bkshading::registry::RelayRegistry;
 use bkshading::usage::UsageStore;
 use bkshading_proto::lifecycle::{
@@ -546,4 +553,63 @@ fn the_default_budget_takes_a_whole_beacon_after_an_outage() {
     let n = full.len();
     let got = log.record(&batch("p1", full), "10.0.0.1", 1_000);
     assert_eq!((got.stored, got.dropped), (n, 0));
+}
+
+/// Gives `frames` pictures, then ends.
+struct Feed {
+    frames: u32,
+}
+
+impl PreviewSource for Feed {
+    fn name(&self) -> &str {
+        "feed"
+    }
+    fn next_frame(
+        &mut self,
+        _: Duration,
+        keep: &mut dyn FnMut() -> bool,
+    ) -> anyhow::Result<Option<RawFrame>> {
+        if self.frames == 0 {
+            anyhow::bail!("not found within 5s");
+        }
+        self.frames -= 1;
+        Ok(keep().then(|| RawFrame::new(2, 2, vec![90; 12])))
+    }
+}
+
+/// shading#109: the log says "connected again" only when a camera shows a picture again. Since the
+/// previews come from the switcher's picture first, building a source always succeeds, and a camera
+/// that is off was said to be connected again every seven seconds while a panel was open.
+#[test]
+fn a_camera_that_is_off_is_not_said_to_be_connected_again() {
+    let log = Captured::default();
+    let _guard = log.install();
+    let count = |text: &str| log.lines().iter().filter(|l| l.contains(text)).count();
+    let cfg = PreviewConfig::default();
+    let store = PreviewStore::new();
+    let mut decim = Decimator::new(cfg.fps);
+    let mut trouble = RepeatGate::default();
+    let mut run = |frames| {
+        let build = move |_: &str, _: &PreviewConfig| -> anyhow::Result<Box<dyn PreviewSource>> {
+            Ok(Box::new(Feed { frames }))
+        };
+        cycle(
+            "cam1",
+            "CAM1 (usb)",
+            &cfg,
+            &store,
+            build,
+            &mut decim,
+            &mut trouble,
+        )
+    };
+
+    for _ in 0..4 {
+        run(0);
+    }
+    assert_eq!(count("not found within 5s"), 1, "one warning");
+    assert_eq!(count("connected again"), 0, "no picture came");
+
+    assert!(run(3).recovered);
+    assert_eq!(count("connected again"), 1, "said once, at the picture");
 }
