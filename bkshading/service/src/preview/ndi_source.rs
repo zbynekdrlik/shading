@@ -346,6 +346,7 @@ impl NdiLib {
             let is_bare = path.parent().is_none_or(|p| p.as_os_str().is_empty());
             if is_bare || path.exists() {
                 if let Ok(lib) = unsafe { Library::new(path) } {
+                    ndi_log::tell_us(&lib, path);
                     return Self::init(lib);
                 }
             }
@@ -844,6 +845,8 @@ fn tight_rows(data: &[u8], stride: usize, row_bytes: usize, height: usize) -> Ve
     out
 }
 
+#[path = "ndi_log.rs"]
+mod ndi_log;
 #[path = "ndi_snapshot.rs"]
 mod ndi_snapshot;
 use ndi_snapshot::{end_receiver, snapshot_frame};
