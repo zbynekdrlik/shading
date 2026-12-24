@@ -132,11 +132,7 @@ pub fn cycle(
     match build(source_name, cfg) {
         Ok(mut src) => {
             let was_failing = trouble.in_streak();
-            if was_failing {
-                tracing::info!(cam = %cam_id, source = %source_name, "preview source connected again");
-            } else {
-                tracing::debug!(cam = %cam_id, source = %source_name, "preview source connected");
-            }
+            tracing::debug!(cam = %cam_id, source = %source_name, "preview source built");
             let end = run_source(cam_id, src.as_mut(), cfg, store, decim, trouble);
             let recovered = end.stored && was_failing;
             if end.parked {
@@ -313,6 +309,11 @@ pub fn run_source(
                     Ok(jpeg) => {
                         store.put(cam_id, jpeg, wall_clock_ms());
                         stored = true;
+                        // Only a picture proves it: building the source always succeeds, because
+                        // it looks for the switcher's picture first (shading#109).
+                        if trouble.in_streak() {
+                            tracing::info!(cam = %cam_id, "preview source connected again");
+                        }
                         trouble.clear();
                     }
                     Err(e) => {

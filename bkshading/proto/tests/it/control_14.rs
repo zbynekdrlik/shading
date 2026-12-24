@@ -14,6 +14,7 @@ fn offline(version: &str, reason: Option<OfflineReason>) -> RelayState {
 fn relay_versions_parse_with_or_without_a_suffix_14() {
     assert_eq!(parse_relay_version("0.1.2"), Some((0, 1, 2)));
     assert_eq!(parse_relay_version("0.2.6"), Some((0, 2, 6)));
+    assert_eq!(parse_relay_version("1.0.0"), Some((1, 0, 0)));
     assert_eq!(parse_relay_version("1.7.0-dev.e2e"), Some((1, 7, 0)));
     assert_eq!(parse_relay_version(" 0.2.0 "), Some((0, 2, 0)));
     assert_eq!(parse_relay_version("test"), None);
@@ -135,4 +136,13 @@ fn a_switched_off_relay_is_camera_offline_with_its_own_reason_54() {
     // A 0.2.27 service reads the new value as Unknown, never a parse failure.
     let back: RelayState = serde_json::from_value(json).unwrap();
     assert_eq!(back.offline_reason, Some(OfflineReason::RelayOff));
+}
+
+/// The new version generation (shading#111): 1.0.0 comes after 0.2.59, for a service and for a
+/// relay that is still a 0.2 one.
+#[test]
+fn the_first_1_0_0_relay_is_not_too_old() {
+    assert!(!relay_too_old("1.0.0"));
+    assert!(!relay_too_old("0.2.59"));
+    assert!(relay_too_old("0.1.99"));
 }

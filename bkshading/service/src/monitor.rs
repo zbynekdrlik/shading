@@ -313,16 +313,14 @@ pub fn preview_transitions(prev: &mut PreviewState, views: &[CameraView]) -> Vec
         seen.insert(v.id.clone());
         match prev.get(&v.id).copied() {
             Some(was) if was != v.preview_live => lines.push(if v.preview_live {
-                format!("preview {} live (fresh NDI frame)", v.id)
+                format!("preview {} live (fresh picture)", v.id)
             } else {
                 format!(
-                    "preview {} stale (no fresh NDI frame; the panel shows its placeholder)",
+                    "preview {} stale (no fresh picture; the panel shows its placeholder)",
                     v.id
                 )
             }),
-            None if !v.preview_live => {
-                lines.push(format!("preview {} has no fresh NDI frame", v.id))
-            }
+            None if !v.preview_live => lines.push(format!("preview {} has no fresh picture", v.id)),
             _ => {}
         }
         prev.insert(v.id.clone(), v.preview_live);
