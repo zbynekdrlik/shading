@@ -545,7 +545,7 @@ fn reconnect_cycles_warn_once_per_streak_3() {
     let store = PreviewStore::new();
     let mut decim = Decimator::new(cfg.fps);
     let mut trouble = RepeatGate::default();
-    let mut run = |build| {
+    let mut run = |build: fn(&str, &PreviewConfig) -> anyhow::Result<Box<dyn PreviewSource>>| {
         cycle(
             "cam1",
             "CAM9",

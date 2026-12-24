@@ -35,10 +35,16 @@ impl Place {
         let config = VswitcherConfig {
             address: "http://127.0.0.1:9".into(),
             picture_socket: self.socket.clone(),
+            previews_socket: self.dir.path().join("previews.sock"),
         };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let app = view::start(&config, power);
+        let app = view::start(
+            &config,
+            power,
+            Default::default(),
+            Duration::from_millis(100),
+        );
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         format!("ws://{addr}{}", view::VIEW_WS_URL)
     }

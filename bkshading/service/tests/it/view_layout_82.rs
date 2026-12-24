@@ -24,10 +24,11 @@ async fn service(vswitcher: &str, power: Arc<ServicePower>) -> SocketAddr {
     let config = VswitcherConfig {
         address: vswitcher.into(),
         picture_socket: "/nowhere/picture.sock".into(),
+        previews_socket: "/nowhere/previews.sock".into(),
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let app = view::start(&config, power);
+    let app = view::start(&config, power, Default::default(), Duration::from_secs(1));
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     address
 }

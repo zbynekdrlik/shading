@@ -1,4 +1,4 @@
-//! The live NDI preview of a block (issue 808, ported from the JS panel's loader): the pure
+//! The live preview of a block (issue 808, ported from the JS panel's loader): the pure
 //! decisions. A frame is fetched only while the service reports the feed live AND the panel has
 //! contact; one fetch in flight per block, aborted after [`FETCH_TIMEOUT_MS`]; the endpoint answers
 //! a missing or stale frame with 204 (never a 4xx/5xx, which Chromium logs as a console error).
@@ -11,10 +11,10 @@ pub const FETCH_TIMEOUT_MS: i32 = 2000;
 /// never flashes "obraz sa zastavil" (the service's freshness floor).
 pub const KEEP_ON_TIMEOUT_MS: f64 = 3000.0;
 
-pub const WAIT_TEXT: &str = "NDI preview — čakám…";
-pub const STOPPED_TEXT: &str = "NDI preview — obraz sa zastavil, čakám…";
-/// A camera configured without an NDI preview (mockup arrange-v1).
-pub const NO_PREVIEW_TEXT: &str = "bez NDI náhľadu";
+pub const WAIT_TEXT: &str = "Čakám na obraz z kamery…";
+pub const STOPPED_TEXT: &str = "Obraz sa zastavil, čakám…";
+/// A camera configured without a preview (mockup arrange-v1).
+pub const NO_PREVIEW_TEXT: &str = "bez náhľadu";
 
 /// The placeholder's text: whether a frame was ever shown in this block.
 pub fn placeholder_text(seen: bool) -> &'static str {
@@ -31,7 +31,7 @@ pub fn should_fetch(live: bool, connected: bool, busy: bool) -> bool {
 }
 
 /// How often a VISIBLE panel tells the service it is watching (`POST /api/preview/viewer`,
-/// shading#19). The service keeps the NDI receivers connected 10 s after the last call, so a few
+/// shading#19). The service keeps the pictures coming 10 s after the last call, so a few
 /// lost calls never drop the picture.
 pub const VIEWER_MS: u32 = 2000;
 
@@ -122,10 +122,7 @@ mod tests {
 
     #[test]
     fn the_placeholder_says_whether_a_frame_was_seen() {
-        assert_eq!(placeholder_text(false), "NDI preview — čakám…");
-        assert_eq!(
-            placeholder_text(true),
-            "NDI preview — obraz sa zastavil, čakám…"
-        );
+        assert_eq!(placeholder_text(false), "Čakám na obraz z kamery…");
+        assert_eq!(placeholder_text(true), "Obraz sa zastavil, čakám…");
     }
 }

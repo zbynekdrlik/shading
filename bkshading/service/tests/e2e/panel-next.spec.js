@@ -256,7 +256,7 @@ test("a preview camera with no NDI feed shows the placeholder, never a 4xx/5xx, 
   const placeholder = page.locator('[data-role="preview-placeholder"]');
   await expect(preview).toBeVisible({ timeout: 15000 });
   await expect(placeholder).toBeVisible();
-  await expect(placeholder).toHaveText("NDI preview — čakám…");
+  await expect(placeholder).toHaveText("Čakám na obraz z kamery…");
   await page.waitForTimeout(3500);
   await expect(placeholder).toBeVisible();
   await expect(page.locator('[data-role="preview-img"]')).not.toHaveClass(/ready/);
@@ -290,7 +290,7 @@ test("a hung preview fetch is aborted after its timeout, frees the block, and re
   const img = page.locator('[data-role="preview-img"]');
   const placeholder = page.locator('[data-role="preview-placeholder"]');
   await expect.poll(() => previewHits, { timeout: 8000, intervals: [100] }).toBeGreaterThanOrEqual(2);
-  await expect(placeholder).toHaveText("NDI preview — čakám…");
+  await expect(placeholder).toHaveText("Čakám na obraz z kamery…");
   await expect(img).not.toHaveClass(/ready/);
 
   hang = false;
@@ -330,7 +330,7 @@ test("a timed-out fetch keeps a frame younger than 3 s, then the stall drops it,
   await expect.poll(() => held, { timeout: 6000, intervals: [100] }).toBeGreaterThanOrEqual(2);
   expect(await img.evaluate((e) => e.classList.contains("ready")), "a frame younger than 3 s survives one timed-out fetch").toBe(true);
   await expect(placeholder).toBeVisible({ timeout: 6000 });
-  await expect(placeholder).toHaveText("NDI preview — obraz sa zastavil, čakám…");
+  await expect(placeholder).toHaveText("Obraz sa zastavil, čakám…");
   await expect(img).not.toHaveClass(/ready/);
   gate.assertClean();
 });
@@ -361,7 +361,7 @@ test("a live preview frame is shown, a stopped feed drops to the placeholder and
 
   frame = false;
   await expect(placeholder).toBeVisible({ timeout: 5000 });
-  await expect(placeholder).toHaveText("NDI preview — obraz sa zastavil, čakám…");
+  await expect(placeholder).toHaveText("Obraz sa zastavil, čakám…");
   await expect(img).not.toHaveClass(/ready/);
   expect(await img.getAttribute("src"), "no frozen frame: the source is removed").toBeNull();
 
