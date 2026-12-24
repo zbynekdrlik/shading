@@ -572,11 +572,41 @@ async fn a_write_of_a_value_the_grader_has_just_replaced_is_no_hand() {
     rig.call("PUT", path, json!({ "kelvin": 4500 })).await;
     assert!(rig.report().await.paused_by.is_empty());
     assert_eq!(rig.relay.kelvin(), now, "the step stands");
-    // Later somebody wants that value back.
-    tokio::time::sleep(std::time::Duration::from_millis(2_100)).await;
+    // Somebody who sees the step and takes it back by hand is slower than that.
+    tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
     rig.call("PUT", path, json!({ "kelvin": 4500 })).await;
     assert_eq!(rig.report().await.paused_by, ["kelvin"]);
     assert_eq!(rig.relay.kelvin(), Some(4500));
+}
+
+/// The new value is seen only when the relay has answered.
+#[tokio::test]
+async fn a_slow_step_is_still_known_as_a_step() {
+    let mut rig = Rig::new(4500, true, TALLY, Grader::default()).await;
+    let slow = || std::thread::sleep(std::time::Duration::from_millis(2_100));
+    *rig.relay.during.lock().unwrap() = Some(Box::new(slow));
+    rig.set(json!({ "mode": "auto" })).await;
+    while rig.relay.written() == 0 {
+        rig.run(1).await;
+    }
+    let path = "/api/cameras/cam1/params";
+    rig.call("PUT", path, json!({ "kelvin": 4500 })).await;
+    assert!(rig.report().await.paused_by.is_empty());
+    assert_ne!(rig.relay.kelvin(), Some(4500), "the step stands");
+}
+
+/// Right after it is switched on the automatic takes over what it reads, so nothing would tell that a
+/// write against an old reading was lost.
+#[tokio::test]
+async fn a_repeated_write_is_sent_while_the_automatic_still_learns() {
+    let mut rig = Rig::new(4500, true, TALLY, Grader::default()).await;
+    rig.relay.turn_kelvin(5000);
+    rig.set(json!({ "mode": "auto" })).await;
+    rig.run(1).await;
+    let path = "/api/cameras/cam1/params";
+    rig.call("PUT", path, json!({ "kelvin": 4500 })).await;
+    assert_eq!(rig.relay.kelvin(), Some(4500));
+    assert!(rig.report().await.paused_by.is_empty());
 }
 
 #[tokio::test]
