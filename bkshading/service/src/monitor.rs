@@ -320,9 +320,7 @@ pub fn preview_transitions(prev: &mut PreviewState, views: &[CameraView]) -> Vec
                     v.id
                 )
             }),
-            None if !v.preview_live => {
-                lines.push(format!("preview {} has no fresh picture", v.id))
-            }
+            None if !v.preview_live => lines.push(format!("preview {} has no fresh picture", v.id)),
             _ => {}
         }
         prev.insert(v.id.clone(), v.preview_live);
