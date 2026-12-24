@@ -1,4 +1,6 @@
 //! A camera's preview from the switcher's picture (shading#109), and over NDI while there is none.
+//! Also over NDI, for its few seconds, comes the camera of a chart reading (shading#86): it asks for
+//! the full size, and the switcher's picture has the cameras small.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -48,7 +50,12 @@ impl PreviewSource for SwitcherSource {
         timeout: Duration,
         keep: &mut dyn FnMut() -> bool,
     ) -> anyhow::Result<Option<RawFrame>> {
-        match self.wall.next(&self.id, &mut self.seen, timeout, keep) {
+        let answer = if self.full {
+            Answer::Elsewhere
+        } else {
+            self.wall.next(&self.id, &mut self.seen, timeout, keep)
+        };
+        match answer {
             Answer::Frame(frame) => {
                 self.other = None;
                 Ok(Some(frame))

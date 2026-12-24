@@ -59,6 +59,8 @@ struct Camera {
     pictures: VecDeque<(u64, Picture)>,
     /// The followed face, and how many faces were in that picture.
     face: Option<(Face, usize)>,
+    /// The width and height of the picture that face was in.
+    size: Option<(u32, u32)>,
     balance: Option<WhiteBalance>,
     settled_ms: u64,
     /// Grows with every restart: a measurement that began before one is dropped.
@@ -75,6 +77,8 @@ struct Camera {
 struct Due {
     round: u64,
     followed: Option<(Face, usize)>,
+    /// The size of its picture.
+    size: Option<(u32, u32)>,
     /// The faces, when autofocus gave them.
     found: Option<Found>,
 }
@@ -273,6 +277,7 @@ impl SkinWatch {
         Some(Due {
             round: c.round,
             followed: c.face,
+            size: c.size,
             found,
         })
     }
@@ -300,7 +305,13 @@ impl SkinWatch {
     /// The preview worker's raw frame of `cam`: measured when somebody asks and it is time, else
     /// nothing happens. Whether it was measured.
     pub fn look(&self, cam: &str, frame: &RawFrame, now_ms: u64) -> bool {
-        self.measure(cam, now_ms, |due| {
+        let size = (frame.width, frame.height);
+        self.measure(cam, now_ms, Some(size), |due| {
+            // the same camera comes in another size from the switcher than over NDI (shading#109)
+            let followed = due.followed.map(|(face, count)| {
+                let from = due.size.unwrap_or(size);
+                (face.scaled(from, size), count)
+            });
             let (faces, locked, hidden) = match &due.found {
                 Some(_) if !frame.is_valid() => {
                     tracing::warn!(cam, ?frame, "skin: invalid frame");
@@ -310,7 +321,7 @@ impl SkinWatch {
                 None => (self.faces(frame), None, false),
             };
             let seen = faces.as_ref().ok().filter(|_| !hidden);
-            let pick = seen.and_then(|f| follow(f, locked, due.followed.as_ref()));
+            let pick = seen.and_then(|f| follow(f, locked, followed.as_ref()));
             let square = pick.as_ref().map(|p| square(&p.face, frame));
             let seen = Seen {
                 skin: match (&faces, &pick) {
@@ -333,7 +344,9 @@ impl SkinWatch {
         now_ms: u64,
         measure: impl FnOnce(Option<&(Face, usize)>) -> Seen,
     ) -> bool {
-        self.measure(cam, now_ms, |due| (measure(due.followed.as_ref()), None))
+        self.measure(cam, now_ms, None, |due| {
+            (measure(due.followed.as_ref()), None)
+        })
     }
 
     /// When a measurement is due, which readings count and whose they are is decided here.
@@ -341,6 +354,7 @@ impl SkinWatch {
         &self,
         cam: &str,
         now_ms: u64,
+        size: Option<(u32, u32)>,
         measure: impl FnOnce(&Due) -> (Seen, Option<FaceBox>),
     ) -> bool {
         let Some(due) = self.begin(cam, now_ms) else {
@@ -363,6 +377,7 @@ impl SkinWatch {
                 c.restart();
             }
             c.face = Some((face, faces.len()));
+            c.size = size;
         }
         if let Some(p) = seen.picture {
             c.pictures.push_back((now_ms, p));

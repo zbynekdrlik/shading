@@ -23,8 +23,8 @@ const LOOK: Duration = Duration::from_millis(20);
 /// Far more than one copy takes: past it the card hangs.
 const HUNG: Duration = Duration::from_secs(5);
 /// The writer draws only while somebody takes its pictures, so the newest one can be from the last
-/// time. One that old is not given.
-const OLD_NS: i64 = 1_000_000_000;
+/// time. One that old is not given: colours are measured in it, some time after a change.
+const OLD_NS: i64 = 400_000_000;
 
 /// Gives the share `name` on `socket` for good. `gpu` is this function's alone. An error is the
 /// card's, or the socket's. A share that is not there is no error.

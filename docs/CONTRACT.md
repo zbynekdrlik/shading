@@ -1072,12 +1072,13 @@ UseDomains=no
     IP it says that https is needed. The layout can be changed there too.
 
   - **The previews of the panel (since v0.2.59, shading#109, additive).** With the table the previews,
-    the skin helper, the automatic grader and the chart take a camera from vswitcher's picture of all
+    the skin helper and the automatic grader take a camera from vswitcher's picture of all
     cameras (share `vswitcher/previews`) instead of over NDI. Where a camera is in it, and whether it
     delivers, says `previews` and `sources` of vswitcher's state; the camera's id there is the first
     word of its `ndi_preview` in small letters (`CAM5 (usb)` = `cam5`). Over NDI, as without the table,
     comes a camera that is not in that picture, and every camera while there is none: no program, no
-    share (OBS cuts), an older vswitcher. It changes over by itself in both directions. A camera that
+    share (OBS cuts), an older vswitcher. Also over NDI, for its few seconds, the camera
+    of a chart reading, which needs the full size. It changes over by itself in both directions. A camera that
     vswitcher calls `lost` or `off` has no preview (`previewLive` false). For it the service is
     connected to vswitcher and to the socket while somebody watches a preview or a camera is on
     `auto`, and lets go 5 s after.

@@ -31,6 +31,18 @@ pub struct Face {
 }
 
 impl Face {
+    /// The same face in the same picture of another size.
+    pub fn scaled(&self, from: (u32, u32), to: (u32, u32)) -> Face {
+        let across = f64::from(to.0) / f64::from(from.0);
+        let down = f64::from(to.1) / f64::from(from.1);
+        Face {
+            x: self.x * across,
+            y: self.y * down,
+            width: self.width * across,
+            height: self.height * down,
+        }
+    }
+
     /// The shared part of two faces, `0..1` of both together.
     pub fn shared(&self, other: &Face) -> f64 {
         let overlap = |a: f64, aw: f64, b: f64, bw: f64| {

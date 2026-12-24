@@ -64,7 +64,7 @@ fn picture(number: u64) -> (RawHead, Vec<u8>) {
         width: width as u16,
         height: height as u16,
         number,
-        grid_ns: 1,
+        grid_ns: bkshading_picture::unix_ns(),
     };
     (head, pixels)
 }
@@ -261,11 +261,15 @@ async fn a_camera_without_a_signal_gives_nothing_until_it_is_back() {
     let ((lost, none), (_, some)) = tokio::join!(count(lost, time), count(there, time));
     assert_eq!(none, 0, "cam6 is lost in the fake's fresh state");
     assert!(some > 0, "the others go on");
-    let sources: Vec<Value> = SEVEN
-        .map(|id| json!({"id": id, "name": id, "kind": "camera", "signal": "late"}))
-        .into();
-    place.fake.change(json!({"sources": sources}), false);
-    frame(lost, |f| size(f) == FIELD).await;
+    // a word that this release does not know is no lost signal
+    let mut lost = lost;
+    for signal in ["late", "new-word"] {
+        let sources: Vec<Value> = SEVEN
+            .map(|id| json!({"id": id, "name": id, "kind": "camera", "signal": signal}))
+            .into();
+        place.fake.change(json!({"sources": sources}), false);
+        (lost, _) = frame(lost, |f| size(f) == FIELD).await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -309,6 +313,87 @@ async fn a_camera_that_is_not_in_the_picture_comes_over_ndi() {
     let (camera, _) = frame(camera, |f| size(f) == STUB).await;
     drop(other);
     place.fake.change(layout(&SEVEN), false);
+    frame(camera, |f| size(f) == FIELD).await;
+}
+
+/// One camera alone, as with the automatic grader and no panel: nobody else's wish is left over.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_that_starts_again_brings_the_picture_back_each_time() {
+    let place = Place::new().await;
+    place.fake.change(layout(&SEVEN), false);
+    let program = Program::start(&place.socket);
+    let mut camera = place.camera("CAM5 (usb)");
+    for _ in 0..3 {
+        let connecting = async {
+            let client = program.accept().await;
+            // the connection ends with its last clone, after one picture
+            std::thread::spawn(move || {
+                while !client.take_key_wish() {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                let (head, pixels) = picture(1);
+                client.send(&Message::Raw(head, &pixels));
+            });
+        };
+        (_, (camera, _)) = tokio::join!(connecting, frame(camera, |f| size(f) == FIELD));
+        (camera, _) = frame(camera, |f| size(f) == STUB).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_old_picture_is_not_given() {
+    let place = Place::new().await;
+    place.fake.change(layout(&SEVEN), false);
+    let program = Program::start(&place.socket);
+    let camera = place.camera("CAM5 (usb)");
+    let connecting = async {
+        let client = program.accept().await;
+        std::thread::spawn(move || {
+            for number in 1..=2 {
+                while !client.take_key_wish() {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                let (mut head, pixels) = picture(number);
+                if number == 1 {
+                    head.grid_ns -= 900_000_000;
+                }
+                client.send(&Message::Raw(head, &pixels));
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        });
+    };
+    let asking = frame(camera, |f| size(f) == FIELD);
+    let (_, (_, frame)) = tokio::join!(connecting, asking);
+    let middle = ((13 * FIELD.0 + 24) * 3) as usize;
+    assert_eq!(frame.rgb[middle..][..3], color(4, 2), "the second one");
+}
+
+/// The view of the page `/view` has nothing to do with the previews.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_view_that_cannot_be_read_costs_the_previews_nothing() {
+    let place = Place::new().await;
+    place.fake.change(layout(&SEVEN), false);
+    place.fake.change(json!({"views": {}}), false);
+    let program = Program::start(&place.socket);
+    let camera = place.camera("CAM5 (usb)");
+    let connecting = async { Program::answer(program.accept().await) };
+    let (_, (camera, _)) = tokio::join!(connecting, frame(camera, |f| size(f) == FIELD));
+    let (_, frames) = count(camera, Duration::from_secs(2)).await;
+    assert!(frames > 5, "{frames}");
+}
+
+/// The colour chart is read in the camera's full size, which the switcher's picture has not.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chart_reading_takes_the_camera_in_full_size() {
+    let place = Place::new().await;
+    place.fake.change(layout(&SEVEN), false);
+    let program = Program::start(&place.socket);
+    let camera = place.camera("CAM5 (usb)");
+    let connecting = async { Program::answer(program.accept().await) };
+    let (_, (mut camera, _)) = tokio::join!(connecting, frame(camera, |f| size(f) == FIELD));
+    camera.full(true);
+    let (mut camera, _) = frame(camera, |f| size(f) == STUB).await;
+    camera.full(false);
     frame(camera, |f| size(f) == FIELD).await;
 }
 

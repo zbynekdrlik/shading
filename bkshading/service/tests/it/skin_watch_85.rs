@@ -185,6 +185,11 @@ fn the_largest_face_is_read_and_stays_the_one_while_it_overlaps() {
     );
     let (view, t) = run(&watch, &both(30), (4500, 0), t, 4);
     assert!(steady(view).color.distance(&alone.color) < 0.02);
+    // The same picture in another size, as when the camera comes from the switcher instead of over
+    // NDI (shading#109): still him.
+    let large = resized(&both(30), 1280, 810);
+    let (view, t) = run(&watch, &large, (4500, 0), t, 4);
+    assert!(steady(view).color.distance(&alone.color) < 0.03);
     // Both are elsewhere: nobody overlaps, so it starts again with the largest.
     let (view, _) = run(&watch, &two(390, 200), (4500, 0), t, 1);
     assert_eq!(view, View::Not(SkinStatus::Measuring));

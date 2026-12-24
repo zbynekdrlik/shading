@@ -12,6 +12,7 @@ use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use bkshading_picture::message::{Message, RawHead};
+use bkshading_picture::unix_ns;
 use bkshading_proto::view::{Layout, Signal, Source};
 use bytes::Bytes;
 use tokio::sync::{watch, Notify};
@@ -22,9 +23,10 @@ use crate::preview::frame::RawFrame;
 const IDLE: Duration = Duration::from_secs(5);
 /// How long the first answers of both sides may take, before the cameras are taken from elsewhere.
 const STARTING: Duration = Duration::from_secs(2);
-/// A picture older than this is not given to somebody who has just come: a colour is measured some
-/// time after a change, and that time counts from the picture.
-const FRESH: Duration = Duration::from_millis(400);
+/// A picture drawn longer ago is not given to somebody who has just come: a colour is measured some
+/// time after a change of the camera ([`crate::skin::watch::SETTLE_MS`]), and most of that time has
+/// to be left for the camera.
+const FRESH_NS: i64 = 500_000_000;
 
 /// Where a camera is in the picture, and whether it delivers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,23 +52,22 @@ impl Places {
         if !layout.is_sound() {
             return None;
         }
-        let delivers = |id: &str| {
-            let source = sources.iter().find(|s| s.id == id);
-            source.is_some_and(|s| matches!(s.signal, Signal::Ok | Signal::Late))
-        };
         let mut cameras = HashMap::new();
         for area in &layout.areas {
             let (width, height) = (area.width / area.cols, area.height / area.rows);
             for (n, field) in (0..).zip(&area.fields) {
-                if let Some(id) = &field.source {
+                let source = sources
+                    .iter()
+                    .find(|s| Some(&s.id) == field.source.as_ref());
+                if let Some(source) = source {
                     let place = Place {
                         x: area.x + n % area.cols * width,
                         y: area.y + n / area.cols * height,
                         width,
                         height,
-                        delivers: delivers(id),
+                        delivers: !matches!(source.signal, Signal::Lost | Signal::Off),
                     };
-                    cameras.insert(id.clone(), place);
+                    cameras.insert(source.id.clone(), place);
                 }
             }
         }
@@ -98,7 +99,6 @@ struct Shown {
     message: Bytes,
     /// Counts all pictures of all connections.
     count: u64,
-    came: Instant,
 }
 
 #[derive(Default)]
@@ -163,7 +163,8 @@ impl Wall {
                     let Some(place) = places.cameras.get(camera).filter(|_| same) else {
                         return Answer::Elsewhere;
                     };
-                    let new = shown.count > *seen && now - shown.came < FRESH;
+                    let fresh = unix_ns() - shown.head.grid_ns < FRESH_NS;
+                    let new = fresh && shown.count > *seen;
                     if new && place.delivers {
                         *seen = shown.count;
                         let (message, width, place) =
@@ -176,8 +177,17 @@ impl Wall {
                         return Answer::Frame(cut(&message, width.into(), place));
                     }
                 }
-                (Some(None), _) | (_, Some(None)) => return Answer::Elsewhere,
-                _ if now - woken > STARTING => return Answer::Elsewhere,
+                (shown, places)
+                    if matches!(shown, Some(None))
+                        || matches!(places, Some(None))
+                        || now - woken > STARTING =>
+                {
+                    // the wish stays: a program that is back brings a picture only when it is asked
+                    if !matches!(shown, Some(Some(_))) {
+                        self.wish.notify_one();
+                    }
+                    return Answer::Elsewhere;
+                }
                 _ => {}
             }
             self.wish.notify_one();
@@ -220,7 +230,6 @@ impl Wall {
             head,
             message,
             count: inner.count,
-            came: Instant::now(),
         }));
         self.news.notify_all();
     }
