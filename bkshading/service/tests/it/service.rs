@@ -795,7 +795,7 @@ fn preview_transitions_log_each_live_stale_flip_once_808() {
     let l = preview_transitions(&mut state, &views(false));
     assert_eq!(l.len(), 1, "{l:?}");
     assert!(
-        l[0].contains("cam1") && l[0].contains("no fresh NDI frame"),
+        l[0].contains("cam1") && l[0].contains("no fresh picture"),
         "{l:?}"
     );
     // Unchanged -> silent.
