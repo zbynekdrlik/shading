@@ -1056,6 +1056,9 @@ goes onto one camera, all, or the cameras selected on the cards, each camera get
   protection is the narrow range around the look (`MIRED_LIMIT`), not a better reading.
 - `ON_AIR.mired` 3.4 = one 50 K step from 3850 K up. A larger one breaks the Lab test on bright white
   with the look's contrast on. Below 3850 K a camera in program is left alone and says `at-limit`.
+- camera-box's rig test writes every camera's CURRENT kelvin through the params route each few seconds
+  (`scripts/e2e-load/shading.sh`), also on a camera with the automatic on: a repeated value must never
+  count as a hand (it paused SNV cam5 on 23.12.2026).
 - On air = everything except "the tally says that another camera is": tally off or lost, program 0
   (a scene that is not one camera) and a handheld all count as on air.
 - `run::automatic_step` is the only write without a person's confirmation. Do not make it public or

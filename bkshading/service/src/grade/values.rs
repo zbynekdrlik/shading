@@ -311,6 +311,29 @@ pub fn keys_of(req: &SetRequest) -> Vec<String> {
     keys.into_iter().map(str::to_string).collect()
 }
 
+/// The keys of `req` that ask for the value the camera has: `reported` is what it says, `sent` what
+/// the grader wrote last, which `reported` may not show yet. Only plain numbers are compared; an
+/// iris, a wheel, a frame rate or an auto white balance is never one of them.
+pub fn repeats(req: &SetRequest, reported: &Values, sent: &Values) -> Vec<&'static str> {
+    let balance = req.auto_wb != Some(true);
+    [
+        (KELVIN, req.kelvin.filter(|_| balance)),
+        (TINT, req.tint.filter(|_| balance)),
+        (ISO, req.iso),
+        (SHUTTER, req.shutter.filter(|_| req.fps.is_none())),
+    ]
+    .into_iter()
+    .filter(|(key, asked)| {
+        asked.is_some_and(|v| {
+            let v = v as f64;
+            reported.get(key).is_some_and(|r| same(key, r, v))
+                && sent.get(key).is_none_or(|s| landed(key, s, v))
+        })
+    })
+    .map(|(key, _)| key)
+    .collect()
+}
+
 /// Whether the corrector acts on the picture; `None` = the camera does not say.
 pub fn corrector_acts(values: &Values) -> Option<bool> {
     values.get(CODEC).map(|v| v > 0.5)

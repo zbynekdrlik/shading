@@ -463,7 +463,7 @@ async fn a_power_cycle_does_not_pause_it() {
 #[tokio::test]
 async fn a_hand_change_from_anywhere_pauses_it_until_somebody_resumes() {
     // At the camera itself, on the panel or a Stream Deck, by a preset, and the codec switch.
-    for way in ["body", "iris", "panel", "same", "codec"] {
+    for way in ["body", "iris", "panel", "codec"] {
         let mut rig = Rig::new(4500, true, TALLY, Grader::default()).await;
         rig.set(json!({ "mode": "auto" })).await;
         rig.run(30).await;
@@ -483,13 +483,6 @@ async fn a_hand_change_from_anywhere_pauses_it_until_somebody_resumes() {
                 let path = "/api/cameras/cam1/params";
                 rig.call("PUT", path, json!({ "iso": 400 })).await;
                 "iso"
-            }
-            // The very value the grader sent last: only the route can tell.
-            "same" => {
-                let kelvin = rig.relay.state.lock().unwrap().params.kelvin;
-                let path = "/api/cameras/cam1/params";
-                rig.call("PUT", path, json!({ "kelvin": kelvin })).await;
-                "kelvin"
             }
             _ => {
                 rig.in_program(2);
@@ -511,6 +504,58 @@ async fn a_hand_change_from_anywhere_pauses_it_until_somebody_resumes() {
         assert!(rig.relay.written() > count, "{way}: resumed");
         assert!(rig.report().await.paused_by.is_empty());
     }
+}
+
+/// The rig test's shading load writes every camera's current kelvin, over and over.
+#[tokio::test]
+async fn a_write_of_the_values_the_camera_has_is_no_hand() {
+    let path = "/api/cameras/cam1/params";
+    let mut rig = Rig::new(4500, true, TALLY, Grader::default()).await;
+    rig.set(json!({ "mode": "auto" })).await;
+    rig.run(30).await;
+    let has = rig.relay.state.lock().unwrap().params.clone();
+    assert_ne!(has.kelvin, Some(4500), "the grader has stepped");
+    let same = json!({
+        "kelvin": has.kelvin, "tint": has.tint, "iso": has.iso, "shutter": has.shutter,
+    });
+    assert!(same.as_object().unwrap().values().all(|v| !v.is_null()));
+    let count = rig.relay.written();
+    rig.call("PUT", path, same).await;
+    assert_eq!(
+        rig.relay.written(),
+        count + 1,
+        "it still goes to the camera"
+    );
+    assert!(rig.report().await.paused_by.is_empty());
+
+    // Of two values only the other one is a hand's; and what cannot be compared always is.
+    let two = json!({ "kelvin": has.kelvin, "iso": 400 });
+    let auto_wb = json!({ "kelvin": has.kelvin, "autoWb": true });
+    let iris = json!({ "apertureStep": 1 });
+    for (body, keys) in [
+        (two, vec!["iso"]),
+        (auto_wb, vec!["kelvin", "tint"]),
+        (iris, vec!["aperture"]),
+    ] {
+        rig.set(json!({ "resume": true })).await;
+        rig.call("PUT", path, body).await;
+        assert_eq!(rig.report().await.paused_by, keys);
+    }
+}
+
+/// The service's view is older than the grader's last write: the old value would undo that.
+#[tokio::test]
+async fn a_write_of_a_value_the_grader_has_just_replaced_is_a_hand() {
+    let mut rig = Rig::new(4500, true, TALLY, Grader::default()).await;
+    *rig.relay.queues.lock().unwrap() = true;
+    rig.set(json!({ "mode": "auto" })).await;
+    while rig.relay.written() == 0 {
+        rig.run(1).await;
+    }
+    assert_ne!(rig.relay.kelvin(), Some(4500));
+    let path = "/api/cameras/cam1/params";
+    rig.call("PUT", path, json!({ "kelvin": 4500 })).await;
+    assert_eq!(rig.report().await.paused_by, ["kelvin"]);
 }
 
 #[tokio::test]

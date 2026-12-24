@@ -659,12 +659,9 @@ async fn set_params(
     let Some(cam) = state.config.cameras.iter().find(|c| c.id == id) else {
         return (StatusCode::NOT_FOUND, format!("no camera '{id}'")).into_response();
     };
-    // shading#90: every write of this route is a hand's change.
+    // shading#90: a write of this route is a hand's change, unless it changes nothing.
     let by = peer.map_or_else(|| "unknown".to_string(), |ConnectInfo(a)| a.to_string());
-    state
-        .grade
-        .hand(&id, crate::grade::values::keys_of(&req), &by)
-        .await;
+    crate::grade::run::hand_set(&state, &id, &req, &by).await;
     match state.agg.forward_set(cam, &req).await {
         Ok(relay_state) => {
             // issue 1337: push an IMMEDIATE confirmation over the WS if the relay returned its

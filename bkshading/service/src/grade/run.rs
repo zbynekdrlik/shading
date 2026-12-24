@@ -6,9 +6,10 @@
 //! bounded for a camera on air. Every press of a person goes through [`allowed`] first and needs a
 //! confirmation when the camera is, or may be, on air.
 //!
-//! **A hand's change.** The service's public write routes say so at once ([`Grader::hand`]); any
-//! other change shows as a value that neither the last reading nor the grader's last write explains
-//! ([`Known::foreign`]). Both pause the automatic mode until somebody resumes it.
+//! **A hand's change.** The service's public write routes say so at once ([`Grader::hand`]; a write
+//! of the value the camera has is none, [`hand_set`]); any other change shows as a value that neither
+//! the last reading nor the grader's last write explains ([`Known::foreign`]). Both pause the
+//! automatic mode until somebody resumes it.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -20,7 +21,7 @@ use bkshading_proto::grade::{
 };
 use bkshading_proto::preset::{has_tally_number, not_applied_of, TallyKnowledge};
 use bkshading_proto::skin::SkinReading;
-use bkshading_proto::wire::RelayState;
+use bkshading_proto::wire::{RelayState, SetRequest};
 
 use super::control::{aim, Input, Memory};
 use super::look::{valid_name, Look, Offset};
@@ -200,6 +201,18 @@ impl Grader {
             })
             .collect()
     }
+}
+
+/// A write of the params route: a hand's change, unless it only repeats what the camera has (a rig
+/// test's shading load does, every few seconds).
+pub(crate) async fn hand_set(state: &AppState, id: &str, req: &SetRequest, by: &str) {
+    let mut keys = values::keys_of(req);
+    if let Some(relay) = relay_state(state, id) {
+        let sent = state.grade.store.camera(id).known.sent;
+        let repeated = values::repeats(req, &Values::of(&relay), &sent);
+        keys.retain(|key| !repeated.contains(&key.as_str()));
+    }
+    state.grade.hand(id, keys, by).await;
 }
 
 fn shown(c: &CameraGrade, seen: Option<GradeStatus>) -> GradeStatus {
