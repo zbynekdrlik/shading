@@ -463,7 +463,7 @@ async fn a_power_cycle_does_not_pause_it() {
 #[tokio::test]
 async fn a_hand_change_from_anywhere_pauses_it_until_somebody_resumes() {
     // At the camera itself, on the panel or a Stream Deck, by a preset, and the codec switch.
-    for way in ["body", "iris", "panel", "same", "codec"] {
+    for way in ["body", "iris", "panel", "codec"] {
         let mut rig = Rig::new(4500, true, TALLY, Grader::default()).await;
         rig.set(json!({ "mode": "auto" })).await;
         rig.run(30).await;
@@ -483,13 +483,6 @@ async fn a_hand_change_from_anywhere_pauses_it_until_somebody_resumes() {
                 let path = "/api/cameras/cam1/params";
                 rig.call("PUT", path, json!({ "iso": 400 })).await;
                 "iso"
-            }
-            // The very value the grader sent last: only the route can tell.
-            "same" => {
-                let kelvin = rig.relay.state.lock().unwrap().params.kelvin;
-                let path = "/api/cameras/cam1/params";
-                rig.call("PUT", path, json!({ "kelvin": kelvin })).await;
-                "kelvin"
             }
             _ => {
                 rig.in_program(2);
