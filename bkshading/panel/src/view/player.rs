@@ -285,6 +285,8 @@ fn message(player: &Shared, bytes: &js_sys::Uint8Array, came: f64) {
         Ok(Message::Clock { asked, unix_ns }) => {
             p.clock.answered(asked as f64 / 1000.0, came, unix_ns);
         }
+        // only on the socket of the previews
+        Ok(Message::Raw(..)) => {}
         Err(e @ WireError::OtherFormat(_)) => {
             if !p.other_format {
                 leptos::logging::log!("[view] {e}");

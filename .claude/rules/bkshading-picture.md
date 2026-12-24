@@ -3,6 +3,8 @@ paths:
   - "bkshading/picture/**"
   - "bkshading/service/src/view.rs"
   - "bkshading/service/src/view/**"
+  - "bkshading/service/src/preview/wall.rs"
+  - "bkshading/service/src/preview/switcher_source.rs"
   - "bkshading/service/tests/it/fake_vswitcher.rs"
   - "bkshading/proto/src/view.rs"
   - "bkshading/panel/src/view/**"
@@ -15,6 +17,13 @@ paths:
 vswitcher's share -> `bkshading-picture` (encodes on the card) -> unix socket -> service (`view.rs`)
 -> WebSocket -> page `/view` (WebCodecs, canvas). The connection is the wish to watch: the service is
 connected only while a page is open, and the program touches the share only while it is connected.
+
+**The previews (shading#109) go another way through the same program:** `vswitcher/previews` ->
+`card/previews.rs` (raw, one picture for each question) -> `previews.sock` -> `view/previews.rs` ->
+`preview/wall.rs`; the places of the cameras come over the connection of `view/switcher.rs`. A camera's
+worker asks the wall, and takes NDI only when the wall says `Elsewhere` (`preview/switcher_source.rs`).
+Program and service keep the rate between them: the wall waits a little longer than a preview's period,
+because a picture that comes a moment too soon is dropped by the worker and halves the rate.
 
 - **The feature `card` is off in every default build.** Build it alone
   (`cargo build -p bkshading-picture --features card`), never together with the service: cargo would

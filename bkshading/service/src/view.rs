@@ -6,6 +6,7 @@
 //! the last [`RING`] pictures. One that falls out of it goes on at the next key picture, so it costs
 //! the others nothing and the service no memory.
 
+mod previews;
 pub mod switcher;
 
 use std::future::Future;
@@ -26,6 +27,7 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{broadcast, watch, Notify};
 
 use crate::power::ServicePower;
+use crate::preview::wall::Wall;
 
 /// Where the page's WebSocket is.
 pub const VIEW_WS_URL: &str = "/api/view/ws";
@@ -48,10 +50,17 @@ pub struct VswitcherConfig {
     /// The socket of `bkshading-picture` on this machine.
     #[serde(default = "default_socket")]
     pub picture_socket: PathBuf,
+    /// Its socket for the previews (shading#109).
+    #[serde(default = "default_previews_socket")]
+    pub previews_socket: PathBuf,
 }
 
 fn default_socket() -> PathBuf {
     bkshading_picture::DEFAULT_SOCKET.into()
+}
+
+fn default_previews_socket() -> PathBuf {
+    bkshading_picture::DEFAULT_PREVIEWS_SOCKET.into()
 }
 
 /// What the viewers share.
@@ -79,8 +88,14 @@ impl Hub {
     }
 }
 
-/// The route for the page, and the task behind it.
-pub fn start(config: &VswitcherConfig, power: Arc<ServicePower>) -> Router {
+/// The route for the page, and the task behind it. `wall` gets the previews' picture, one in
+/// `period` at most (shading#109).
+pub fn start(
+    config: &VswitcherConfig,
+    power: Arc<ServicePower>,
+    wall: Arc<Wall>,
+    period: Duration,
+) -> Router {
     let starting = Message::Status(State::Starting, "").encode();
     let hub = Arc::new(Hub {
         pictures: broadcast::channel(RING).0,
@@ -95,10 +110,16 @@ pub fn start(config: &VswitcherConfig, power: Arc<ServicePower>) -> Router {
         config.picture_socket.clone(),
         power.clone(),
     ));
+    previews::start(
+        wall.clone(),
+        config.previews_socket.clone(),
+        period,
+        power.clone(),
+    );
     Router::new()
         .route(VIEW_WS_URL, get(upgrade))
         .with_state(hub)
-        .merge(switcher::start(&config.address, power))
+        .merge(switcher::start(&config.address, power, wall))
 }
 
 /// Why there is no connection now.
@@ -186,7 +207,7 @@ async fn take(hub: &Hub, socket: &Path) -> (State, String) {
             }
             Ok(Message::Status(state, detail)) => hub.say(state, detail),
             // the program has no clock of its own to tell, and the reader has checked the rest
-            Ok(Message::Clock { .. }) | Err(_) => {}
+            Ok(Message::Clock { .. } | Message::Raw(..)) | Err(_) => {}
         }
     }
 }

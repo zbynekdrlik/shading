@@ -17,6 +17,8 @@ use anyhow::Result;
 use bkshading::aggregator::Aggregator;
 use bkshading::config::ServiceConfig;
 use bkshading::http::{router, AppState};
+use bkshading::preview::decimate::Decimator;
+use bkshading::preview::wall::Wall;
 use bkshading_proto::wire::FpsSync;
 use clap::Parser;
 
@@ -203,7 +205,9 @@ async fn main() -> Result<()> {
     // Start one preview worker per camera that has an NDI preview source (M2). Returns the
     // shared store the `preview.jpg` HTTP handler reads. Cameras without a preview name get
     // no worker (params-only blocks).
-    let previews = bkshading::preview::start_all(&config);
+    // shading#109: on a strih with the switcher they come from its picture.
+    let wall = config.vswitcher.as_ref().map(|_| Arc::<Wall>::default());
+    let previews = bkshading::preview::start_all(&config, wall.as_ref());
     // An off service never connects a preview receiver (shading#54).
     power.apply_to_previews(&previews);
     // shading#90: the faces of the cameras whose autofocus finds them anyway.
@@ -461,8 +465,12 @@ async fn main() -> Result<()> {
     let listener = tokio::net::TcpListener::bind(addr).await?;
     let mut app = router(state.clone());
     // shading#82: the page /view's picture, only with `[vswitcher]`.
-    match &state.config.vswitcher {
-        Some(v) => app = app.merge(bkshading::view::start(v, power)),
+    match state.config.vswitcher.as_ref().zip(wall) {
+        Some((v, wall)) => {
+            let period = Decimator::new(state.config.preview.fps).min_interval_ms();
+            let period = std::time::Duration::from_millis(period);
+            app = app.merge(bkshading::view::start(v, power, wall, period));
+        }
         None => tracing::info!("shading picture: off (no [vswitcher] in the config)"),
     }
     // shading#41: with `[tls]`, the same router also over HTTPS on the `[tls]` port, its

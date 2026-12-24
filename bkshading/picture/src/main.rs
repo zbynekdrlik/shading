@@ -1,5 +1,6 @@
 //! `bkshading-picture` (shading#82): takes vswitcher's picture for shading from the graphics card,
-//! encodes it there and gives it to the shading service over a unix socket.
+//! encodes it there and gives it to the shading service over a unix socket; and the small pictures of
+//! all cameras, raw, over another one (shading#109).
 
 #[cfg(target_os = "linux")]
 mod program {
@@ -41,6 +42,12 @@ mod program {
         /// Where the service connects. Its user must be in this program's group.
         #[arg(long, value_name = "FILE", default_value = DEFAULT_SOCKET)]
         socket: PathBuf,
+        /// The share with all cameras small, for the previews of the panel (shading#109).
+        #[arg(long, value_name = "SHARE", default_value = "vswitcher/previews")]
+        previews_share: String,
+        /// Where the service gets them. Default: `previews.sock` beside `--socket`.
+        #[arg(long, value_name = "FILE")]
+        previews_socket: Option<PathBuf>,
         #[arg(long, value_enum, default_value_t = Kind::H264)]
         codec: Kind,
         /// The bit rate in Mbit/s.
@@ -89,7 +96,10 @@ mod program {
             .init();
         match Program::parse().what {
             What::Serve(a) => {
-                let share = ShareName::under(a.share_base, &a.share)?;
+                let share = ShareName::under(&a.share_base, &a.share)?;
+                let previews = ShareName::under(&a.share_base, &a.previews_share)?;
+                let beside = || a.socket.with_file_name("previews.sock");
+                let previews_socket = a.previews_socket.unwrap_or_else(beside);
                 let encoding = Encoding {
                     codec: match a.codec {
                         Kind::H264 => Codec::H264,
@@ -98,7 +108,18 @@ mod program {
                     rate: a.bit_rate * 1_000_000,
                     pictures: a.frame_rate,
                 };
-                card::serve(&Gpu::open()?, &share, &a.socket, encoding)
+                let gpu = Gpu::open()?;
+                // a device of its own: the encoder has the queues of the other one to itself
+                let small = Gpu::open()?;
+                std::thread::Builder::new()
+                    .name("previews".into())
+                    .spawn(move || {
+                        let Err(e) = card::give_previews(&small, &previews, &previews_socket);
+                        // as an error of the other half does: systemd starts both again
+                        eprintln!("Error: {e:#}");
+                        std::process::exit(1);
+                    })?;
+                card::serve(&gpu, &share, &a.socket, encoding)
             }
             What::TestPicture(a) => {
                 let share = ShareName::under(a.share_base, &a.share)?;

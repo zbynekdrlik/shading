@@ -1,4 +1,4 @@
-//! A block's live NDI preview (issue 808, ported from the JS panel's loader; the decisions are in
+//! A block's live preview (issue 808, ported from the JS panel's loader; the decisions are in
 //! `behave::preview`). Each tick ([`PREVIEW_FPS`] a second) a block whose feed the service reports
 //! live, while the panel has contact, fetches ONE frame: `fetch(no-store)` -> blob -> object URL,
 //! one request in flight, aborted after [`FETCH_TIMEOUT_MS`] or when the block drops to its
@@ -213,7 +213,7 @@ pub fn Preview(
         });
     }
 
-    let tag = format!("NDI · {}", id.to_uppercase());
+    let tag = id.to_uppercase();
     view! {
         <div class="prev" data-role="preview">
             <img
@@ -221,7 +221,7 @@ pub fn Preview(
                 class="preview-img"
                 class:ready=move || frame.ready.try_get().unwrap_or(false)
                 data-role="preview-img"
-                alt="Živý NDI preview kamery"
+                alt="Živý obraz z kamery"
                 src=move || frame.url.try_get().flatten()
                 on:load=move |_| frame.loaded()
                 on:error=move |_| frame.placeholder()

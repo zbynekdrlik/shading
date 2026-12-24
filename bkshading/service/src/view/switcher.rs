@@ -25,6 +25,7 @@ use tokio_tungstenite::tungstenite::Message as Text;
 
 use super::{while_wanted, Counted, Rest, DEAD};
 use crate::power::ServicePower;
+use crate::preview::wall::{Places, Wall};
 
 /// Where the page hears the layout, and where it sends its commands.
 pub const LAYOUT_WS_URL: &str = "/api/view/layout";
@@ -52,6 +53,8 @@ struct Hub {
     /// The way into the present connection. What is sent there after its end fails at once, so no
     /// command waits for a later connection.
     orders: Mutex<Option<mpsc::Sender<Order>>>,
+    /// Hears where the cameras are in the previews' picture (shading#109).
+    wall: Arc<Wall>,
 }
 
 impl Hub {
@@ -75,7 +78,7 @@ impl Hub {
 }
 
 /// The routes for the page, and the task behind them.
-pub(super) fn start(address: &str, power: Arc<ServicePower>) -> Router {
+pub(super) fn start(address: &str, power: Arc<ServicePower>, wall: Arc<Wall>) -> Router {
     let starting = ViewNews::Away {
         why: Away::Starting,
     };
@@ -83,7 +86,9 @@ pub(super) fn start(address: &str, power: Arc<ServicePower>) -> Router {
         news: watch::channel(starting).0,
         pages: watch::channel(0).0,
         orders: Mutex::new(None),
+        wall,
     });
+    tokio::spawn(follow_for_previews(hub.clone()));
     tokio::spawn(link(hub.clone(), socket_url(address), power));
     Router::new()
         .route(LAYOUT_WS_URL, get(upgrade))
@@ -99,9 +104,22 @@ fn socket_url(address: &str) -> String {
     url.as_str().replacen("http", "ws", 1)
 }
 
+/// The previews count as one more page for as long as somebody asks for them.
+async fn follow_for_previews(hub: Arc<Hub>) {
+    let mut takers = hub.wall.takers().subscribe();
+    while takers.wait_for(|n| *n > 0).await.is_ok() {
+        let _counted = Counted::new(&hub.pages);
+        if takers.wait_for(|n| *n == 0).await.is_err() {
+            return;
+        }
+    }
+}
+
 /// Keeps the connection to vswitcher while it is wanted.
 async fn link(hub: Arc<Hub>, url: String, power: Arc<ServicePower>) {
     let say = |rest| {
+        let nobody = matches!(rest, Rest::Nobody);
+        hub.wall.places((!nobody).then_some(None));
         let End(why, detail) = match rest {
             Rest::Nobody => End(Away::Starting, "nobody watches".into()),
             Rest::ServiceOff => End(Away::ServiceOff, String::new()),
@@ -161,6 +179,8 @@ struct Parts {
     views: Option<Views>,
     sources: Option<Vec<Source>>,
     grading: Option<Grading>,
+    /// Since vswitcher 0.13 (vswitcher#41). Never changed by a command.
+    previews: Option<Layout>,
 }
 
 #[derive(Deserialize)]
@@ -176,7 +196,26 @@ struct Grading {
 /// The state as vswitcher last told it.
 struct Followed {
     rev: u64,
-    state: ViewState,
+    /// Without a layout the pages have nothing to show; the previews go on.
+    layout: Option<Layout>,
+    sources: Vec<Source>,
+    grading: Option<String>,
+    previews: Option<Layout>,
+}
+
+impl Followed {
+    /// What the editor shows, if it can.
+    fn view(&self) -> Result<ViewState, &'static str> {
+        let layout = self.layout.clone().ok_or("the view is not there")?;
+        if !layout.is_sound() {
+            return Err("a layout that does not hold together");
+        }
+        Ok(ViewState {
+            layout,
+            sources: self.sources.clone(),
+            grading: self.grading.clone().ok_or("no grading")?,
+        })
+    }
 }
 
 type Socket =
@@ -246,26 +285,15 @@ impl Talk<'_> {
     async fn hear(&mut self, text: &str) -> Result<(), End> {
         match serde_json::from_str(text).map_err(End::unreadable)? {
             Said::State { state } => {
-                let Parts {
-                    views:
-                        Some(Views {
-                            shading: Some(layout),
-                        }),
-                    sources: Some(sources),
-                    grading: Some(Grading { source: grading }),
-                } = state.parts
-                else {
-                    return Err(End::unreadable(
-                        "a state without the view, sources or grading",
-                    ));
-                };
+                let parts = state.parts;
                 self.followed = Some(Followed {
                     rev: state.rev,
-                    state: ViewState {
-                        layout,
-                        sources,
-                        grading,
-                    },
+                    layout: parts.views.and_then(|v| v.shading),
+                    sources: parts
+                        .sources
+                        .ok_or_else(|| End::unreadable("a state without sources"))?,
+                    grading: parts.grading.map(|g| g.source),
+                    previews: parts.previews,
                 });
                 self.owed = None;
                 self.tell()
@@ -278,17 +306,17 @@ impl Talk<'_> {
                     return self.ask_again(rev).await;
                 }
                 followed.rev = rev;
-                let state = &mut followed.state;
                 if let Some(views) = set.views {
-                    state.layout = views
-                        .shading
-                        .ok_or_else(|| End::unreadable("the view is gone"))?;
+                    followed.layout = views.shading;
                 }
                 if let Some(sources) = set.sources {
-                    state.sources = sources;
+                    followed.sources = sources;
                 }
                 if let Some(grading) = set.grading {
-                    state.grading = grading.source;
+                    followed.grading = Some(grading.source);
+                }
+                if set.previews.is_some() {
+                    followed.previews = set.previews;
                 }
                 self.tell()
             }
@@ -327,11 +355,17 @@ impl Talk<'_> {
     }
 
     fn tell(&self) -> Result<(), End> {
-        if let Some(Followed { state, .. }) = &self.followed {
-            if !state.layout.is_sound() {
-                return Err(End::unreadable("a layout that does not hold together"));
+        if let Some(followed) = &self.followed {
+            let previews = followed.previews.as_ref();
+            let places = previews.and_then(|layout| Places::of(layout, &followed.sources));
+            self.hub.wall.places(Some(places));
+            match followed.view() {
+                Ok(state) => self.hub.say(ViewNews::State(state), ""),
+                Err(detail) => {
+                    let why = Away::Unreadable;
+                    self.hub.say(ViewNews::Away { why }, detail);
+                }
             }
-            self.hub.say(ViewNews::State(state.clone()), "");
         }
         Ok(())
     }
@@ -343,11 +377,11 @@ impl Talk<'_> {
             return Ok(());
         }
         // the page may be gone; then nobody hears the answer
-        let Some(followed) = &self.followed else {
+        let Some(Ok(state)) = self.followed.as_ref().map(Followed::view) else {
             let _ = answer.send(ViewAnswer::NotSent);
             return Ok(());
         };
-        if let Err(detail) = followed.state.check(&request) {
+        if let Err(detail) = state.check(&request) {
             tracing::warn!(?request, detail, "not passed on to vswitcher");
             let _ = answer.send(ViewAnswer::NotAllowed { detail });
             return Ok(());

@@ -1,5 +1,5 @@
 use bkshading_picture::message::{
-    Ask, Codec, Message, PictureHead, State, WireError, FORMAT, PICTURE_HEAD,
+    Ask, Codec, Message, PictureHead, RawHead, State, WireError, FORMAT, PICTURE_HEAD, RAW_HEAD,
 };
 
 const HEAD: PictureHead = PictureHead {
@@ -110,5 +110,28 @@ fn questions_come_back_and_others_are_refused() {
     }
     for bad in [&b""[..], b"X", b"KK", b"C", b"C1234567", b"C123456789"] {
         assert!(Ask::decode(bad).is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn a_raw_picture_comes_back_and_has_the_size_it_says() {
+    let head = RawHead {
+        width: 3,
+        height: 2,
+        number: 9,
+        grid_ns: HEAD.grid_ns,
+    };
+    let pixels: Vec<u8> = (0..24).collect();
+    let bytes = Message::Raw(head, &pixels).encode();
+    assert_eq!(bytes.len(), RAW_HEAD + 24);
+    assert_eq!(bytes[..6], [4, 1, 3, 0, 2, 0]);
+    assert_eq!(Message::decode(&bytes), Ok(Message::Raw(head, &pixels)));
+    assert!(!Message::is_picture(&bytes));
+    for wrong in [&bytes[..RAW_HEAD - 1], &bytes[..bytes.len() - 1]] {
+        let decoded = Message::decode(wrong);
+        assert!(
+            matches!(decoded, Err(WireError::Malformed(_))),
+            "{decoded:?}"
+        );
     }
 }

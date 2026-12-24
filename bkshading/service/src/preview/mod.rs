@@ -14,6 +14,8 @@
 //! - `#[cfg(feature = "ndi")]` [`ndi_source`]: the real libndi receiver at bandwidth LOWEST
 //!   (mirrors `src/ndi.rs`), in snapshot mode ([`snapshot`], shading#44: one receiver per preview
 //!   tick for one frame, destroyed in between, because the senders serve no proxy stream).
+//! - with `[vswitcher]`: [`wall`], all cameras from the graphics card of this machine, and
+//!   [`switcher_source`], which takes a camera from there and over NDI while it is not (shading#109).
 
 pub mod convert;
 pub mod decimate;
@@ -25,6 +27,8 @@ pub mod shared_runtime;
 pub mod snapshot;
 pub mod source;
 pub mod store;
+pub mod switcher_source;
+pub mod wall;
 pub mod worker;
 
 #[cfg(feature = "ndi")]
@@ -32,10 +36,14 @@ pub mod ndi_source;
 #[cfg(not(feature = "ndi"))]
 pub mod picture;
 
+use std::sync::Arc;
+
 use serde::Deserialize;
 
 use crate::config::ServiceConfig;
 use crate::preview::store::PreviewStore;
+use crate::preview::switcher_source::SwitcherSource;
+use crate::preview::wall::Wall;
 
 fn default_fps() -> f64 {
     3.0
@@ -157,16 +165,28 @@ pub const PREVIEW_DEMAND_POLL_MS: u64 = 250;
 /// the shared store the HTTP layer reads. A camera without a preview name (a handheld with no
 /// feed) gets no worker — its block stays params-only. The store wants frames only while a
 /// viewer was seen within [`PREVIEW_DEMAND_MS`] (shading#19).
-pub fn start_all(config: &ServiceConfig) -> PreviewStore {
+///
+/// With `wall` a camera comes from the switcher's picture while it is in it (shading#109).
+pub fn start_all(config: &ServiceConfig, wall: Option<&Arc<Wall>>) -> PreviewStore {
     let store = PreviewStore::on_demand(PREVIEW_DEMAND_MS);
     for cam in &config.cameras {
         if let Some(name) = &cam.ndi_preview {
+            let wall = wall.cloned();
+            let build = move |name: &str, cfg: &PreviewConfig| match &wall {
+                None => source::build_default_source(name, cfg),
+                Some(wall) => {
+                    let (ndi, cfg) = (name.to_owned(), cfg.clone());
+                    let other = move || source::build_default_source(&ndi, &cfg);
+                    let source = SwitcherSource::new(wall.clone(), name, Box::new(other));
+                    Ok(Box::new(source) as Box<dyn source::PreviewSource>)
+                }
+            };
             worker::spawn_preview(
                 cam.id.clone(),
                 name.clone(),
                 config.preview.clone(),
                 store.clone(),
-                source::build_default_source,
+                build,
             );
         }
     }

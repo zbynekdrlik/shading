@@ -24,7 +24,15 @@ use crate::preview::{PreviewConfig, PREVIEW_DEMAND_POLL_MS};
 /// A source builder: NDI-source-name + the preview config → a boxed [`PreviewSource`] (or an
 /// error to retry). The config carries the preview rate the NDI snapshot cadence follows
 /// (shading#44).
-pub type SourceBuilder = fn(&str, &PreviewConfig) -> anyhow::Result<Box<dyn PreviewSource>>;
+pub trait SourceBuilder:
+    Fn(&str, &PreviewConfig) -> anyhow::Result<Box<dyn PreviewSource>>
+{
+}
+
+impl<F> SourceBuilder for F where
+    F: Fn(&str, &PreviewConfig) -> anyhow::Result<Box<dyn PreviewSource>>
+{
+}
 
 /// Spawn the preview loop for one camera on its own OS thread. `build` selects the source
 /// (stub by default, real NDI with `--features ndi`) and is retried on failure.
@@ -33,12 +41,12 @@ pub fn spawn_preview(
     source_name: String,
     cfg: PreviewConfig,
     store: PreviewStore,
-    build: SourceBuilder,
+    build: impl SourceBuilder + Send + 'static,
 ) {
     let log_name = source_name.clone();
     let spawned = thread::Builder::new()
         .name(format!("preview-{cam_id}"))
-        .spawn(move || run_forever(&cam_id, &source_name, &cfg, &store, build));
+        .spawn(move || run_forever(&cam_id, &source_name, &cfg, &store, &build));
     if let Err(e) = spawned {
         // A thread that cannot even start is logged, not panicked — one camera's preview
         // failing must never take the service down.
@@ -51,7 +59,7 @@ fn run_forever(
     source_name: &str,
     cfg: &PreviewConfig,
     store: &PreviewStore,
-    build: SourceBuilder,
+    build: &impl SourceBuilder,
 ) {
     let mut decim = Decimator::new(cfg.fps);
     // One gate for every reason this camera's preview fails (build error, capture error), kept
@@ -101,7 +109,7 @@ pub fn cycle(
     source_name: &str,
     cfg: &PreviewConfig,
     store: &PreviewStore,
-    build: SourceBuilder,
+    build: impl SourceBuilder,
     decim: &mut Decimator,
     trouble: &mut RepeatGate,
 ) -> CycleLog {
@@ -187,7 +195,7 @@ pub fn cycle(
 fn park(cam_id: &str, source_name: &str, trouble: &mut RepeatGate) -> bool {
     let new = trouble.park();
     if new {
-        tracing::info!(cam = %cam_id, source = %source_name, "preview parked: no viewer, NDI receiver disconnected");
+        tracing::info!(cam = %cam_id, source = %source_name, "preview parked: no viewer, its source is let go");
     }
     new
 }

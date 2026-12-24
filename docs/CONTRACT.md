@@ -1056,6 +1056,7 @@ UseDomains=no
   [vswitcher]
   address = "http://127.0.0.1:8780"    # required: vswitcher's API on this strih, http://<host>:<port>
   # picture_socket = "/run/bkshading-picture/picture.sock"   # the default
+  # previews_socket = "/run/bkshading-picture/previews.sock" # the default, since shading#109
   ```
   Another key in the table, or an `address` that is more than host and port, is refused at load
   (`--check-config` reports it). The service connects to the socket only while a page is open and the
@@ -1070,6 +1071,18 @@ UseDomains=no
   - A browser decodes the picture only on a secure page, so `/view` needs the `[tls]` name; at the bare
     IP it says that https is needed. The layout can be changed there too.
 
+  - **The previews of the panel (since v0.2.59, shading#109, additive).** With the table the previews,
+    the skin helper and the automatic grader take a camera from vswitcher's picture of all
+    cameras (share `vswitcher/previews`) instead of over NDI. Where a camera is in it, and whether it
+    delivers, says `previews` and `sources` of vswitcher's state; the camera's id there is the first
+    word of its `ndi_preview` in small letters (`CAM5 (usb)` = `cam5`). Over NDI, as without the table,
+    comes a camera that is not in that picture, and every camera while there is none: no program, no
+    share (OBS cuts), an older vswitcher. Also over NDI, for its few seconds, the camera
+    of a chart reading, which needs the full size. It changes over by itself in both directions. A camera that
+    vswitcher calls `lost` or `off` has no preview (`previewLive` false). For it the service is
+    connected to vswitcher and to the socket while somebody watches a preview or a camera is on
+    `auto`, and lets go 5 s after.
+
 ## Picture program (`bkshading-picture`, shading#82, optional, additive)
 
 Takes vswitcher's picture `vswitcher/shading` from the graphics card, encodes it there and gives it to
@@ -1082,7 +1095,11 @@ without `[vswitcher]`, everything is as before; it needs installing only on a st
 - **Install path:** `/usr/local/bin/bkshading-picture`, and the unit from the same tarball,
   `bkshading-picture.service` (a system unit). Options go into `/etc/bkshading/picture.env` as
   `OPTIONS=...` (optional; `bkshading-picture serve --help`): `--codec h264|hevc` (H.264),
-  `--bit-rate` in Mbit/s (60, at most 120), `--frame-rate` (30), `--share` (`vswitcher/shading`).
+  `--bit-rate` in Mbit/s (60, at most 120), `--frame-rate` (30), `--share` (`vswitcher/shading`),
+  `--previews-share` (`vswitcher/previews`), `--previews-socket` (`previews.sock` beside `--socket`).
+- **The previews' picture (since v0.2.59, shading#109):** the same process gives the share
+  `vswitcher/previews` raw, one picture for each question, on `/run/bkshading-picture/previews.sock`.
+  Nothing more has to be installed or allowed for it.
 - **camera-box must provide:**
   - the system user and group `bkshading-picture`, which the unit runs as;
   - the **service's** user in the group `bkshading-picture`: the socket
