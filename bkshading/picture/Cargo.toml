@@ -43,8 +43,8 @@ tokio = { version = "1", features = ["io-util", "net"] }
 
 # All crates of vstack move together, by its tag.
 [target.'cfg(target_os = "linux")'.dependencies]
-card-encode = { git = "https://github.com/zbynekdrlik/vstack", tag = "v1.9.37", features = ["vulkan"], optional = true }
-card-share = { git = "https://github.com/zbynekdrlik/vstack", tag = "v1.9.37", features = ["vulkan"], optional = true }
+card-encode = { git = "https://github.com/zbynekdrlik/vstack", tag = "v2.0.0", features = ["vulkan"], optional = true }
+card-share = { git = "https://github.com/zbynekdrlik/vstack", tag = "v2.0.0", features = ["vulkan"], optional = true }
 
 [dev-dependencies]
 tempfile = "3"
