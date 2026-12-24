@@ -38,8 +38,9 @@ use crate::tally::{tally_number, TallyState};
 pub const TICK: Duration = Duration::from_millis(1_000);
 /// After a write that failed, or that the camera did not take, automatic waits this long.
 pub const RETRY_MS: u64 = 60_000;
-/// Somebody who read a value and writes it back has it for no longer than this.
-const LATE: Duration = Duration::from_secs(2);
+/// Somebody who read a value and writes it back does so within this; a person who sees the step and
+/// takes it back needs longer.
+const LATE: Duration = Duration::from_secs(1);
 /// A proposal on the screen stays the same for so long, so its numbers can be read.
 const PROPOSAL_MS: u64 = 30_000;
 
@@ -101,7 +102,7 @@ struct Live {
     /// The values a proposal was made for, its changes, and when.
     proposal: Option<(Values, Vec<GradeChange>, u64)>,
     retry_ms: Option<u64>,
-    /// The last own step and when it was sent.
+    /// The last own step and when it was sent, then when it was answered.
     stepped: Option<(Instant, Vec<GradeChange>)>,
 }
 
@@ -213,7 +214,8 @@ impl Grader {
 /// that the service has not read yet. Everything else pauses the automatic and is sent whole.
 pub(crate) async fn hand_set(state: &AppState, id: &str, req: &SetRequest, by: &str) -> bool {
     let mut keys = values::keys_of(req);
-    if keys.is_empty() || !state.grade.store.camera(id).runs() {
+    let grade = state.grade.store.camera(id);
+    if keys.is_empty() || !grade.runs() {
         return true;
     }
     if let Some(relay) = relay_state(state, id) {
@@ -230,7 +232,8 @@ pub(crate) async fn hand_set(state: &AppState, id: &str, req: &SetRequest, by: &
                 by,
                 "grader: a write that changes nothing"
             );
-            return false;
+            // While it learns, a lost write against an old reading would never show.
+            return grade.known.learning();
         }
     }
     state.grade.hand(id, keys, by).await;
@@ -512,6 +515,9 @@ pub(crate) async fn write(
     grader.live(id, |l| {
         l.proposal = None;
         l.retry_ms = (!taken).then_some(now + RETRY_MS);
+        if let (true, Some(last)) = (step, l.stepped.as_mut()) {
+            last.0 = Instant::now();
+        }
         match (taken, step) {
             (true, true) => l.memory.wrote(now),
             // A person's press may lead anywhere: it is measured afresh.

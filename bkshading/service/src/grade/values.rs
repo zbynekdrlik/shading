@@ -254,6 +254,12 @@ impl Known {
         }
     }
 
+    /// Whatever the camera reports is taken over: until the first own write, which waits for a calm
+    /// time anyway.
+    pub fn learning(&self) -> bool {
+        self.learn > 0 && self.sent.iter().next().is_none()
+    }
+
     /// Compares what the camera reports with what it should have. The keys somebody else changed;
     /// everything explained by the last write, by a zoom, or read for the first time, is taken over.
     pub fn foreign(&mut self, reported: &Values) -> Vec<String> {
@@ -264,8 +270,7 @@ impl Known {
         } else {
             self.zoom.saturating_sub(1)
         };
-        // Until the first own write, which waits for a calm time anyway.
-        let learning = self.learn > 0 && self.sent.iter().next().is_none();
+        let learning = self.learning();
         self.learn = self.learn.saturating_sub(1);
         // The focal length was not read this time: the f-number is judged with the next one.
         let unsure = self.now.get(FOCAL).is_some() && reported.get(FOCAL).is_none();
