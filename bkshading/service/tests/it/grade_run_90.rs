@@ -521,7 +521,11 @@ async fn a_write_of_the_values_the_camera_has_is_no_hand() {
     assert!(same.as_object().unwrap().values().all(|v| !v.is_null()));
     let count = rig.relay.written();
     rig.call("PUT", path, same).await;
-    assert_eq!(rig.relay.written(), count + 1, "it still goes to the camera");
+    assert_eq!(
+        rig.relay.written(),
+        count + 1,
+        "it still goes to the camera"
+    );
     assert!(rig.report().await.paused_by.is_empty());
 
     // Of two values only the other one is a hand's; and what cannot be compared always is.
