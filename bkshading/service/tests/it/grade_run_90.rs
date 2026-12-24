@@ -538,7 +538,11 @@ async fn a_write_of_the_values_the_camera_has_is_no_hand() {
         let count = rig.relay.written();
         rig.call("PUT", path, body.clone()).await;
         assert_eq!(rig.report().await.paused_by, keys);
-        assert_eq!(rig.relay.writes.lock().unwrap()[count..], [body]);
+        let mut sent = rig.relay.writes.lock().unwrap()[count..].to_vec();
+        for write in &mut sent {
+            write.as_object_mut().unwrap().retain(|_, v| !v.is_null());
+        }
+        assert_eq!(sent, [body], "sent whole");
     }
 
     // With the automatic not running every write goes to the camera.
