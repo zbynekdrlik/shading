@@ -254,6 +254,12 @@ impl Known {
         }
     }
 
+    /// Whatever the camera reports is taken over: until the first own write, which waits for a calm
+    /// time anyway.
+    pub fn learning(&self) -> bool {
+        self.learn > 0 && self.sent.iter().next().is_none()
+    }
+
     /// Compares what the camera reports with what it should have. The keys somebody else changed;
     /// everything explained by the last write, by a zoom, or read for the first time, is taken over.
     pub fn foreign(&mut self, reported: &Values) -> Vec<String> {
@@ -264,8 +270,7 @@ impl Known {
         } else {
             self.zoom.saturating_sub(1)
         };
-        // Until the first own write, which waits for a calm time anyway.
-        let learning = self.learn > 0 && self.sent.iter().next().is_none();
+        let learning = self.learning();
         self.learn = self.learn.saturating_sub(1);
         // The focal length was not read this time: the f-number is judged with the next one.
         let unsure = self.now.get(FOCAL).is_some() && reported.get(FOCAL).is_none();
@@ -311,10 +316,10 @@ pub fn keys_of(req: &SetRequest) -> Vec<String> {
     keys.into_iter().map(str::to_string).collect()
 }
 
-/// The keys of `req` that ask for the value the camera has: `reported` is what it says, `sent` what
-/// the grader wrote last, which `reported` may not show yet. Only plain numbers are compared; an
-/// iris, a wheel, a frame rate or an auto white balance is never one of them.
-pub fn repeats(req: &SetRequest, reported: &Values, sent: &Values) -> Vec<&'static str> {
+/// The keys of `req` that change nothing: they ask for the value the camera reports, or for one the
+/// grader has `replaced` a moment ago, which the writer read before that. Only plain numbers are
+/// compared; an iris, a wheel, a frame rate or an auto white balance is never one of them.
+pub fn repeats(req: &SetRequest, reported: &Values, replaced: &[GradeChange]) -> Vec<&'static str> {
     let balance = req.auto_wb != Some(true);
     [
         (KELVIN, req.kelvin.filter(|_| balance)),
@@ -326,8 +331,11 @@ pub fn repeats(req: &SetRequest, reported: &Values, sent: &Values) -> Vec<&'stat
     .filter(|(key, asked)| {
         asked.is_some_and(|v| {
             let v = v as f64;
-            reported.get(key).is_some_and(|r| same(key, r, v))
-                && sent.get(key).is_none_or(|s| landed(key, s, v))
+            let old = replaced.iter().find(|c| c.key == *key).map(|c| c.from);
+            [reported.get(key), old]
+                .into_iter()
+                .flatten()
+                .any(|has| same(key, has, v))
         })
     })
     .map(|(key, _)| key)

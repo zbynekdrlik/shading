@@ -984,6 +984,8 @@ UseDomains=no
     the address is 404, a failed file write 500 `{"error": "write"}`.
   - Every other write pauses `auto` on that camera: `PUT .../params`, a preset recall, the codec switch,
     and any change of a value the service reads that is not its own (an f-number a zoom moved is no hand).
+    Since v0.2.58 a `PUT .../params` that only repeats the camera's `kelvin`, `tint`, `iso` or `shutter`
+    does not: while `auto` runs it is answered `{"ok": true}` and not sent to the relay.
   - A camera on `auto` keeps its preview receiver running with no viewer, one picture per 900 ms.
   - The NEW file `bkshading-grade.json` lives beside `bkshading-presets.json` by the same rule
     (`--grade-file` moves it). For camera-box: one more file in the strih unit's state directory,
