@@ -520,12 +520,9 @@ async fn a_write_of_the_values_the_camera_has_is_no_hand() {
     });
     assert!(same.as_object().unwrap().values().all(|v| !v.is_null()));
     let count = rig.relay.written();
-    rig.call("PUT", path, same).await;
-    assert_eq!(
-        rig.relay.written(),
-        count + 1,
-        "it still goes to the camera"
-    );
+    let answer = rig.call("PUT", path, same.clone()).await;
+    assert_eq!(answer, (200, json!({ "ok": true })));
+    assert_eq!(rig.relay.written(), count, "nothing to send");
     assert!(rig.report().await.paused_by.is_empty());
 
     // Of two values only the other one is a hand's; and what cannot be compared always is.
@@ -538,23 +535,67 @@ async fn a_write_of_the_values_the_camera_has_is_no_hand() {
         (iris, vec!["aperture"]),
     ] {
         rig.set(json!({ "resume": true })).await;
-        rig.call("PUT", path, body).await;
+        let count = rig.relay.written();
+        rig.call("PUT", path, body.clone()).await;
         assert_eq!(rig.report().await.paused_by, keys);
+        assert_eq!(rig.relay.writes.lock().unwrap()[count..], [body]);
     }
+
+    // With the automatic not running every write goes to the camera.
+    let count = rig.relay.written();
+    rig.call("PUT", path, same).await;
+    assert_eq!(rig.relay.written(), count + 1);
 }
 
-/// The service's view is older than the grader's last write: the old value would undo that.
-#[tokio::test]
-async fn a_write_of_a_value_the_grader_has_just_replaced_is_a_hand() {
+/// A rig with the automatic on, right after its first step from 4500 K.
+async fn stepped(stuck: u32) -> Rig {
     let mut rig = Rig::new(4500, true, TALLY, Grader::default()).await;
-    *rig.relay.queues.lock().unwrap() = true;
+    *rig.relay.stuck.lock().unwrap() = stuck;
     rig.set(json!({ "mode": "auto" })).await;
     while rig.relay.written() == 0 {
         rig.run(1).await;
     }
-    assert_ne!(rig.relay.kelvin(), Some(4500));
+    rig
+}
+
+/// The load reads the kelvin, the grader steps, the load writes what it has read.
+#[tokio::test]
+async fn a_write_of_a_value_the_grader_has_just_replaced_is_no_hand() {
+    let rig = stepped(0).await;
+    let now = rig.relay.kelvin();
+    assert_ne!(now, Some(4500));
     let path = "/api/cameras/cam1/params";
     rig.call("PUT", path, json!({ "kelvin": 4500 })).await;
+    assert!(rig.report().await.paused_by.is_empty());
+    assert_eq!(rig.relay.kelvin(), now, "the step stands");
+    // Later somebody wants that value back.
+    tokio::time::sleep(std::time::Duration::from_millis(2_100)).await;
+    rig.call("PUT", path, json!({ "kelvin": 4500 })).await;
+    assert_eq!(rig.report().await.paused_by, ["kelvin"]);
+    assert_eq!(rig.relay.kelvin(), Some(4500));
+}
+
+#[tokio::test]
+async fn a_write_of_the_value_the_camera_kept_against_a_step_is_no_hand() {
+    let rig = stepped(1).await;
+    assert_eq!(rig.relay.kelvin(), Some(4500), "the step was not taken");
+    let path = "/api/cameras/cam1/params";
+    tokio::time::sleep(std::time::Duration::from_millis(2_100)).await;
+    rig.call("PUT", path, json!({ "kelvin": 4500 })).await;
+    assert!(rig.report().await.paused_by.is_empty());
+}
+
+/// The service reads a change at the camera's body only seconds later.
+#[tokio::test]
+async fn a_write_of_an_old_reading_does_not_undo_a_change_at_the_camera() {
+    let mut rig = stepped(0).await;
+    let read = rig.relay.kelvin();
+    rig.relay.turn_kelvin(6000);
+    let path = "/api/cameras/cam1/params";
+    rig.call("PUT", path, json!({ "kelvin": read })).await;
+    assert_eq!(rig.relay.kelvin(), Some(6000));
+    rig.poll().await;
+    rig.run(1).await;
     assert_eq!(rig.report().await.paused_by, ["kelvin"]);
 }
 
