@@ -7,13 +7,13 @@
 //! confirmation when the camera is, or may be, on air.
 //!
 //! **A hand's change.** The service's public write routes say so at once ([`Grader::hand`]; a write
-//! of the value the camera has is none, [`hand_set`]); any other change shows as a value that neither
+//! that changes nothing is none, [`hand_set`]); any other change shows as a value that neither
 //! the last reading nor the grader's last write explains ([`Known::foreign`]). Both pause the
 //! automatic mode until somebody resumes it.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bkshading_proto::grade::{
     GradeAdvice, GradeBadge, GradeChange, GradeEvent, GradeMode, GradePress, GradePut,
@@ -38,6 +38,8 @@ use crate::tally::{tally_number, TallyState};
 pub const TICK: Duration = Duration::from_millis(1_000);
 /// After a write that failed, or that the camera did not take, automatic waits this long.
 pub const RETRY_MS: u64 = 60_000;
+/// Somebody who read a value and writes it back has it for no longer than this.
+const LATE: Duration = Duration::from_secs(2);
 /// A proposal on the screen stays the same for so long, so its numbers can be read.
 const PROPOSAL_MS: u64 = 30_000;
 
@@ -99,6 +101,8 @@ struct Live {
     /// The values a proposal was made for, its changes, and when.
     proposal: Option<(Values, Vec<GradeChange>, u64)>,
     retry_ms: Option<u64>,
+    /// The last own step and when it was sent.
+    stepped: Option<(Instant, Vec<GradeChange>)>,
 }
 
 impl Live {
@@ -203,16 +207,34 @@ impl Grader {
     }
 }
 
-/// A write of the params route: a hand's change, unless it only repeats what the camera has (a rig
-/// test's shading load does, every few seconds).
-pub(crate) async fn hand_set(state: &AppState, id: &str, req: &SetRequest, by: &str) {
+/// A write of the params route; whether to send it. While the automatic runs, one that only repeats
+/// what the camera has is no hand's change and is not sent: a rig test's shading load writes every
+/// camera's kelvin every few seconds, and an old reading would undo a step, or a change at the camera
+/// that the service has not read yet. Everything else pauses the automatic and is sent whole.
+pub(crate) async fn hand_set(state: &AppState, id: &str, req: &SetRequest, by: &str) -> bool {
     let mut keys = values::keys_of(req);
+    if keys.is_empty() || !state.grade.store.camera(id).runs() {
+        return true;
+    }
     if let Some(relay) = relay_state(state, id) {
-        let sent = state.grade.store.camera(id).known.sent;
-        let repeated = values::repeats(req, &Values::of(&relay), &sent);
+        let replaced = state.grade.live(id, |l| {
+            let step = l.stepped.as_ref().filter(|s| s.0.elapsed() <= LATE);
+            step.map(|s| s.1.clone()).unwrap_or_default()
+        });
+        let repeated = values::repeats(req, &Values::of(&relay), &replaced);
         keys.retain(|key| !repeated.contains(&key.as_str()));
+        if keys.is_empty() {
+            tracing::debug!(
+                camera = id,
+                ?repeated,
+                by,
+                "grader: a write that changes nothing"
+            );
+            return false;
+        }
     }
     state.grade.hand(id, keys, by).await;
+    true
 }
 
 fn shown(c: &CameraGrade, seen: Option<GradeStatus>) -> GradeStatus {
@@ -435,6 +457,9 @@ pub(crate) async fn write(
             return Err(why);
         }
     };
+    if event == GradeEvent::Step {
+        grader.live(id, |l| l.stepped = Some((Instant::now(), changes.clone())));
+    }
     // Stop and undo, which must leave the camera as they say, try once more.
     let mut again = matches!(event, GradeEvent::Restored | GradeEvent::Undone);
     // What a failure names: the values the camera did not take, else everything that was sent.

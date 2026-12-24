@@ -661,7 +661,9 @@ async fn set_params(
     };
     // shading#90: a write of this route is a hand's change, unless it changes nothing.
     let by = peer.map_or_else(|| "unknown".to_string(), |ConnectInfo(a)| a.to_string());
-    crate::grade::run::hand_set(&state, &id, &req, &by).await;
+    if !crate::grade::run::hand_set(&state, &id, &req, &by).await {
+        return Json(serde_json::json!({ "ok": true })).into_response();
+    }
     match state.agg.forward_set(cam, &req).await {
         Ok(relay_state) => {
             // issue 1337: push an IMMEDIATE confirmation over the WS if the relay returned its

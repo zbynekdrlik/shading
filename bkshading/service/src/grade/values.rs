@@ -311,10 +311,10 @@ pub fn keys_of(req: &SetRequest) -> Vec<String> {
     keys.into_iter().map(str::to_string).collect()
 }
 
-/// The keys of `req` that ask for the value the camera has: `reported` is what it says, `sent` what
-/// the grader wrote last, which `reported` may not show yet. Only plain numbers are compared; an
-/// iris, a wheel, a frame rate or an auto white balance is never one of them.
-pub fn repeats(req: &SetRequest, reported: &Values, sent: &Values) -> Vec<&'static str> {
+/// The keys of `req` that change nothing: they ask for the value the camera reports, or for one the
+/// grader has `replaced` a moment ago, which the writer read before that. Only plain numbers are
+/// compared; an iris, a wheel, a frame rate or an auto white balance is never one of them.
+pub fn repeats(req: &SetRequest, reported: &Values, replaced: &[GradeChange]) -> Vec<&'static str> {
     let balance = req.auto_wb != Some(true);
     [
         (KELVIN, req.kelvin.filter(|_| balance)),
@@ -326,8 +326,11 @@ pub fn repeats(req: &SetRequest, reported: &Values, sent: &Values) -> Vec<&'stat
     .filter(|(key, asked)| {
         asked.is_some_and(|v| {
             let v = v as f64;
-            reported.get(key).is_some_and(|r| same(key, r, v))
-                && sent.get(key).is_none_or(|s| landed(key, s, v))
+            let old = replaced.iter().find(|c| c.key == *key).map(|c| c.from);
+            [reported.get(key), old]
+                .into_iter()
+                .flatten()
+                .any(|has| same(key, has, v))
         })
     })
     .map(|(key, _)| key)
