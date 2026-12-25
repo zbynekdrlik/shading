@@ -134,6 +134,7 @@ async fn main() -> Result<()> {
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .init();
+    bkshading::memory::give_back_big_blocks();
 
     let args = Args::parse();
     if let Some(path) = &args.check_config {

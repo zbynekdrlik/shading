@@ -348,6 +348,7 @@ dependencies = [
  "hyper-util",
  "instant-acme",
  "jpeg-encoder",
+ "libc",
  "libloading",
  "mime_guess",
  "rcgen",

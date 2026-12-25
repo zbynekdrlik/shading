@@ -13,6 +13,7 @@ pub mod json_file;
 pub mod keep;
 pub mod layout;
 pub mod lifecycle;
+pub mod memory;
 pub mod monitor;
 pub mod obs;
 pub mod power;
