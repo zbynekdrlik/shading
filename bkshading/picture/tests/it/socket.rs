@@ -50,9 +50,11 @@ async fn messages_come_whole_and_in_order_and_a_wish_goes_back() {
     let program = std::thread::spawn(move || {
         let client = server.accept().unwrap();
         assert!(!client.take_key_wish());
+        assert_eq!(client.rate(), None);
         client.send(&Message::Status(State::Live, ""));
         until(|| client.take_key_wish());
         assert!(!client.take_key_wish(), "it is asked for once");
+        until(|| client.rate() == Some(16_000_000));
         // larger than any buffer of the socket
         let large = vec![7; 3 << 20];
         client.send(&Message::Picture(HEAD, &large));
@@ -66,6 +68,7 @@ async fn messages_come_whole_and_in_order_and_a_wish_goes_back() {
         Ok(Message::Status(State::Live, ""))
     );
     asks.key().await.unwrap();
+    asks.rate(16_000_000).await.unwrap();
     let second = within(messages.next()).await.unwrap();
     let Ok(Message::Picture(head, stream)) = Message::decode(&second) else {
         panic!("a picture");

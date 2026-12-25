@@ -11,7 +11,7 @@ mod program {
     use anyhow::Result;
     use bkshading_picture::card::{self, Encoding, Gpu, TestPicture};
     use bkshading_picture::message::Codec;
-    use bkshading_picture::DEFAULT_SOCKET;
+    use bkshading_picture::{small_socket, DEFAULT_SOCKET, SMALL_RATE};
     use card_share::{ShareName, DEFAULT_BASE};
     use clap::{Args, Parser, Subcommand, ValueEnum};
 
@@ -39,7 +39,8 @@ mod program {
         /// The directory the shares are in.
         #[arg(long, value_name = "DIR", default_value = DEFAULT_BASE)]
         share_base: PathBuf,
-        /// Where the service connects. Its user must be in this program's group.
+        /// Where the service connects; the same picture in fewer bits is on `picture-small.sock`
+        /// beside it (shading#118). Its user must be in this program's group.
         #[arg(long, value_name = "FILE", default_value = DEFAULT_SOCKET)]
         socket: PathBuf,
         /// The share with all cameras small, for the previews of the panel (shading#109).
@@ -85,6 +86,22 @@ mod program {
         frame_rate: u32,
     }
 
+    /// A thread for good. An error ends the program as one of the whole stream does: systemd starts
+    /// everything again.
+    fn beside_the_whole(
+        name: &str,
+        run: impl FnOnce() -> Result<Infallible> + Send + 'static,
+    ) -> Result<()> {
+        std::thread::Builder::new()
+            .name(name.into())
+            .spawn(move || {
+                let Err(e) = run();
+                eprintln!("Error: {e:#}");
+                std::process::exit(1);
+            })?;
+        Ok(())
+    }
+
     /// Runs until something is wrong.
     pub fn run() -> Result<Infallible> {
         tracing_subscriber::fmt()
@@ -109,16 +126,18 @@ mod program {
                     pictures: a.frame_rate,
                 };
                 let gpu = Gpu::open()?;
-                // a device of its own: the encoder has the queues of the other one to itself
+                // devices of their own: each encoder has the queues of its device to itself
+                let raw = Gpu::open()?;
+                beside_the_whole("previews", move || {
+                    card::give_previews(&raw, &previews, &previews_socket)
+                })?;
                 let small = Gpu::open()?;
-                std::thread::Builder::new()
-                    .name("previews".into())
-                    .spawn(move || {
-                        let Err(e) = card::give_previews(&small, &previews, &previews_socket);
-                        // as an error of the other half does: systemd starts both again
-                        eprintln!("Error: {e:#}");
-                        std::process::exit(1);
-                    })?;
+                let (of, socket) = (share.clone(), small_socket(&a.socket));
+                let fewer = Encoding {
+                    rate: encoding.rate.min(SMALL_RATE),
+                    ..encoding
+                };
+                beside_the_whole("small", move || card::serve(&small, &of, &socket, fewer))?;
                 card::serve(&gpu, &share, &a.socket, encoding)
             }
             What::TestPicture(a) => {

@@ -192,6 +192,7 @@ fn connect(player: &Shared) {
             let mut p = player.borrow_mut();
             leptos::logging::log!("[view] connected");
             p.link = Link::Open;
+            p.ask(Ask::Seen(0));
             p.trying = false;
             p.heard = perf_now();
             p.unanswered = 0;
@@ -273,7 +274,11 @@ fn message(player: &Shared, bytes: &js_sys::Uint8Array, came: f64) {
     p.heard = came;
     p.unanswered = 0;
     match Message::decode(&all) {
-        Ok(Message::Picture(head, stream)) => p.picture(player, &head, stream, bytes, came),
+        Ok(Message::Picture(head, stream)) => {
+            // at once, whatever becomes of it here: the service measures the way with it
+            p.ask(Ask::Seen(head.number));
+            p.picture(player, &head, stream, bytes, came);
+        }
         Ok(Message::Status(state, detail)) => {
             if state != State::Live {
                 leptos::logging::log!("[view] {state:?} {detail}");

@@ -5,14 +5,18 @@
 //! program works on the graphics card for as long as it lasts. Every viewer reads the same ring of
 //! the last [`RING`] pictures. One that falls out of it goes on at the next key picture, so it costs
 //! the others nothing and the service no memory.
+//!
+//! There are two streams of the same picture (shading#118): the whole one, and a small one for
+//! viewers whose line does not carry it. [`pace`] decides who gets which.
 
+mod pace;
 mod previews;
 pub mod switcher;
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::extract::ws::{Message as Frame, WebSocket, WebSocketUpgrade};
 use axum::extract::State as Shared;
@@ -26,6 +30,7 @@ use serde::Deserialize;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{broadcast, watch, Notify};
 
+use self::pace::{Now, Pace, STEPS};
 use crate::power::ServicePower;
 use crate::preview::wall::Wall;
 
@@ -38,8 +43,8 @@ const RING: usize = 8;
 const AGAIN: Duration = Duration::from_secs(1);
 /// A viewer that takes nothing for so long is gone.
 const DEAD: Duration = Duration::from_secs(10);
-/// The page's questions are nine bytes at most.
-const LONGEST_QUESTION: usize = 64;
+/// The page's words are nine bytes at most.
+const LONGEST_WORD: usize = 64;
 
 /// `[vswitcher]`: the video switcher of this venue. Absent = no shading picture.
 #[derive(Debug, Clone, Deserialize)]
@@ -63,18 +68,50 @@ fn default_previews_socket() -> PathBuf {
     bkshading_picture::DEFAULT_PREVIEWS_SOCKET.into()
 }
 
-/// What the viewers share.
+/// What the viewers of one stream share.
 struct Hub {
     /// Whole messages, as they came from the program.
     pictures: broadcast::Sender<Bytes>,
     /// The last word on how the way stands, encoded.
     status: watch::Sender<Bytes>,
     viewers: watch::Sender<usize>,
+    /// How many of them are at each of [`STEPS`].
+    at: watch::Sender<[usize; STEPS.len()]>,
     /// Somebody needs a key picture.
     key: Notify,
 }
 
+/// The two streams.
+struct Streams {
+    whole: Arc<Hub>,
+    small: Arc<Hub>,
+}
+
+impl Streams {
+    fn at(&self, step: usize) -> &Hub {
+        match STEPS[step] {
+            None => &self.whole,
+            Some(_) => &self.small,
+        }
+    }
+
+    fn viewers(&self) -> usize {
+        *self.whole.viewers.borrow() + *self.small.viewers.borrow()
+    }
+}
+
 impl Hub {
+    fn new() -> Arc<Self> {
+        let starting = Message::Status(State::Starting, "").encode();
+        Arc::new(Self {
+            pictures: broadcast::channel(RING).0,
+            status: watch::channel(starting.into()).0,
+            viewers: watch::channel(0).0,
+            at: watch::channel(Default::default()).0,
+            key: Notify::new(),
+        })
+    }
+
     fn say(&self, state: State, detail: &str) {
         let message = Bytes::from(Message::Status(state, detail).encode());
         self.status.send_if_modified(|last| {
@@ -96,20 +133,19 @@ pub fn start(
     wall: Arc<Wall>,
     period: Duration,
 ) -> Router {
-    let starting = Message::Status(State::Starting, "").encode();
-    let hub = Arc::new(Hub {
-        pictures: broadcast::channel(RING).0,
-        status: watch::channel(starting.into()).0,
-        viewers: watch::channel(0).0,
-        key: Notify::new(),
+    let streams = Arc::new(Streams {
+        whole: Hub::new(),
+        small: Hub::new(),
     });
     tracing::info!(vswitcher = %config.address, socket = %config.picture_socket.display(),
         "shading picture: on, at /view");
-    tokio::spawn(link(
-        hub.clone(),
-        config.picture_socket.clone(),
-        power.clone(),
-    ));
+    let small_socket = bkshading_picture::small_socket(&config.picture_socket);
+    for (hub, socket) in [
+        (&streams.whole, config.picture_socket.clone()),
+        (&streams.small, small_socket),
+    ] {
+        tokio::spawn(link(hub.clone(), socket, power.clone()));
+    }
     previews::start(
         wall.clone(),
         config.previews_socket.clone(),
@@ -118,7 +154,7 @@ pub fn start(
     );
     Router::new()
         .route(VIEW_WS_URL, get(upgrade))
-        .with_state(hub)
+        .with_state(streams)
         .merge(switcher::start(&config.address, power, wall))
 }
 
@@ -188,9 +224,25 @@ async fn take(hub: &Hub, socket: &Path) -> (State, String) {
         Err(e) => return lost(e),
     };
     hub.say(State::Starting, "");
+    let mut at = hub.at.subscribe();
+    at.mark_changed();
+    let mut rate = None;
     loop {
         let message = tokio::select! {
             message = messages.next() => message,
+            Ok(()) = at.changed() => {
+                // the slowest viewer's; the program keeps the last one when nobody is left
+                let slowest = at.borrow_and_update().iter().rposition(|n| *n > 0);
+                let wanted = slowest.and_then(|step| STEPS[step]);
+                let Some(bits) = wanted.filter(|_| wanted != rate) else {
+                    continue;
+                };
+                rate = wanted;
+                match asks.rate(bits).await {
+                    Ok(()) => continue,
+                    Err(e) => Err(e),
+                }
+            }
             () = hub.key.notified() => match asks.key().await {
                 Ok(()) => continue,
                 Err(e) => Err(e),
@@ -217,15 +269,12 @@ async fn take(_: &Hub, _: &Path) -> (State, String) {
     (State::NoProgram, "bkshading-picture runs on Linux".into())
 }
 
-async fn upgrade(Shared(hub): Shared<Arc<Hub>>, ws: WebSocketUpgrade) -> Response {
-    ws.max_message_size(LONGEST_QUESTION)
+async fn upgrade(Shared(streams): Shared<Arc<Streams>>, ws: WebSocketUpgrade) -> Response {
+    ws.max_message_size(LONGEST_WORD)
         .on_upgrade(move |socket| async move {
-            let viewer = Viewer {
-                hub: &hub,
-                _counted: Counted::new(&hub.viewers),
-            };
-            tracing::info!(viewers = *hub.viewers.borrow(), "a viewer of /view came");
-            let why = viewer.serve(socket).await;
+            let seat = Seat::new(&streams, 0);
+            tracing::info!(viewers = streams.viewers(), "a viewer of /view came");
+            let why = serve(&streams, seat, socket).await;
             tracing::info!(why, "a viewer of /view went");
         })
 }
@@ -246,62 +295,131 @@ impl Drop for Counted<'_> {
     }
 }
 
-struct Viewer<'a> {
+/// A viewer's place at one of [`STEPS`].
+struct Seat<'a> {
     hub: &'a Hub,
+    step: usize,
     _counted: Counted<'a>,
 }
 
-impl Viewer<'_> {
-    /// Until the page goes; says why it did.
-    async fn serve(&self, mut socket: WebSocket) -> &'static str {
-        let hub = self.hub;
-        let mut pictures = hub.pictures.subscribe();
-        let mut status = hub.status.subscribe();
-        status.mark_changed();
-        // a decoder starts at a key picture, here and after a gap
-        let mut wait_for_key = true;
-        hub.key.notify_one();
-        loop {
-            let message = tokio::select! {
-                // the order matters: the status that ends the pictures comes after the last one
-                biased;
-                question = socket.recv() => match question {
-                    Some(Ok(Frame::Binary(question))) => match Ask::decode(&question) {
-                        Ok(Ask::Key) => {
-                            hub.key.notify_one();
-                            continue;
-                        }
-                        Ok(Ask::Clock(asked)) => Message::Clock { asked, unix_ns: unix_ns() }.encode(),
-                        Err(_) => return "it asked something unknown",
-                    },
-                    Some(Ok(Frame::Close(_))) | Some(Err(_)) | None => return "closed",
-                    Some(Ok(_)) => continue,
-                },
-                picture = pictures.recv() => match picture {
-                    Ok(picture) if wait_for_key && !Message::is_key(&picture) => continue,
-                    Ok(picture) => {
-                        wait_for_key = false;
-                        picture.into()
-                    }
-                    Err(RecvError::Lagged(missed)) => {
-                        tracing::debug!(missed, "a viewer of /view is behind");
-                        pictures = pictures.resubscribe();
-                        wait_for_key = true;
-                        hub.key.notify_one();
+impl<'a> Seat<'a> {
+    fn new(streams: &'a Streams, step: usize) -> Self {
+        let hub = streams.at(step);
+        hub.at.send_modify(|at| at[step] += 1);
+        Self {
+            hub,
+            step,
+            _counted: Counted::new(&hub.viewers),
+        }
+    }
+}
+
+impl Drop for Seat<'_> {
+    fn drop(&mut self) {
+        self.hub.at.send_modify(|at| at[self.step] -= 1);
+    }
+}
+
+/// Serves a page until it goes; says why it did.
+async fn serve<'a>(
+    streams: &'a Streams,
+    mut seat: Seat<'a>,
+    mut socket: WebSocket,
+) -> &'static str {
+    let mut pictures = seat.hub.pictures.subscribe();
+    let mut status = seat.hub.status.subscribe();
+    status.mark_changed();
+    let mut pace = Pace::new(Instant::now());
+    // a decoder starts at a key picture, here and after a gap
+    let mut wait_for_key = true;
+    // the page has pictures and shall not hear that another stream only begins
+    let mut hide_start = false;
+    seat.hub.key.notify_one();
+    loop {
+        let message = tokio::select! {
+            // the order matters: the status that ends the pictures comes after the last one
+            biased;
+            word = socket.recv() => match word {
+                Some(Ok(Frame::Binary(word))) => match Ask::decode(&word) {
+                    Ok(Ask::Seen(number)) => {
+                        pace.seen(number, Instant::now());
                         continue;
                     }
-                    Err(RecvError::Closed) => return "the service ends",
+                    Ok(Ask::Key) => {
+                        seat.hub.key.notify_one();
+                        continue;
+                    }
+                    Ok(Ask::Clock(asked)) => Message::Clock { asked, unix_ns: unix_ns() }.encode(),
+                    Ok(Ask::Rate(_)) | Err(_) => return "it asked something unknown",
                 },
-                changed = status.changed() => match changed {
-                    Ok(()) => status.borrow_and_update().to_vec(),
-                    Err(_) => return "the service ends",
-                },
-            };
-            match tokio::time::timeout(DEAD, socket.send(Frame::Binary(message))).await {
-                Ok(Ok(())) => {}
-                Ok(Err(_)) => return "closed",
-                Err(_) => return "it takes nothing",
-            }
+                Some(Ok(Frame::Close(_))) | Some(Err(_)) | None => return "closed",
+                Some(Ok(_)) => continue,
+            },
+            picture = pictures.recv() => match picture {
+                Ok(picture) => {
+                    let now = pace.next(Instant::now());
+                    if pace.step() != seat.step {
+                        // the new seat before the old one goes: somebody watches all the time
+                        let new = Seat::new(streams, pace.step());
+                        tracing::info!(bits = STEPS[new.step], "a viewer of /view gets another stream");
+                        if !std::ptr::eq(new.hub, seat.hub) {
+                            pictures = new.hub.pictures.subscribe();
+                            status = new.hub.status.subscribe();
+                            status.mark_changed();
+                            hide_start = true;
+                            wait_for_key = true;
+                            new.hub.key.notify_one();
+                            seat = new;
+                            continue;
+                        }
+                        seat = new;
+                    }
+                    match now {
+                        Now::Send => {}
+                        Now::Wait => continue,
+                        Now::Gone => return "it answers no more",
+                        Now::Anew => {
+                            wait_for_key = true;
+                            if !Message::is_key(&picture) {
+                                seat.hub.key.notify_one();
+                            }
+                        }
+                    }
+                    if wait_for_key && !Message::is_key(&picture) {
+                        continue;
+                    }
+                    wait_for_key = false;
+                    if let Ok(Message::Picture(head, _)) = Message::decode(&picture) {
+                        pace.sent(head.number, picture.len(), Instant::now());
+                    }
+                    picture.into()
+                }
+                Err(RecvError::Lagged(missed)) => {
+                    tracing::debug!(missed, "a viewer of /view is behind");
+                    pictures = pictures.resubscribe();
+                    wait_for_key = true;
+                    seat.hub.key.notify_one();
+                    continue;
+                }
+                Err(RecvError::Closed) => return "the service ends",
+            },
+            changed = status.changed() => match changed {
+                Ok(()) => {
+                    let said = status.borrow_and_update().to_vec();
+                    let starts = matches!(Message::decode(&said), Ok(Message::Status(State::Starting, _)));
+                    if hide_start && starts {
+                        continue;
+                    }
+                    hide_start = false;
+                    said
+                }
+                Err(_) => return "the service ends",
+            },
+        };
+        match tokio::time::timeout(DEAD, socket.send(Frame::Binary(message))).await {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) => return "closed",
+            Err(_) => return "it takes nothing",
         }
     }
 }

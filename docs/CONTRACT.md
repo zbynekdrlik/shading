@@ -1065,6 +1065,11 @@ UseDomains=no
   service tries again each second. `GET /api/view/ws` (WebSocket, binary), `GET /api/view/layout`
   (WebSocket, JSON) and `POST /api/view/command` are between the page and the service of one release,
   not an interface for others.
+  - **A narrow line (since v1.2.0, shading#118).** The page says for each picture that it has come (`S` and
+    the picture's number, `u64` little endian; number 0 once at the start). When the answers come late, the
+    service leaves pictures out and gives that viewer a smaller stream of 24, 16, 10 or 6 Mbit/s, and
+    tries the larger one again later. Other viewers keep theirs. A client that does not answer gets the
+    whole stream, however late.
   - The page also changes the layout of that picture. For it the service is a client of vswitcher's API
     (`<address>/api/v1/ws`, client name `shading`), connected only while a page is open and the service
     is on. It passes on only the commands `divide`, `field` and `false-color` for the view `shading`,
@@ -1107,6 +1112,10 @@ without `[vswitcher]`, everything is as before; it needs installing only on a st
 - **The previews' picture (since v0.2.59, shading#109):** the same process gives the share
   `vswitcher/previews` raw, one picture for each question, on `/run/bkshading-picture/previews.sock`.
   Nothing more has to be installed or allowed for it.
+- **The small stream (since v1.2.0, shading#118):** the same process encodes the shading picture a second
+  time, with at most 24 Mbit/s, on `picture-small.sock` beside `--socket`, only while a viewer's line does
+  not carry the whole stream. Install program and service together: a service from v1.2.0 with an older
+  program has nothing for such a viewer. Nothing else has to be installed or allowed for it.
 - **camera-box must provide:**
   - the system user and group `bkshading-picture`, which the unit runs as;
   - the **service's** user in the group `bkshading-picture`: the socket

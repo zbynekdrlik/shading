@@ -28,6 +28,11 @@ because a picture that comes a moment too soon is dropped by the worker and halv
 The previews' picture is 3840x1080 RGBA, 16.6 MB: without `memory.rs` glibc kept them in the threads'
 heaps, 330 MB after 95 s (shading#114). Read `RssAnon` of the service after a change on this path.
 
+**A viewer whose line is too narrow (shading#118)** gets the small stream (`picture-small.sock`, a second
+encoder), its rate set by the slowest of them; `view/pace.rs` decides from the page's answers, and its
+simulated lines are the place to try a change. A client for a measurement has to answer (`Ask::Seen`), or it
+is served as an old page: whole and late.
+
 - **The feature `card` is off in every default build.** Build it alone
   (`cargo build -p bkshading-picture --features card`), never together with the service: cargo would
   join the features.
@@ -35,7 +40,8 @@ heaps, 330 MB after 95 s (shading#114). Read `RssAnon` of the service after a ch
   `ffmpeg`, and fail without them:
   `cargo test -p bkshading-picture --features card --test card -- --test-threads 2`.
   A machine with only the driver's compute packages has no Vulkan: it lacks the GL packages of the
-  same driver version. Unpack them anywhere and set `VK_DRIVER_FILES` and `LD_LIBRARY_PATH`.
+  same driver version. Unpack them anywhere and set `LD_LIBRARY_PATH` and `VK_DRIVER_FILES`, the latter
+  to a copy of the ICD file that names `libEGL_nvidia.so.0`: the GLX one finds no driver without a screen.
 - **Measure without vswitcher:** `bkshading-picture test-picture` in one terminal,
   `bkshading-picture serve --share bkshading/test --socket <file>` in another, then `/view?stats`, or
   `cargo run -p bkshading-picture --example film -- measure <file> 300`.

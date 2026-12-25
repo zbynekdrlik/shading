@@ -61,14 +61,21 @@ test("goes on by itself when the program or the service was away", async ({ page
   const sockets = [];
   // how many messages of the service do not get through
   let lose = 0;
+  let answers = 0;
   await page.routeWebSocket(/\/api\/view\/ws$/, (ws) => {
     const service = ws.connectToServer();
+    ws.onMessage((message) => {
+      // the page answers each picture, by which the service measures the line (shading#118)
+      if (message[0] === "S".charCodeAt(0)) answers += 1;
+      service.send(message);
+    });
     service.onMessage((message) => (lose > 0 ? lose-- : ws.send(message)));
     // the third is the one after the silence, and it gets everything
     if (sockets.push(ws) === 3) lose = 0;
   });
   await page.goto(`${VIEW}/view?stats`);
   await expectMoving(page);
+  expect(answers).toBeGreaterThan(5);
 
   await film.stop();
   await expect(page.getByTestId("view-notice")).toHaveAttribute("data-why", "no-program");
