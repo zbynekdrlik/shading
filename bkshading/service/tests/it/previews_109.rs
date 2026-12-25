@@ -4,6 +4,7 @@
 #![cfg(unix)]
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -287,13 +288,27 @@ async fn without_the_switchers_picture_the_cameras_come_over_ndi_and_back_by_the
 
     let program = Program::start(&place.socket);
     let asking = frame(camera, |f| size(f) == FIELD);
+    let shared = Arc::new(AtomicBool::new(true));
     let connecting = async {
         let client = program.accept().await;
-        Program::answer(client.clone());
-        client
+        let (to, shared) = (client.clone(), shared.clone());
+        let answering = std::thread::spawn(move || {
+            let mut number = 0;
+            while shared.load(Ordering::Relaxed) {
+                if to.take_key_wish() {
+                    number += 1;
+                    let (head, pixels) = picture(number);
+                    to.send(&Message::Raw(head, &pixels));
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        });
+        (client, answering)
     };
-    let (client, (camera, _)) = tokio::join!(connecting, asking);
-    // OBS cuts again: the program says that nobody writes the share
+    let ((client, answering), (camera, _)) = tokio::join!(connecting, asking);
+    // OBS cuts again: the program says that nobody writes the share, and has no picture after that
+    shared.store(false, Ordering::Relaxed);
+    answering.join().unwrap();
     client.send(&Message::Status(State::NoWriter, "no share"));
     frame(camera, |f| size(f) == STUB).await;
 }
