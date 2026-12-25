@@ -187,10 +187,7 @@ pub fn start_all(config: &ServiceConfig, wall: Option<&Arc<Wall>>) -> PreviewSto
                 None => source::build_default_source(name, cfg),
                 Some(wall) => {
                     let (ndi, cfg) = (name.to_owned(), cfg.clone());
-                    let other = move || match cfg.ndi {
-                        true => source::build_default_source(&ndi, &cfg),
-                        false => Ok(Box::new(source::NoSource) as Box<dyn source::PreviewSource>),
-                    };
+                    let other = move || source::beside_the_switcher(&ndi, &cfg);
                     let source = SwitcherSource::new(wall.clone(), name, Box::new(other));
                     Ok(Box::new(source) as Box<dyn source::PreviewSource>)
                 }

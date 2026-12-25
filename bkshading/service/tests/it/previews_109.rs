@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use bkshading::config::ServiceConfig;
 use bkshading::power::ServicePower;
 use bkshading::preview::frame::RawFrame;
-use bkshading::preview::source::{PreviewSource, StubSource};
+use bkshading::preview::source::{beside_the_switcher, PreviewSource, StubSource};
 use bkshading::preview::store::wall_clock_ms;
 use bkshading::preview::switcher_source::SwitcherSource;
 use bkshading::preview::wall::Wall;
@@ -462,34 +462,47 @@ fn one_camera(preview: &str) -> ServiceConfig {
 }
 
 /// Cameras that send no NDI (`[preview] ndi = false`, shading#116): nobody looks for it, not even
-/// while the switcher has no picture, and the panel is told.
+/// while the switcher has no picture.
 #[tokio::test(flavor = "multi_thread")]
 async fn with_ndi_off_a_camera_comes_from_the_switcher_or_not_at_all() {
-    for (preview, over_ndi) in [("fps = 10.0", true), ("fps = 10.0\nndi = false", false)] {
-        let config = one_camera(preview);
-        assert_eq!(config.view_link().unwrap().only_previews, !over_ndi);
-        let place = Place::new().await;
-        place.fake.change(layout(&SEVEN), false);
-        let store = bkshading::preview::start_all(&config, Some(&place.wall));
-        let picture = |within: Duration| {
-            let store = store.clone();
-            async move {
-                let end = Instant::now() + within;
-                while store.get("kamera").is_none() && Instant::now() < end {
-                    store.viewer_seen(wall_clock_ms());
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                }
-                store.get("kamera").is_some()
+    let config = one_camera("fps = 10.0\nndi = false");
+    let place = Place::new().await;
+    place.fake.change(layout(&SEVEN), false);
+    let store = bkshading::preview::start_all(&config, Some(&place.wall));
+    let picture = |within: Duration| {
+        let store = store.clone();
+        async move {
+            let end = Instant::now() + within;
+            while store.get("kamera").is_none() && Instant::now() < end {
+                store.viewer_seen(wall_clock_ms());
+                tokio::time::sleep(Duration::from_millis(50)).await;
             }
-        };
-        assert_eq!(picture(Duration::from_secs(4)).await, over_ndi, "{preview}");
-        if !over_ndi {
-            // and when the switcher is back, so is the picture
-            let program = Program::start(&place.socket);
-            let connecting = async { Program::answer(program.accept().await) };
-            let (_, there) = tokio::join!(connecting, picture(LIMIT));
-            assert!(there);
+            store.get("kamera").is_some()
         }
+    };
+    assert!(!picture(Duration::from_secs(4)).await);
+    // and when the switcher is back, so is the picture
+    let program = Program::start(&place.socket);
+    let connecting = async { Program::answer(program.accept().await) };
+    let (_, there) = tokio::join!(connecting, picture(LIMIT));
+    assert!(there);
+}
+
+/// In the build with NDI as well as in the one without: CI has no camera that sends it.
+#[test]
+fn the_config_says_whether_there_is_ndi_beside_the_switcher() {
+    for (preview, ndi) in [
+        ("fps = 10.0", true),
+        ("ndi = true", true),
+        ("ndi = false", false),
+    ] {
+        let config = one_camera(preview);
+        // a name that no camera has: this machine may see the real ones
+        let source = beside_the_switcher("nobody (test)", &config.preview);
+        let none = source.is_ok_and(|s| s.name() == "none");
+        assert_eq!(none, !ndi, "{preview}");
+        let link = config.view_link().unwrap();
+        assert_eq!(link.only_previews, !ndi, "the panel is told: {preview}");
     }
 }
 
