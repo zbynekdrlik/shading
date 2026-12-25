@@ -61,18 +61,13 @@ jpeg-encoder = "0.7"
 libloading = { version = "0.8", optional = true }
 rust-embed = "8"
 mime_guess = "2"
-# shading#41 (the airuleset #1414 standard, ported from fohmixer-hub #17): the HTTPS listener on
-# :443 next to the plain :8770 (axum-server's rustls acceptor, the release for axum 0.7 with its
-# hot `reload_from_config`), rustls on ring (no aws-lc C build, as reqwest's rustls already is),
-# the certificate from Let's Encrypt by DNS-01 (instant-acme; rcgen makes the key and the CSR),
-# its names and end read back (x509-parser). hyper-util + bytes give instant-acme the plain-http
-# client its test double needs.
+# shading#41, #120: the certificate of the `[tls]` name comes from the shared part, the HTTPS listener
+# next to the plain :8770 is ours: axum-server's release for axum 0.7, rustls on ring (no aws-lc C
+# build, as reqwest's rustls already is).
+wstack-https = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.2.0", features = ["serve"] }
 axum-server = { version = "0.7.3", default-features = false, features = ["tls-rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
-instant-acme = { version = "0.8", default-features = false, features = ["hyper-rustls", "ring", "rcgen"] }
-hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
 bytes = "1"
-x509-parser = "0.18"
 # shading#68: the panel machine's OBS over obs-websocket v5 (ws:// only, no TLS: the rig LAN).
 # tokio-tungstenite is already in the build through axum's ws; ring + base64 (already in the
 # tree through rustls) give the v5 auth string.
@@ -88,14 +83,10 @@ tract-onnx = "0.23"
 libc = "0.2"
 
 [dev-dependencies]
-# shading#41: the test CA that signs the ACME double's CSRs and the integration test's
-# certificate (rcgen), the double's JWS check (ring), a TLS client for the handshakes
-# (tokio-rustls), the double's base64.
+# shading#41: the test CA and its certificates (rcgen), a TLS client for the handshakes (tokio-rustls).
 rcgen = { version = "0.14", default-features = false, features = ["pem", "ring", "x509-parser"] }
-ring = "0.17"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
 time = "0.3"
-base64 = "0.22"
 tempfile = "3"
 # issue 808: the relay-registration E2E drives the real relay announcer against the real service.
 bkshading-relay = { path = "../relay" }

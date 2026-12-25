@@ -66,7 +66,6 @@ mod tests {
             name: "shading.newlevel.media".into(),
             serving,
             not_after,
-            last_attempt: None,
             last_error: error.map(str::to_string),
         }
     }

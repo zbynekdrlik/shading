@@ -631,7 +631,7 @@ test("the service's HTTPS line follows Aggregate.tls and is absent without it (s
   // No `tls` in the push (a service without [tls]): no line.
   await expect(line).toBeHidden();
   // A served certificate: its end as a Slovak date, not a warning, the name in the tooltip.
-  const served = { name: "shading.example.org", serving: true, notAfter: 1804032000, lastAttempt: null, lastError: null };
+  const served = { name: "shading.example.org", serving: true, notAfter: 1804032000, lastError: null };
   await pushState(page, { ...cams(2), tls: served });
   await expect(line).toBeVisible();
   await expect(line).toHaveText("HTTPS platí do 3. 3. 2027");

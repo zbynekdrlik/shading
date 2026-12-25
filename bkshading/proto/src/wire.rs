@@ -714,7 +714,7 @@ fn is_false(b: &bool) -> bool {
 }
 
 /// The state of the service's HTTPS name (shading#41): which name, until when its served
-/// certificate is valid, and the ACME client's last attempt and failure. Additive; the panel shows
+/// certificate is valid, and why it is not right. Additive; the panel shows
 /// it as one Slovak line.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -727,11 +727,8 @@ pub struct TlsStatus {
     /// The served certificate's end of validity (Unix seconds); `None` while none is served.
     #[serde(default)]
     pub not_after: Option<i64>,
-    /// When the ACME client last tried to get a certificate (Unix seconds); `None` before any.
-    #[serde(default)]
-    pub last_attempt: Option<i64>,
-    /// Why the last attempt failed, or why HTTPS is not served (a taken port, a refused token
-    /// file, an unusable stored certificate); `None` when all is well.
+    /// Why HTTPS is not served (a taken port, no certificate), or why there is no newer certificate
+    /// (a refused token file, a failed renewal); `None` when all is well.
     #[serde(default)]
     pub last_error: Option<String>,
 }
