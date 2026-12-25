@@ -28,7 +28,7 @@ const WHOLE: f64 = 60e6;
 const SHARE: f64 = 0.9;
 /// Late a second time within this: the line does not carry this step, whatever was measured.
 const TWICE: Duration = Duration::from_secs(10);
-/// So long without being late and the next larger step is tried, ...
+/// So long at a step and the next larger one is tried, ...
 const TRY: Duration = Duration::from_secs(30);
 /// ... and twice as long after each try that failed, up to this: every one costs a short stop.
 const LONGEST_TRY: Duration = Duration::from_secs(30 * 60);
@@ -72,7 +72,7 @@ pub struct Pace {
     /// The first answer while it waits, the last one, and the bytes in between.
     drained: Option<(Instant, Instant, usize)>,
     last_late: Option<Instant>,
-    /// When this step began, or was late last.
+    /// When this step began.
     since: Instant,
     /// This step was tried from the one below and is not proven yet.
     tried: bool,
@@ -141,10 +141,9 @@ impl Pace {
                 Some(_) => Now::Wait,
                 None => {
                     self.waits = false;
-                    self.step = self.step.max(self.carried());
+                    self.lower(self.carried(), now);
                     // with nothing on the way it is measured anew: the way itself may have changed
                     self.quickest = None;
-                    self.since = now;
                     Now::Anew
                 }
             };
@@ -186,13 +185,23 @@ impl Pace {
         self.drained = None;
         let again = self.last_late.is_some_and(|last| now - last < TWICE);
         self.last_late = Some(now);
+        if again {
+            self.lower((self.step + 1).min(STEPS.len() - 1), now);
+        }
+    }
+
+    /// The line does not carry more than `step`. Being late alone does not say so: the internet
+    /// stops now and then for everybody, and that is no reason to stay at a small stream.
+    fn lower(&mut self, step: usize, now: Instant) {
+        if step <= self.step {
+            return;
+        }
         if self.tried {
             self.patience = (self.patience * 2).min(LONGEST_TRY);
         }
-        if (self.tried || again) && self.step + 1 < STEPS.len() {
-            self.step += 1;
-        }
+        self.step = step;
         self.tried = false;
+        self.since = now;
     }
 }
 
