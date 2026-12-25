@@ -24,13 +24,14 @@ mod tests {
         let url = "https://shading.example.org/view";
         let tls = ViewLink {
             secure_url: Some(url.into()),
+            ..ViewLink::default()
         };
         assert_eq!(view_url("http:", "strih.lan", &tls), url);
         assert_eq!(view_url("http:", "10.0.0.5", &tls), url);
         assert_eq!(view_url("https:", "10.0.0.5", &tls), url);
         assert_eq!(view_url("https:", "[fd00::5]", &tls), url);
         assert_eq!(view_url("https:", "shading.example.org", &tls), "/view");
-        let none = ViewLink { secure_url: None };
+        let none = ViewLink::default();
         assert_eq!(view_url("http:", "10.0.0.5", &none), "/view");
     }
 }

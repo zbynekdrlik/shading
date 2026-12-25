@@ -1,6 +1,7 @@
 //! shading#86: the colours of a found chart, and the plain reasons why they cannot be used.
 
 use bkshading::chart::find::{find, Search};
+use bkshading::chart::fit::Plane;
 use bkshading::chart::read::{judge, read, FrameRead, Reading};
 use bkshading_proto::chart::ChartStatus;
 
@@ -91,11 +92,6 @@ fn a_chart_that_cannot_be_used_says_why() {
         ..usual()
     };
     for (what, picture, why) in [
-        (
-            "small",
-            with(Pose { pitch: 11.0, ..p }),
-            ChartStatus::TooSmall,
-        ),
         ("tilted", with(Pose { yaw: 56.0, ..p }), ChartStatus::Tilted),
         (
             "clipped",
@@ -140,6 +136,51 @@ fn a_chart_that_cannot_be_used_says_why() {
     ];
     assert_eq!(judge(&frames).map(|_| ()), Err(ChartStatus::Moving));
     assert_eq!(judge(&[]).map(|_| ()), Err(ChartStatus::NotFound));
+}
+
+/// How far apart the patches must be goes by the camera's view (shading#116): the switcher's picture
+/// has a camera in half its size, each pixel the mean of four, and reads as small a chart.
+#[test]
+fn a_smaller_picture_of_the_same_view_reads_as_small_a_chart() {
+    let read_at = |size: (u32, u32), pitch: f64| {
+        let pose = Pose::plain((size.0 as f64 * 0.57, size.1 as f64 * 0.46), pitch);
+        let ends = [(0.0, 0.0), (5.0, 0.0), (5.0, 3.0), (0.0, 3.0)];
+        let plane = Plane::through(&ends.map(|e| (e, pose.shows(e)))).unwrap();
+        let picture = Picture {
+            size,
+            noise: 1.5,
+            blur: 0,
+            ..Picture {
+                chart: Some(pose),
+                ..usual()
+            }
+        };
+        judge(&[read(&picture.draw(), &plane).unwrap()])
+    };
+    for (size, pitch, fine) in [
+        ((1920, 1080), 13.0, true),
+        ((1920, 1080), 11.0, false),
+        ((960, 540), 7.0, true),
+        ((960, 540), 5.5, false),
+        // a very small picture shows less than a small part of it
+        ((640, 360), 5.5, false),
+    ] {
+        match read_at(size, pitch) {
+            Ok(r) => {
+                assert!(fine, "{size:?} {pitch}");
+                for (a, b) in r.patches.iter().zip(patches(&film())) {
+                    for (x, y) in a.iter().zip(b) {
+                        assert!((x - y).abs() < 0.015, "{size:?} {pitch}: {x} for {y}");
+                    }
+                }
+            }
+            Err(why) => assert_eq!(
+                (why, fine),
+                (ChartStatus::TooSmall, false),
+                "{size:?} {pitch}"
+            ),
+        }
+    }
 }
 
 #[test]

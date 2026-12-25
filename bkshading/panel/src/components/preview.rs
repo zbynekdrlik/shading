@@ -229,7 +229,10 @@ pub fn Preview(
             {children.map(|c| c())}
             // The view's closures read with `try_`: one can still run while the block is removed.
             <div class="none" data-role="preview-placeholder" hidden=move || frame.ready.try_get().unwrap_or(false)>
-                {move || placeholder_text(frame.seen.try_get().unwrap_or(false))}
+                {move || {
+                    let only = store.view.try_with(|v| v.as_ref().is_some_and(|v| v.only_previews));
+                    placeholder_text(frame.seen.try_get().unwrap_or(false), only.unwrap_or(false))
+                }}
             </div>
             <span class="tag" hidden=move || !frame.ready.try_get().unwrap_or(false)>{tag}</span>
         </div>

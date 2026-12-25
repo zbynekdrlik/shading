@@ -16,8 +16,9 @@ pub const STOPPED_TEXT: &str = "Obraz sa zastavil, čakám…";
 /// A camera configured without a preview (mockup arrange-v1).
 pub const NO_PREVIEW_TEXT: &str = "bez náhľadu";
 
-/// The placeholder's text: whether a frame was ever shown in this block.
-pub fn placeholder_text(seen: bool) -> &'static str {
+/// The placeholder's text: whether a frame was ever shown in this block, and whether the previews
+/// come from the switcher only.
+pub fn placeholder_text(seen: bool, _only_switcher: bool) -> &'static str {
     if seen {
         STOPPED_TEXT
     } else {
@@ -122,7 +123,16 @@ mod tests {
 
     #[test]
     fn the_placeholder_says_whether_a_frame_was_seen() {
-        assert_eq!(placeholder_text(false), "Čakám na obraz z kamery…");
-        assert_eq!(placeholder_text(true), "Obraz sa zastavil, čakám…");
+        assert_eq!(placeholder_text(false, false), "Čakám na obraz z kamery…");
+        assert_eq!(placeholder_text(true, false), "Obraz sa zastavil, čakám…");
+    }
+
+    /// shading#116: with the cameras' NDI off a missing picture is no fault of the camera.
+    #[test]
+    fn the_placeholder_says_that_only_the_switcher_has_the_picture() {
+        for seen in [false, true] {
+            let text = placeholder_text(seen, true);
+            assert_eq!(text, "Náhľad dáva len vswitcher, čakám naň…");
+        }
     }
 }

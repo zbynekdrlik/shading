@@ -413,7 +413,10 @@ impl ServiceConfig {
             443 => format!("https://{}/view", tls.name),
             port => format!("https://{}:{port}/view", tls.name),
         });
-        Some(ViewLink { secure_url })
+        Some(ViewLink {
+            secure_url,
+            ..ViewLink::default()
+        })
     }
 }
 
