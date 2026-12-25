@@ -26,8 +26,10 @@ const FIRST: Duration = Duration::from_millis(400);
 const WHOLE: f64 = 60e6;
 /// A stream may take so much of what the line carried.
 const SHARE: f64 = 0.9;
-/// Late a second time within this: the line does not carry this step, whatever was measured.
-const TWICE: Duration = Duration::from_secs(10);
+/// Late [`OFTEN`] times within this: the line does not carry this step, whatever was measured. Less
+/// often it is only late: the way through the internet has single late pictures all the time.
+const WITHIN: Duration = Duration::from_secs(10);
+const OFTEN: usize = 4;
 /// So long at a step and the next larger one is tried, ...
 const TRY: Duration = Duration::from_secs(30);
 /// ... and twice as long after each try that failed, up to this: every one costs a short stop.
@@ -71,7 +73,8 @@ pub struct Pace {
     waits: bool,
     /// The first answer while it waits, the last one, and the bytes in between.
     drained: Option<(Instant, Instant, usize)>,
-    last_late: Option<Instant>,
+    /// The last times it was late, at this step.
+    late: VecDeque<Instant>,
     /// When this step began.
     since: Instant,
     /// This step was tried from the one below and is not proven yet.
@@ -88,7 +91,7 @@ impl Pace {
             quickest: None,
             waits: false,
             drained: None,
-            last_late: None,
+            late: VecDeque::new(),
             since: now,
             tried: false,
             patience: TRY,
@@ -183,9 +186,9 @@ impl Pace {
     fn late(&mut self, now: Instant) {
         self.waits = true;
         self.drained = None;
-        let again = self.last_late.is_some_and(|last| now - last < TWICE);
-        self.last_late = Some(now);
-        if again {
+        self.late.retain(|at| now - *at < WITHIN);
+        self.late.push_back(now);
+        if self.late.len() >= OFTEN {
             self.lower((self.step + 1).min(STEPS.len() - 1), now);
         }
     }
@@ -200,6 +203,7 @@ impl Pace {
             self.patience = (self.patience * 2).min(LONGEST_TRY);
         }
         self.step = step;
+        self.late.clear();
         self.tried = false;
         self.since = now;
     }
