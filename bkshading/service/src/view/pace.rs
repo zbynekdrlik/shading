@@ -336,6 +336,20 @@ mod tests {
     }
 
     #[test]
+    fn single_late_pictures_do_not_make_a_line_narrow() {
+        let mut line = Line::new();
+        let mut steps = Vec::new();
+        for _ in 0..90 {
+            line.free = line.free.max(line.now) + Duration::from_millis(250);
+            line.run(30e6, 7);
+            steps.push(line.pace.step());
+        }
+        // it carries 24 Mbit/s, and that is what it has nearly all the time
+        let good = steps[10..].iter().filter(|step| **step == 1).count();
+        assert!(good >= 70, "{good} of 80: {steps:?}");
+    }
+
+    #[test]
     fn a_page_that_never_answers_is_served_as_before() {
         let mut now = Instant::now();
         let mut pace = Pace::new(now);
