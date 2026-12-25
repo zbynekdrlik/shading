@@ -315,6 +315,18 @@ mod tests {
     }
 
     #[test]
+    fn a_wide_line_that_stops_now_and_then_gets_the_whole_stream_back() {
+        let mut line = Line::new();
+        line.run(7e6, 10);
+        assert_eq!(line.pace.step(), 4);
+        for _ in 0..12 {
+            line.free = line.free.max(line.now) + Duration::from_millis(400);
+            line.run(500e6, 20);
+        }
+        assert_eq!(line.pace.step(), 0);
+    }
+
+    #[test]
     fn a_page_that_never_answers_is_served_as_before() {
         let mut now = Instant::now();
         let mut pace = Pace::new(now);
