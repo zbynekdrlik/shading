@@ -264,6 +264,20 @@ test("a preview camera with no NDI feed shows the placeholder, never a 4xx/5xx, 
   gate.assertClean();
 });
 
+test("with the cameras' NDI off the placeholder says that only the switcher has the picture (shading#116)", async ({ page }) => {
+  const gate = consoleGate(page);
+  await page.addInitScript(DISABLE_WS);
+  const fixture = { ...makeFixture({ hasPreview: true, previewLive: false }), view: { secureUrl: null, onlyPreviews: true } };
+  await page.route("**/api/cameras", (route) =>
+    route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(fixture) })
+  );
+  await page.goto(PANEL);
+  const placeholder = page.locator('[data-role="preview-placeholder"]');
+  await expect(placeholder).toBeVisible({ timeout: 15000 });
+  await expect(placeholder).toHaveText("Náhľad dáva len vswitcher, čakám naň…");
+  gate.assertClean();
+});
+
 test("a hung preview fetch is aborted after its timeout, frees the block, and recovers, console clean (issue 808)", async ({ page }) => {
   const gate = consoleGate(page);
   let hang = true;

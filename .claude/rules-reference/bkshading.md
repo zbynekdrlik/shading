@@ -1098,6 +1098,9 @@ goes onto one camera, all, or the cameras selected on the cards, each camera get
   With a sender that has a proxy the receiver is reopened twice, at most 15 s.
 - `ChartWatch` is not the demand of the skin helper: only a press of "read" starts it, nothing polls it alive.
 - A camera on `auto` keeps moving its colours, so its reading goes `changed`; the panel says to stop it.
+- A reading needs no full-size picture (shading#116, measured with drawn charts 25.12.2026): the camera's
+  960x540 field of `vswitcher/previews` gives the same errors (mean 0.001) down to the same chart, about 14
+  camera pixels between patches, because each pixel is a mean. So no share and no NDI only for the chart.
 - Tests draw their charts (`tests/it/chart_pictures/mod.rs`, `tests/e2e/chart.spec.js`). Never commit a photo
   of a stage or with a person.
 

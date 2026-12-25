@@ -82,6 +82,37 @@ impl PreviewSource for StubSource {
     }
 }
 
+/// No source (shading#116): the cameras send no NDI, and the switcher has no picture now. Waits as a
+/// silent one does.
+pub struct NoSource;
+
+impl PreviewSource for NoSource {
+    fn name(&self) -> &str {
+        "none"
+    }
+
+    fn next_frame(
+        &mut self,
+        timeout: Duration,
+        _keep: &mut dyn FnMut() -> bool,
+    ) -> anyhow::Result<Option<RawFrame>> {
+        std::thread::sleep(timeout);
+        Ok(None)
+    }
+}
+
+/// The source of a camera while the switcher's picture has it not.
+pub fn beside_the_switcher(
+    source_name: &str,
+    cfg: &crate::preview::PreviewConfig,
+) -> anyhow::Result<Box<dyn PreviewSource>> {
+    if cfg.ndi {
+        build_default_source(source_name, cfg)
+    } else {
+        Ok(Box::new(NoSource))
+    }
+}
+
 /// Build the preview source for `source_name` (an NDI source name from the camera config).
 ///
 /// Without `ndi`: the [`StubSource`], or for a name `picture:<file>` that picture

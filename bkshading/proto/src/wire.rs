@@ -703,6 +703,10 @@ pub struct ViewLink {
     /// `[tls]`.
     #[serde(default)]
     pub secure_url: Option<String>,
+    /// The cameras send no NDI (`[preview] ndi = false`, shading#116): the previews come from the
+    /// switcher's picture or not at all.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub only_previews: bool,
 }
 
 fn is_false(b: &bool) -> bool {

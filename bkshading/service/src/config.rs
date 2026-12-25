@@ -343,6 +343,11 @@ impl ServiceConfig {
                 v.address
             );
         }
+        if !self.preview.ndi && self.vswitcher.is_none() {
+            anyhow::bail!(
+                "[preview] ndi = false needs [vswitcher]: the previews have no other source"
+            );
+        }
         let mut panel_names = Vec::new();
         for panel in &self.panels {
             panel.validate(&mut panel_names)?;
@@ -413,7 +418,10 @@ impl ServiceConfig {
             443 => format!("https://{}/view", tls.name),
             port => format!("https://{}:{port}/view", tls.name),
         });
-        Some(ViewLink { secure_url })
+        Some(ViewLink {
+            secure_url,
+            only_previews: !self.preview.ndi,
+        })
     }
 }
 

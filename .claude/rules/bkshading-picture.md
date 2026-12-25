@@ -22,6 +22,7 @@ connected only while a page is open, and the program touches the share only whil
 `card/previews.rs` (raw, one picture for each question) -> `previews.sock` -> `view/previews.rs` ->
 `preview/wall.rs`; the places of the cameras come over the connection of `view/switcher.rs`. A camera's
 worker asks the wall, and takes NDI only when the wall says `Elsewhere` (`preview/switcher_source.rs`).
+With `[preview] ndi = false` (shading#116) there is no NDI behind it: `NoSource`, and the panel says so.
 Program and service keep the rate between them: the wall waits a little longer than a preview's period,
 because a picture that comes a moment too soon is dropped by the worker and halves the rate.
 The previews' picture is 3840x1080 RGBA, 16.6 MB: without `memory.rs` glibc kept them in the threads'
