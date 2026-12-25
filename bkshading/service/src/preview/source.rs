@@ -82,6 +82,25 @@ impl PreviewSource for StubSource {
     }
 }
 
+/// No source (shading#116): the cameras send no NDI, and the switcher has no picture now. Waits as a
+/// silent one does.
+pub struct NoSource;
+
+impl PreviewSource for NoSource {
+    fn name(&self) -> &str {
+        "none"
+    }
+
+    fn next_frame(
+        &mut self,
+        timeout: Duration,
+        _keep: &mut dyn FnMut() -> bool,
+    ) -> anyhow::Result<Option<RawFrame>> {
+        std::thread::sleep(timeout);
+        Ok(None)
+    }
+}
+
 /// Build the preview source for `source_name` (an NDI source name from the camera config).
 ///
 /// Without `ndi`: the [`StubSource`], or for a name `picture:<file>` that picture

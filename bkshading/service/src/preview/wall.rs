@@ -238,7 +238,7 @@ impl Wall {
     pub(crate) fn no_picture(&self, why: Option<&str>) {
         let mut inner = self.lock();
         if let Some(why) = why.filter(|_| !matches!(inner.shown, Some(None))) {
-            tracing::info!(why, "previews: no picture from the switcher, over NDI");
+            tracing::info!(why, "previews: no picture from the switcher");
         }
         inner.shown = why.map(|_| None);
         self.news.notify_all();

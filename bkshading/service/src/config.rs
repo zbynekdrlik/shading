@@ -343,6 +343,11 @@ impl ServiceConfig {
                 v.address
             );
         }
+        if !self.preview.ndi && self.vswitcher.is_none() {
+            anyhow::bail!(
+                "[preview] ndi = false needs [vswitcher]: the previews have no other source"
+            );
+        }
         let mut panel_names = Vec::new();
         for panel in &self.panels {
             panel.validate(&mut panel_names)?;
@@ -415,7 +420,7 @@ impl ServiceConfig {
         });
         Some(ViewLink {
             secure_url,
-            ..ViewLink::default()
+            only_previews: !self.preview.ndi,
         })
     }
 }

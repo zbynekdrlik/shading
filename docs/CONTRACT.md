@@ -1014,8 +1014,9 @@ UseDomains=no
   - A refusal is 200 `{"error": <word>}` with the grader's words. A write appears in the grader's log as
     `event: "matched"` (new) or `undone`.
   - A match is an offset the grader puts under every look of that camera.
-  - During a reading (at most 15 s) the NDI receiver of that camera runs at full bandwidth instead of the
-    proxy, and it runs without a viewer as well.
+  - A reading (at most 15 s) needs no viewer. It is taken in vswitcher's picture where a camera's preview
+    comes from there (since v1.1.0, shading#116). Else the NDI receiver of that camera runs at full
+    bandwidth for it instead of the proxy.
   - The NEW file `bkshading-chart.json` lives beside `bkshading-presets.json` by the same rule (`--chart-file`
     moves it). For camera-box: one more file in the strih unit's state directory, nothing to provision.
 - **Recording on the cameras' cards (since v0.2.48, shading#87, additive).** Every existing route keeps its
@@ -1077,11 +1078,17 @@ UseDomains=no
     delivers, says `previews` and `sources` of vswitcher's state; the camera's id there is the first
     word of its `ndi_preview` in small letters (`CAM5 (usb)` = `cam5`). Over NDI, as without the table,
     comes a camera that is not in that picture, and every camera while there is none: no program, no
-    share (OBS cuts), an older vswitcher. Also over NDI, for its few seconds, the camera
-    of a chart reading, which needs the full size. It changes over by itself in both directions. A camera that
+    share (OBS cuts), an older vswitcher. It changes over by itself in both directions. Until v1.0.1 the
+    camera of a chart reading came over NDI as well, for its few seconds. A camera that
     vswitcher calls `lost` or `off` has no preview (`previewLive` false). For it the service is
     connected to vswitcher and to the socket while somebody watches a preview or a camera is on
     `auto`, and lets go 5 s after.
+  - **Cameras without NDI (since v1.1.0, shading#116, additive).** `ndi = false` in `[preview]` (default
+    `true`) says that the cameras of this venue send no NDI. The service then never looks for it: a
+    camera comes from vswitcher's picture or has no preview, and the panel says that only vswitcher
+    gives previews instead of waiting for the camera. `ndi_preview` stays in the config, it names the
+    camera. Accepted only with `[vswitcher]`. The panel learns it from `Aggregate.view.onlyPreviews`
+    (`true`, absent otherwise).
 
 ## Picture program (`bkshading-picture`, shading#82, optional, additive)
 

@@ -60,6 +60,9 @@ fn default_reconnect_backoff_ms() -> u64 {
 fn default_snapshot() -> bool {
     true
 }
+fn default_ndi() -> bool {
+    true
+}
 
 /// Preview tuning (the `[preview]` config table). All fields have sensible defaults, so the
 /// table is optional.
@@ -83,6 +86,10 @@ pub struct PreviewConfig {
     /// v0.2.35 (a rollback without a release, should the senders pay for the reconnects).
     #[serde(default = "default_snapshot")]
     pub snapshot: bool,
+    /// Whether the cameras send NDI (shading#116). `false`, only with `[vswitcher]`: the previews come
+    /// from the switcher's picture or not at all, no receiver is ever built, and the panel says so.
+    #[serde(default = "default_ndi")]
+    pub ndi: bool,
 }
 
 /// The shortest capture wait the worker uses, whatever the config says: a 0 ms wait on a feed
@@ -111,6 +118,7 @@ impl Default for PreviewConfig {
             capture_timeout_ms: default_capture_timeout_ms(),
             reconnect_backoff_ms: default_reconnect_backoff_ms(),
             snapshot: default_snapshot(),
+            ndi: default_ndi(),
         }
     }
 }
@@ -169,6 +177,9 @@ pub const PREVIEW_DEMAND_POLL_MS: u64 = 250;
 /// With `wall` a camera comes from the switcher's picture while it is in it (shading#109).
 pub fn start_all(config: &ServiceConfig, wall: Option<&Arc<Wall>>) -> PreviewStore {
     let store = PreviewStore::on_demand(PREVIEW_DEMAND_MS);
+    if !config.preview.ndi {
+        tracing::info!("previews: from the switcher only, the cameras send no NDI ([preview] ndi)");
+    }
     for cam in &config.cameras {
         if let Some(name) = &cam.ndi_preview {
             let wall = wall.cloned();
@@ -176,7 +187,10 @@ pub fn start_all(config: &ServiceConfig, wall: Option<&Arc<Wall>>) -> PreviewSto
                 None => source::build_default_source(name, cfg),
                 Some(wall) => {
                     let (ndi, cfg) = (name.to_owned(), cfg.clone());
-                    let other = move || source::build_default_source(&ndi, &cfg);
+                    let other = move || match cfg.ndi {
+                        true => source::build_default_source(&ndi, &cfg),
+                        false => Ok(Box::new(source::NoSource) as Box<dyn source::PreviewSource>),
+                    };
                     let source = SwitcherSource::new(wall.clone(), name, Box::new(other));
                     Ok(Box::new(source) as Box<dyn source::PreviewSource>)
                 }

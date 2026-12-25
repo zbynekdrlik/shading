@@ -13,13 +13,17 @@ pub const KEEP_ON_TIMEOUT_MS: f64 = 3000.0;
 
 pub const WAIT_TEXT: &str = "Čakám na obraz z kamery…";
 pub const STOPPED_TEXT: &str = "Obraz sa zastavil, čakám…";
+/// The cameras send no NDI (shading#116): only the switcher has a picture, while it cuts.
+pub const ONLY_SWITCHER_TEXT: &str = "Náhľad dáva len vswitcher, čakám naň…";
 /// A camera configured without a preview (mockup arrange-v1).
 pub const NO_PREVIEW_TEXT: &str = "bez náhľadu";
 
 /// The placeholder's text: whether a frame was ever shown in this block, and whether the previews
 /// come from the switcher only.
-pub fn placeholder_text(seen: bool, _only_switcher: bool) -> &'static str {
-    if seen {
+pub fn placeholder_text(seen: bool, only_switcher: bool) -> &'static str {
+    if only_switcher {
+        ONLY_SWITCHER_TEXT
+    } else if seen {
         STOPPED_TEXT
     } else {
         WAIT_TEXT

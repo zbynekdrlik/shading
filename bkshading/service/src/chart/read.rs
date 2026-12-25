@@ -20,8 +20,12 @@ const MAX_CLIPPED: f64 = 0.1;
 const EVEN: f64 = 0.10;
 /// A grey patch leans to a colour as its two neighbours do, as a part of the signal.
 const GREY: f64 = 0.05;
-/// Closer together than so many pixels of the picture the patches run into each other.
-pub const MIN_PITCH: f64 = 12.0;
+/// Closer together than this part of the picture's width the patches run into each other: 12 pixels
+/// of a camera's 1920. In a picture made smaller each pixel is the mean of those it covers, so it
+/// counts by what the camera sees (shading#116).
+const MIN_PITCH: f64 = 12.0 / 1920.0;
+/// And never closer than so many pixels.
+const MIN_PIXELS: f64 = 6.0;
 /// The shorter side of a tilted patch over the longer one. 0.62 = turned away by about 50 degrees,
 /// where the surface begins to shine.
 const MIN_TILT: f64 = 0.62;
@@ -153,7 +157,8 @@ pub fn judge(frames: &[FrameRead]) -> Result<Reading, ChartStatus> {
         return Err(ChartStatus::Moving);
     }
     let (across, down) = first.pitches();
-    if across.min(down) < MIN_PITCH && across.max(down) * MIN_TILT < MIN_PITCH {
+    let least = (first.size.0 * MIN_PITCH).max(MIN_PIXELS);
+    if across.min(down) < least && across.max(down) * MIN_TILT < least {
         return Err(ChartStatus::TooSmall);
     }
     if across.min(down) < MIN_TILT * across.max(down) {
