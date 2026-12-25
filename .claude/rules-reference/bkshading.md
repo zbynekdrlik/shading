@@ -1091,7 +1091,7 @@ goes onto one camera, all, or the cameras selected on the cards, each camera get
 - **Three wheels cannot undo a colour that leaks between channels** (another sensor's matrix). In the
   simulation 2.0 to 2.7 mean Delta E stay for a strongly different sensor; the panel then says it gets no
   nearer. That is the limit of the corrector, not a fault of the solver.
-- **What the full picture costs:** camera-box senders serve no proxy (see the preview section), so where a
+- **What the full picture costs:** camera-box senders on the closed SDK serve no proxy (see the preview section), so where a
   preview runs the full stream runs already. A reading adds five searches on one core in the preview
   worker's thread (1080p, busy stage: 0.6 to 1.7 s each in a DEBUG build on dev1, not measured in release),
   about 85 MB while the finer second pass runs, and up to 31 MB for 2 minutes when nothing was found.
@@ -1278,7 +1278,11 @@ was reused.
   and close with the live read from camera-box.
 
 ### NDI preview SNAPSHOT mode — one receiver per tick (shading#44, v0.2.36, v0.2.37)
-camera-box's vcapture senders (standard SDK, uncompressed UYVY) serve NO proxy stream, so
+Senders on nstack (SNV cameras since 25.12.2026) serve a 640x360 proxy at the full rate: 30.7 Mbit/s
+per kept receiver, ~2.5 with one per tick, so the mode stays (shading#112). Trial of a new nstack:
+put it as `libndi.so.6` where `NDI_RUNTIME_DIR_V6` points; the log then names its version. A preview
+without a viewer parks after 10 s, so a check that asks more rarely gets 204 each time.
+camera-box's vcapture senders on the closed SDK (uncompressed UYVY) serve NO proxy stream, so
 `NDIlib_recv_bandwidth_lowest` is the full 1080p60 stream (~60 Mbit/s per camera; strih-pp
 18.12.2026: service on 1872 vs off 1640 Mbit/s rx, the senders blocked 37-62 ms, cam6/cam7 lost
 frames). The decimator only saved the conversion: a CONNECTED receiver is sent every frame.

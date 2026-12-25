@@ -3,8 +3,8 @@
 //! A MINIMAL `libloading` receiver that mirrors the appliance's verified `src/ndi.rs` recv
 //! path — dynamic load of `libndi.so`, `find` the source by name, `recv_create_v3` at
 //! **bandwidth LOWEST** (the NDI low-quality preview stream the owner specified), then
-//! `recv_capture_v3` per frame. Since shading#44 in SNAPSHOT mode: camera-box's senders serve no
-//! proxy, so LOWEST is the full stream; a receiver is created once per preview tick
+//! `recv_capture_v3` per frame. Since shading#44 in SNAPSHOT mode: a kept receiver is sent every
+//! frame, and LOWEST is the full stream with a sender that serves no proxy; a receiver is created once per preview tick
 //! ([`crate::preview::snapshot`]) from the source found once, takes one kept frame and is
 //! destroyed (v0.2.37; v0.2.36's `NDIlib_recv_connect(recv, NULL)` did not stop the sender).
 //! The FFI declarations are copied from `src/ndi.rs` (the
@@ -287,8 +287,8 @@ const REQUESTED_COLOR_FORMAT: c_int = COLOR_FORMAT_UYVY_BGRA;
 // The NDI low-quality preview stream (`NDIlib_recv_bandwidth_lowest`). src/ndi.rs uses 100
 // (HIGHEST) for the full display; a shading preview only needs LOWEST.
 const BANDWIDTH_LOWEST: c_int = 0;
-// `NDIlib_recv_bandwidth_highest`, for the seconds of a chart reading (shading#86). camera-box's
-// senders serve no proxy, so there LOWEST is this stream already.
+// `NDIlib_recv_bandwidth_highest`, for the seconds of a chart reading (shading#86). With a
+// sender that serves no proxy LOWEST is this stream already.
 const BANDWIDTH_HIGHEST: c_int = 100;
 
 const FOURCC_UYVY: u32 = u32::from_le_bytes(*b"UYVY");

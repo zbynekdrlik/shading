@@ -13,7 +13,7 @@
 //! - runtime glue: [`source`] (trait + stub), [`worker`] (one OS thread per camera)
 //! - `#[cfg(feature = "ndi")]` [`ndi_source`]: the real libndi receiver at bandwidth LOWEST
 //!   (mirrors `src/ndi.rs`), in snapshot mode ([`snapshot`], shading#44: one receiver per preview
-//!   tick for one frame, destroyed in between, because the senders serve no proxy stream).
+//!   tick for one frame, destroyed in between, because a kept one is sent every frame).
 //! - with `[vswitcher]`: [`wall`], all cameras from the graphics card of this machine, and
 //!   [`switcher_source`], which takes a camera from there and over NDI while it is not (shading#109).
 
@@ -78,8 +78,8 @@ pub struct PreviewConfig {
     #[serde(default = "default_reconnect_backoff_ms")]
     pub reconnect_backoff_ms: u64,
     /// NDI snapshot mode (shading#44, v0.2.36; a receiver per tick since v0.2.37): create a
-    /// receiver per preview tick, take one frame, destroy it, because the senders serve no proxy
-    /// stream. `false` = the continuous receiver of
+    /// receiver per preview tick, take one frame, destroy it, because a kept one is sent every
+    /// frame. `false` = the continuous receiver of
     /// v0.2.35 (a rollback without a release, should the senders pay for the reconnects).
     #[serde(default = "default_snapshot")]
     pub snapshot: bool,

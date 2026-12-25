@@ -270,7 +270,7 @@ fn a_kept_uyvy_frame_converts_video_range_34() {
     assert_eq!(recv.log, ["capture", "free"]);
 }
 
-// shading#44 snapshot mode: the senders serve no proxy, so a live receiver pulls the full stream
+// shading#44 snapshot mode: a live receiver is sent every frame, of the full stream where a sender serves no proxy
 // (live 18.12.2026: `NDIlib_recv_connect(recv, NULL)` did NOT stop it, the pull ramped back to the
 // continuous level in 2 min). So a receiver exists only from a tick's `recv_create_v3` until its
 // one kept frame, then `recv_destroy`; between ticks there is no receiver at all.

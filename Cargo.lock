@@ -333,7 +333,7 @@ checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
 
 [[package]]
 name = "bkshading"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -348,6 +348,7 @@ dependencies = [
  "hyper-util",
  "instant-acme",
  "jpeg-encoder",
+ "libc",
  "libloading",
  "mime_guess",
  "rcgen",
@@ -371,7 +372,7 @@ dependencies = [
 
 [[package]]
 name = "bkshading-panel"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "bkshading-picture",
  "bkshading-proto",
@@ -387,7 +388,7 @@ dependencies = [
 
 [[package]]
 name = "bkshading-picture"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "bytes",
@@ -402,7 +403,7 @@ dependencies = [
 
 [[package]]
 name = "bkshading-proto"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -410,7 +411,7 @@ dependencies = [
 
 [[package]]
 name = "bkshading-relay"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "axum",
