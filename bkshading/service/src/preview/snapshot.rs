@@ -1,8 +1,10 @@
 //! NDI preview snapshot mode (shading#44): when a preview receiver exists.
 //!
-//! camera-box's NDI senders serve no low-bandwidth proxy, so a receiver asking
+//! camera-box's senders on the closed NDI library serve no low-bandwidth proxy, so a receiver asking
 //! `NDIlib_recv_bandwidth_lowest` gets the FULL stream (~60 Mbit/s per 1080p60 camera; strih-pp
-//! 18.12.2026: the service's four previews pulled ~235 Mbit/s and the senders blocked). A live
+//! 18.12.2026: the service's four previews pulled ~235 Mbit/s and the senders blocked). Senders on
+//! nstack do serve one, 640x360 at the full rate: 30.7 Mbit/s for each kept receiver, against about
+//! 2.5 with one receiver per picture (25.12.2026, shading#112), so this mode stays. A live
 //! receiver is sent every frame whatever the decimator keeps. v0.2.36 kept one receiver and
 //! switched it off with `NDIlib_recv_connect(recv, NULL)`, but live (IPAccounting, fps 1) the pull
 //! ramped back to the continuous level within ~2 min: the NULL connect does not stop the sender.

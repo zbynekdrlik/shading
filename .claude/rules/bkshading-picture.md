@@ -24,6 +24,8 @@ connected only while a page is open, and the program touches the share only whil
 worker asks the wall, and takes NDI only when the wall says `Elsewhere` (`preview/switcher_source.rs`).
 Program and service keep the rate between them: the wall waits a little longer than a preview's period,
 because a picture that comes a moment too soon is dropped by the worker and halves the rate.
+The previews' picture is 3840x1080 RGBA, 16.6 MB: without `memory.rs` glibc kept them in the threads'
+heaps, 330 MB after 95 s (shading#114). Read `RssAnon` of the service after a change on this path.
 
 - **The feature `card` is off in every default build.** Build it alone
   (`cargo build -p bkshading-picture --features card`), never together with the service: cargo would
