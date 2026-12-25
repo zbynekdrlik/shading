@@ -28,7 +28,7 @@ const KEY_PAUSE: Duration = Duration::from_millis(500);
 #[derive(Debug, Clone, Copy)]
 pub struct Encoding {
     pub codec: Codec,
-    /// Bits a second.
+    /// Bits a second, the most when the service asks for a rate.
     pub rate: u32,
     /// Pictures a second, as the writer draws them: the rate is shared out by it.
     pub pictures: u32,
@@ -178,6 +178,9 @@ struct Stream {
     last: u64,
     key_wanted: bool,
     last_key: Instant,
+    /// The most bits a second, and the last the service asked for.
+    highest: u32,
+    rate: Option<u32>,
 }
 
 impl Stream {
@@ -215,6 +218,8 @@ impl Stream {
             last: 0,
             key_wanted: false,
             last_key: Instant::now(),
+            highest: watch.encoding.rate,
+            rate: None,
         })
     }
 
@@ -231,6 +236,14 @@ impl Stream {
         let Some(encoder) = &mut self.encoder else {
             return Ok(false);
         };
+        let rate = client.rate();
+        if rate != self.rate {
+            self.rate = rate;
+            let bits = rate.unwrap_or(self.highest).min(self.highest);
+            let set = encoder.set_rate(bits);
+            set.map_err(|e| anyhow!("the graphics card failed: {e}"))?;
+            tracing::info!(bits, "another bit rate");
+        }
         // SAFETY: the pictures were opened on the encoder's device, each is handed over once and to
         // this encoder alone, and nothing else here acquires one.
         let taken =

@@ -8,7 +8,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use bkshading::view::{self, VswitcherConfig};
-use bkshading_picture::message::{Codec, Message, PictureHead, State};
+use bkshading_picture::message::{Ask, Codec, Message, PictureHead, State};
 use bkshading_picture::server::Server;
 use bkshading_picture::unix_ns;
 use futures::{SinkExt, StreamExt};
@@ -16,13 +16,14 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::tungstenite::Message as Frame;
 
-/// 60 Mbit/s and 10 Mbit/s at thirty pictures a second.
+/// The bytes of a picture at 60 Mbit/s, thirty a second.
 const WHOLE: usize = 250_000;
-const SMALL: usize = 42_000;
+/// The same at 16 Mbit/s, the most of the service's steps that a line of 20 Mbit/s carries.
+const SMALL: usize = 16_000_000 / 8 / 30;
 
-/// The program's end of one socket: thirty pictures of `size` a second, a key picture first and when
-/// one is asked for.
-fn program(socket: &Path, size: usize) {
+/// The program's end of one socket: thirty pictures a second in the bit rate it is asked for, a key picture
+/// first and when one is asked for.
+fn program(socket: &Path) {
     let server = Server::bind(socket).unwrap();
     std::thread::spawn(move || loop {
         let client = server.accept().unwrap();
@@ -44,6 +45,7 @@ fn program(socket: &Path, size: usize) {
                 grid_ns: now,
                 encoded_ns: now,
             };
+            let size = client.rate().map_or(WHOLE, |bits| bits as usize / 8 / 30);
             client.send(&Message::Picture(head, &vec![0; size]));
         }
     });
@@ -77,7 +79,9 @@ async fn line(to: SocketAddr, bytes_a_second: f64) -> SocketAddr {
             let mut free = tokio::time::Instant::now();
             while let Some(bytes) = waiting.recv().await {
                 let took = Duration::from_secs_f64(bytes.len() as f64 / bytes_a_second);
-                free = free.max(tokio::time::Instant::now()) + took;
+                // a sleep that ended late is made up for
+                let idle = tokio::time::Instant::now() - Duration::from_millis(20);
+                free = free.max(idle) + took;
                 tokio::time::sleep_until(free).await;
                 if to_page.write_all(&bytes).await.is_err() {
                     return;
@@ -102,11 +106,16 @@ struct Came {
     fits: bool,
 }
 
+fn seen(number: u64) -> Vec<u8> {
+    Ask::Seen(number).encode()
+}
+
 /// A page that answers each picture as the real one does. Gives the pictures of `length` that came
 /// after `settled`.
 async fn watch(addr: SocketAddr, settled: Duration, length: Duration) -> Vec<Came> {
     let url = format!("ws://{addr}{}", view::VIEW_WS_URL);
     let (mut page, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+    page.send(Frame::Binary(seen(0))).await.unwrap();
     let start = Instant::now();
     let mut came = Vec::new();
     let mut last = None;
@@ -119,9 +128,7 @@ async fn watch(addr: SocketAddr, settled: Duration, length: Duration) -> Vec<Cam
             continue;
         };
         let late = Duration::from_nanos((unix_ns() - head.encoded_ns).max(0) as u64);
-        let mut seen = vec![b'S'];
-        seen.extend(head.number.to_le_bytes());
-        page.send(Frame::Binary(seen)).await.unwrap();
+        page.send(Frame::Binary(seen(head.number))).await.unwrap();
         if start.elapsed() >= settled {
             came.push(Came {
                 late,
@@ -143,8 +150,8 @@ fn p95(came: &[Came]) -> Duration {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_line_that_is_too_narrow_gets_a_smaller_stream_in_time() {
     let dir = tempfile::tempdir().unwrap();
-    program(&dir.path().join("picture.sock"), WHOLE);
-    program(&dir.path().join("picture-small.sock"), SMALL);
+    program(&dir.path().join("picture.sock"));
+    program(&dir.path().join("picture-small.sock"));
     let service = service(dir.path()).await;
     let narrow = line(service, 20e6 / 8.0).await;
     let (outside, hall) = tokio::join!(
@@ -154,7 +161,12 @@ async fn a_line_that_is_too_narrow_gets_a_smaller_stream_in_time() {
     let late = p95(&outside);
     assert!(late < Duration::from_millis(200), "{late:?} late");
     assert!(outside.len() >= 25 * 4, "{} in 4 s", outside.len());
-    assert!(outside.iter().all(|c| c.size == SMALL && c.fits));
+    let sizes: std::collections::BTreeSet<_> = outside.iter().map(|c| c.size).collect();
+    assert_eq!(sizes, [SMALL].into(), "bytes a picture");
+    assert!(
+        outside.iter().all(|c| c.fits),
+        "a gap without a key picture"
+    );
     // and who has the room sees nothing of it
     assert!(hall.len() >= 29 * 8, "{} in 8 s", hall.len());
     assert!(hall.iter().all(|c| c.size == WHOLE && c.fits));

@@ -206,6 +206,44 @@ async fn a_key_picture_comes_when_it_is_asked_for_and_at_most_twice_a_second() {
     }
 }
 
+/// The same picture on both sockets at once; the rate of the small one is set while it runs.
+#[tokio::test]
+async fn a_small_stream_beside_the_whole_one_takes_the_rate_it_is_asked_for() {
+    let place = Place::new();
+    let _drawing = place.drawing(2560, 1440);
+    let _serving = place.serving(&[]);
+    let mut whole = place.watch().await;
+    let small = bkshading_picture::small_socket(&place.socket());
+    let mut small = place.watch_at(small).await;
+    // the first second belongs to the key picture and to the change
+    let mbit = |pictures: &[(PictureHead, Vec<u8>)]| {
+        let bytes: usize = pictures[30..].iter().map(|(_, s)| s.len()).sum();
+        (bytes * 8) as f64 / 1e6 / (pictures.len() - 30) as f64 * 30.0
+    };
+    let mut stream = Vec::new();
+    let mut numbers = Vec::new();
+    for want in [24.0, 10.0, 6.0, 16.0] {
+        small.asks.rate((want * 1e6) as u32).await.expect("ask");
+        let (large, few) = tokio::join!(whole.pictures(90), small.pictures(90));
+        if numbers.is_empty() {
+            let kind = |of: &[(PictureHead, Vec<u8>)]| {
+                bkshading_picture::codec::string(Codec::H264, &of[0].1).expect("the codec's string")
+            };
+            assert_eq!(kind(&large), kind(&few), "a page keeps its decoder");
+        }
+        let (large, got) = (mbit(&large), mbit(&few));
+        println!("whole {large:.1}, asked {want}: {got:.1} Mbit/s");
+        assert!((want * 0.6..want * 1.15).contains(&got), "{got} for {want}");
+        assert!(large > 40.0, "{large}");
+        for (head, bytes) in few {
+            assert_eq!(head.key, numbers.is_empty(), "no key picture for a rate");
+            numbers.push(head.number as u32);
+            stream.extend(bytes);
+        }
+    }
+    assert_eq!(shown(Codec::H264, (2560, 1440), &stream), numbers);
+}
+
 fn sockets(of: &Program) -> usize {
     let open = std::fs::read_dir(format!("/proc/{}/fd", of.0.id())).expect("its descriptors");
     open.flatten()

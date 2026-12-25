@@ -43,3 +43,12 @@ pub const DEFAULT_SOCKET: &str = "/run/bkshading-picture/picture.sock";
 
 /// Where the program gives the previews' picture, when nothing else is said (shading#109).
 pub const DEFAULT_PREVIEWS_SOCKET: &str = "/run/bkshading-picture/previews.sock";
+
+/// Where the program gives the same picture in fewer bits, for viewers whose line does not carry the
+/// whole stream (shading#118): beside `socket`.
+pub fn small_socket(socket: &std::path::Path) -> std::path::PathBuf {
+    socket.with_file_name("picture-small.sock")
+}
+
+/// The most bits a second of that stream. The service asks for fewer ([`message::Ask::Rate`]).
+pub const SMALL_RATE: u32 = 24_000_000;

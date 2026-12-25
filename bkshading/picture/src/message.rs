@@ -2,7 +2,7 @@
 //!
 //! A message to the page's side starts with its kind and [`FORMAT`]. The unix socket puts the length
 //! (`u32`) in front of each; the WebSocket has messages of its own and needs none. A question the
-//! other way ([`Ask`]) is one kind byte and, for the clock, eight bytes.
+//! other way ([`Ask`]) is one kind byte and at most one number.
 
 use std::fmt;
 
@@ -259,6 +259,10 @@ impl<'a> Message<'a> {
     }
 }
 
+fn numbered(kind: u8, number: &[u8]) -> Vec<u8> {
+    [&[kind], number].concat()
+}
+
 /// The first eight bytes.
 fn eight(bytes: &[u8]) -> Result<[u8; 8], WireError> {
     bytes
@@ -275,17 +279,30 @@ pub enum Ask {
     Key,
     /// The service's clock. The number comes back with the answer ([`Message::Clock`]).
     Clock(u64),
+    /// No question: the picture with this number has arrived at the page. The service learns from it
+    /// how much is still on the way (shading#118). 0, which no picture has: this page will do so.
+    Seen(u64),
+    /// Only to the program: so many bits a second from the next picture on.
+    Rate(u32),
 }
 
 impl Ask {
     pub fn encode(self) -> Vec<u8> {
         match self {
             Ask::Key => vec![b'K'],
-            Ask::Clock(asked) => {
-                let mut out = vec![b'C'];
-                out.extend(asked.to_le_bytes());
-                out
-            }
+            Ask::Clock(asked) => numbered(b'C', &asked.to_le_bytes()),
+            Ask::Seen(number) => numbered(b'S', &number.to_le_bytes()),
+            Ask::Rate(bits) => numbered(b'R', &bits.to_le_bytes()),
+        }
+    }
+
+    /// How many bytes follow this kind byte; `None` = there is no such kind.
+    pub fn bytes_after(kind: u8) -> Option<usize> {
+        match kind {
+            b'K' => Some(0),
+            b'C' | b'S' => Some(8),
+            b'R' => Some(4),
+            _ => None,
         }
     }
 
@@ -295,6 +312,10 @@ impl Ask {
             [b'C', number @ ..] if number.len() == 8 => {
                 Ok(Ask::Clock(u64::from_le_bytes(eight(number)?)))
             }
+            [b'S', number @ ..] if number.len() == 8 => {
+                Ok(Ask::Seen(u64::from_le_bytes(eight(number)?)))
+            }
+            &[b'R', a, b, c, d] => Ok(Ask::Rate(u32::from_le_bytes([a, b, c, d]))),
             _ => Err(WireError::Malformed("an unknown question")),
         }
     }

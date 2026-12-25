@@ -5,7 +5,7 @@ use std::net::Shutdown;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -64,6 +64,8 @@ struct Connection {
     /// Held for a whole message.
     sending: Mutex<()>,
     asked_key: AtomicBool,
+    /// Bits a second; 0 = nothing was said.
+    asked_rate: AtomicU32,
     gone: AtomicBool,
 }
 
@@ -75,6 +77,7 @@ impl Client {
             stream,
             sending: Mutex::new(()),
             asked_key: AtomicBool::new(false),
+            asked_rate: AtomicU32::new(0),
             gone: AtomicBool::new(false),
         });
         let theirs = Arc::downgrade(&connection);
@@ -82,19 +85,16 @@ impl Client {
             .name("asks".into())
             .spawn(move || {
                 let mut from = from;
-                let mut byte = [0];
                 loop {
-                    let read = from.read(&mut byte);
+                    let ask = next_ask(&mut from);
                     let Some(connection) = theirs.upgrade() else {
                         return;
                     };
-                    match read {
-                        Ok(1) if Ask::decode(&byte) == Ok(Ask::Key) => {
-                            connection.asked_key.store(true, Ordering::Release);
-                        }
-                        Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                    match ask {
+                        Ok(Ask::Key) => connection.asked_key.store(true, Ordering::Release),
+                        Ok(Ask::Rate(bits)) => connection.asked_rate.store(bits, Ordering::Release),
                         // the end, an error, or a service that speaks something else
-                        _ => return connection.close(),
+                        Ok(Ask::Clock(_) | Ask::Seen(_)) | Err(_) => return connection.close(),
                     }
                 }
             })?;
@@ -104,6 +104,11 @@ impl Client {
     /// Whether a key picture is wanted, and forgets it. Ask only when one can be made now.
     pub fn take_key_wish(&self) -> bool {
         self.0.asked_key.swap(false, Ordering::AcqRel)
+    }
+
+    /// The bit rate the service wants, once it has said one.
+    pub fn rate(&self) -> Option<u32> {
+        Some(self.0.asked_rate.load(Ordering::Acquire)).filter(|bits| *bits > 0)
     }
 
     /// Whether the service has gone. Never becomes `false` again.
@@ -131,6 +136,14 @@ impl Client {
             self.0.close();
         }
     }
+}
+
+fn next_ask(from: &mut UnixStream) -> Result<Ask> {
+    let mut ask = [0; 9];
+    from.read_exact(&mut ask[..1])?;
+    let after = Ask::bytes_after(ask[0]).ok_or(ErrorKind::InvalidData)?;
+    from.read_exact(&mut ask[1..=after])?;
+    Ask::decode(&ask[..=after]).map_err(|_| ErrorKind::InvalidData.into())
 }
 
 impl Connection {

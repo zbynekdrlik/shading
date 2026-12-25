@@ -105,7 +105,15 @@ fn what_is_no_message_is_refused_and_another_release_is_named() {
 
 #[test]
 fn questions_come_back_and_others_are_refused() {
-    for ask in [Ask::Key, Ask::Clock(0), Ask::Clock(u64::MAX)] {
+    for ask in [
+        Ask::Key,
+        Ask::Clock(0),
+        Ask::Clock(u64::MAX),
+        Ask::Seen(1 << 40),
+        Ask::Rate(24_000_000),
+    ] {
+        let bytes = ask.encode();
+        assert_eq!(Ask::bytes_after(bytes[0]), Some(bytes.len() - 1));
         assert_eq!(Ask::decode(&ask.encode()), Ok(ask));
     }
     for bad in [&b""[..], b"X", b"KK", b"C", b"C1234567", b"C123456789"] {

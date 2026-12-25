@@ -68,4 +68,9 @@ impl Asks {
     pub async fn key(&mut self) -> Result<()> {
         self.0.write_all(&Ask::Key.encode()).await
     }
+
+    /// So many bits a second from the next picture on, at most what the program makes there.
+    pub async fn rate(&mut self, bits: u32) -> Result<()> {
+        self.0.write_all(&Ask::Rate(bits).encode()).await
+    }
 }
