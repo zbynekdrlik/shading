@@ -1,5 +1,5 @@
 //! What the grader keeps over a restart (shading#90): `bkshading-grade.json` beside the presets,
-//! with the venue's own looks and, per camera, the mode, the look, its strength, a pause, the last
+//! with the venue's own looks and, per camera, the mode, the look, its strength, the last
 //! known values and the log.
 
 use std::collections::BTreeMap;
@@ -37,9 +37,6 @@ pub struct CameraGrade {
     pub mode: GradeMode,
     pub look: String,
     pub strength: u8,
-    /// Automatic waits: the values a hand changed.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub paused_by: Option<Vec<String>>,
     pub known: Known,
     /// The way back of the last applied proposal.
     pub undo: Vec<GradeChange>,
@@ -52,7 +49,6 @@ impl Default for CameraGrade {
             mode: GradeMode::Off,
             look: FILM_WARM.into(),
             strength: 100,
-            paused_by: None,
             known: Known::default(),
             undo: Vec::new(),
             log: Vec::new(),
@@ -63,7 +59,7 @@ impl Default for CameraGrade {
 impl CameraGrade {
     /// Whether automatic may write now.
     pub fn runs(&self) -> bool {
-        self.mode == GradeMode::Auto && self.paused_by.is_none()
+        self.mode == GradeMode::Auto
     }
 
     pub fn note(
@@ -163,7 +159,7 @@ impl GradeStore {
         };
         for (camera, c) in doc.cameras.iter().filter(|(_, c)| c.mode != GradeMode::Off) {
             tracing::info!(%camera, mode = ?c.mode, look = %c.look, strength = c.strength,
-                paused = c.paused_by.is_some(), "grader: goes on after the start");
+                "grader: goes on after the start");
         }
         GradeStore {
             path,

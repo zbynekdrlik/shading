@@ -41,8 +41,6 @@ pub enum GradeStatus {
     AtLimit,
     /// Its corrections did not bring the picture nearer, so it stopped them.
     NotHelping,
-    /// Somebody changed the camera by hand: automatic waits to be resumed.
-    Paused,
     /// Not enough steady readings yet.
     Measuring,
     /// The light or the person has just changed.
@@ -127,10 +125,12 @@ pub enum GradeEvent {
     Restored,
     /// A person matched the camera to the reference camera with the chart (shading#86).
     Matched,
-    /// Somebody changed the camera by hand.
-    Paused,
-    Resumed,
+    /// Somebody changed the camera by hand; automatic measures afresh and goes on. (Up to 1.2 it
+    /// paused then, and a person had to resume it.)
+    #[serde(alias = "paused")]
+    Hand,
     /// The mode, look or strength was set.
+    #[serde(alias = "resumed")]
     Set,
     /// A write the camera or its relay did not take.
     Failed,
@@ -209,9 +209,6 @@ pub struct GradeReport {
     /// What a press of "undo" writes back; empty = nothing to take back.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub undo: Vec<GradeChange>,
-    /// The values a hand changed ([`GradeStatus::Paused`]).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub paused_by: Vec<String>,
     pub log: Vec<GradeLogLine>,
 }
 
@@ -245,9 +242,6 @@ pub struct GradePut {
     pub look: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub strength: Option<u8>,
-    /// Go on after a pause, from the values the camera has now.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub resume: bool,
 }
 
 /// The body of `apply`, `undo` and `stop`.

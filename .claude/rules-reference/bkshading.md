@@ -1057,23 +1057,23 @@ goes onto one camera, all, or the cameras selected on the cards, each camera get
 - `ON_AIR.mired` 3.4 = one 50 K step from 3850 K up. A larger one breaks the Lab test on bright white
   with the look's contrast on. Below 3850 K a camera in program is left alone and says `at-limit`.
 - camera-box's rig test writes every camera's CURRENT kelvin through the params route each few seconds
-  (`scripts/e2e-load/shading.sh`), also on a camera with the automatic on: a repeated value must never
-  count as a hand (it paused SNV cam5 on 23.12.2026) and is not sent on while the automatic runs.
+  (`scripts/e2e-load/shading.sh`), also on a camera with the automatic on: a repeated value is not sent on
+  while the automatic runs, it would undo a step.
 - On air = everything except "the tally says that another camera is": tally off or lost, program 0
   (a scene that is not one camera) and a handheld all count as on air.
 - `run::automatic_step` is the only write without a person's confirmation. Do not make it public or
   give it a route: `grade/apply`, `undo` and `stop` go through `allowed`.
-- **A new route that writes to a camera must call `state.grade.hand(..)` before it writes.** Without it
-  the pause comes only with the next reading, and a write of the value the grader sent last is never
-  noticed.
+- **Nothing pauses the automatic** (owner, 26.12.2026: "when I have it on auto, I want it on auto"). A hand's
+  change is seen by its value (`Known::foreign`), logged, and the grader measures afresh. Do not bring a
+  pause or a "resume" button back.
+- **One white for all cameras on `auto`** (`grade/white.rs`). Steering each camera to the skin it reads gave
+  three whites on one white sweater (4500, 5600, 4900 K, SNV 26.12.2026): at the same white the same man reads
+  hue 117, 114 and 123. So kelvin moves only by what at least two cameras agree on.
 - A write's values are saved to `bkshading-grade.json` before they go out, so a service that dies in
   between does not take its own write for a hand's at the next start.
 - While people or lights take turns only the error they SHARE is corrected (`control.rs`, `shared`), until
   one of them stays three times the longest gap (at most 5 minutes). So "it does not follow this
   speaker" in a dialogue is the rule, not a fault.
-- The f-number moves with a zoom, so it counts as a hand's only while `params.focalMm` stands still. A
-  relay before 0.2.46 does not send it: there a zoom still pauses. `irisRangePos` does not tell, on the
-  4K it moves with the zoom as well.
 - The picture's saturation and the colour of its dark and bright parts are shown and logged only:
   they follow the backdrop.
 - E2E `grade.spec.js` shares the skin helper's instance and `skin-cameras.js`. On dev1 port 8780

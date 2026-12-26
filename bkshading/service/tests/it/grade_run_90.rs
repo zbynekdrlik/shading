@@ -1,5 +1,5 @@
 //! shading#90: the grader in the service, against a fake relay that keeps what is written: what
-//! automatic writes and when it pauses, that every press on a camera that may be on air needs a
+//! automatic writes, that a hand does not stop it and that the cameras keep one white, that every press on a camera that may be on air needs a
 //! confirmation, the routes, and that the pictures are asked for only as long as they are needed.
 
 use std::net::SocketAddr;
@@ -28,7 +28,7 @@ use bkshading::tally::TallyState;
 use bkshading_proto::chart::ChartError;
 use bkshading_proto::color::{ColorSet, ColorState, Contrast, Wheel};
 use bkshading_proto::grade::{
-    GradeEvent, GradeMode, GradeRefusal, GradeReport, GradeStatus, Picture,
+    GradeEvent, GradeLogLine, GradeMode, GradeRefusal, GradeReport, GradeStatus, Picture,
 };
 use bkshading_proto::rig::PowerState;
 use bkshading_proto::skin::{FaceSource, SkinColor, SkinReading};
@@ -199,17 +199,22 @@ const TALLY: &str = "[tally]\nurl = \"http://127.0.0.1:9/state\"\n";
 
 impl Rig {
     async fn new(kelvin: i64, raw: bool, extra: &str, grader: Grader) -> Rig {
-        Rig::beside("127.0.0.1:9", kelvin, raw, extra, grader).await
+        Rig::build("127.0.0.1:9", kelvin, raw, extra, grader).await
     }
 
-    /// With the relay of camera 2 at `second`.
-    async fn beside(second: &str, kelvin: i64, raw: bool, extra: &str, grader: Grader) -> Rig {
+    /// With a second camera that has a relay, at `address`, and a preview.
+    async fn beside(address: &str, kelvin: i64) -> Rig {
+        let second = format!("{address}\"\nndi_preview = \"Y");
+        Rig::build(&second, kelvin, true, "", Grader::default()).await
+    }
+
+    async fn build(second: &str, kelvin: i64, raw: bool, extra: &str, grader: Grader) -> Rig {
         let (relay, address) = Relay::serve(kelvin, raw).await;
         let toml = format!(
             "bind = \"127.0.0.1:0\"\n{extra}[[camera]]\nid = \"cam1\"\nlabel = \"Cam 1\"\n\
              transport = \"cambox-relay\"\naddress = \"{address}\"\nndi_preview = \"X\"\n\
              [[camera]]\nid = \"cam2\"\nlabel = \"Cam 2\"\ntransport = \"cambox-relay\"\n\
-             address = \"{second}\"\nndi_preview = \"Y\"\n"
+             address = \"{second}\"\n"
         );
         let config = Arc::new(ServiceConfig::from_toml_str(&toml).unwrap());
         let registry = RelayRegistry::new();
@@ -288,6 +293,12 @@ impl Rig {
             .call("GET", "/api/cameras/cam1/grade", Value::Null)
             .await;
         serde_json::from_value(v).unwrap()
+    }
+
+    /// How many changes by hand its log has.
+    async fn hands(&self) -> usize {
+        let log = self.report().await.log;
+        log.iter().filter(|l| l.event == GradeEvent::Hand).count()
     }
 
     async fn press(&self, what: &str, confirm: bool) -> Value {
@@ -466,7 +477,7 @@ async fn off_air_it_goes_there_in_one_step() {
 
 /// shading#100: the camera was switched off and on. Its neutral corrector is no change by hand.
 #[tokio::test]
-async fn a_power_cycle_does_not_pause_it() {
+async fn a_power_cycle_is_no_hand() {
     let mut rig = Rig::new(4500, true, TALLY, Grader::default()).await;
     rig.in_program(2);
     rig.set(json!({ "mode": "auto" })).await;
@@ -484,13 +495,22 @@ async fn a_power_cycle_does_not_pause_it() {
     rig.poll().await;
     for _ in 0..6 {
         rig.run(1).await;
-        assert!(rig.report().await.paused_by.is_empty());
+        assert_eq!(rig.hands().await, 0);
         keep(&rig).await;
     }
     let now = rig.relay.state.lock().unwrap().color;
     assert_eq!(now.unwrap().saturation, tuned.unwrap().saturation);
     rig.run(3).await;
-    assert!(rig.report().await.paused_by.is_empty());
+    assert_eq!(rig.hands().await, 0);
+}
+
+/// Up to 1.2 a hand paused it: the files of that time are still read.
+#[test]
+fn the_log_of_an_older_version_is_read() {
+    let line = |word| json!({ "atMs": 1, "event": word, "onAir": null });
+    let read = |word| serde_json::from_value::<GradeLogLine>(line(word)).unwrap();
+    assert_eq!(read("paused").event, GradeEvent::Hand);
+    assert_eq!(read("resumed").event, GradeEvent::Set);
 }
 
 /// The owner, 26.12.2026: "when I have it on auto, I want it on auto".
@@ -516,18 +536,18 @@ async fn a_hand_change_from_anywhere_does_not_stop_it() {
                 rig.call("PUT", path, json!({ "kelvin": 4300 })).await;
             }
             _ => {
-                rig.in_program(2);
-                rig.call("POST", "/api/cameras/cam1/raw-codec", Value::Null)
-                    .await;
+                let mut camera = rig.relay.state.lock().unwrap();
+                camera.color.as_mut().unwrap().active = Some(false);
+                drop(camera);
+                rig.poll().await;
             }
         };
         let count = rig.relay.written();
         rig.run(60).await;
         assert!(rig.relay.written() > count, "{way}: it goes on by itself");
-        let report = rig.report().await;
-        assert_eq!(report.mode, GradeMode::Auto);
-        let log = serde_json::to_value(&report.log).unwrap();
-        assert!(!log.to_string().contains("paused"), "{way}: {log}");
+        assert_eq!(rig.report().await.mode, GradeMode::Auto);
+        // The exposure is a person's, so it is not even a change to speak of.
+        assert_eq!(rig.hands().await, usize::from(way != "iris"), "{way}");
     }
 }
 
@@ -536,7 +556,7 @@ async fn a_hand_change_from_anywhere_does_not_stop_it() {
 #[tokio::test]
 async fn cameras_on_automatic_keep_one_white_when_their_skins_disagree() {
     let (second, address) = Relay::serve(4800, true).await;
-    let mut rig = Rig::beside(&address, 4800, true, "", Grader::default()).await;
+    let mut rig = Rig::beside(&address, 4800).await;
     // Camera 1 sees a pale skin and wants a warmer picture, camera 2 a strong one.
     let strong = skin(124.3, 0.30);
     rig.skin = skin(124.3, 0.14);
@@ -552,7 +572,7 @@ async fn cameras_on_automatic_keep_one_white_when_their_skins_disagree() {
 #[tokio::test]
 async fn cameras_on_automatic_follow_a_light_they_all_see() {
     let (second, address) = Relay::serve(4800, true).await;
-    let mut rig = Rig::beside(&address, 4800, true, "", Grader::default()).await;
+    let mut rig = Rig::beside(&address, 4800).await;
     rig.skin = skin(124.3, 0.14);
     rig.auto_on_both().await;
     rig.run_both(240, skin(124.3, 0.16)).await;
@@ -565,7 +585,7 @@ async fn cameras_on_automatic_follow_a_light_they_all_see() {
 #[tokio::test]
 async fn one_camera_alone_does_not_move_the_white_of_all() {
     let (second, address) = Relay::serve(5200, true).await;
-    let mut rig = Rig::beside(&address, 4800, true, "", Grader::default()).await;
+    let mut rig = Rig::beside(&address, 4800).await;
     rig.skin = skin(124.3, 0.14);
     rig.auto_on_both().await;
     for _ in 0..240 {
@@ -596,21 +616,15 @@ async fn a_write_of_the_values_the_camera_has_is_no_hand() {
     let answer = rig.call("PUT", path, same.clone()).await;
     assert_eq!(answer, (200, json!({ "ok": true })));
     assert_eq!(rig.relay.written(), count, "nothing to send");
-    assert!(rig.report().await.paused_by.is_empty());
+    assert_eq!(rig.hands().await, 0);
 
-    // Of two values only the other one is a hand's; and what cannot be compared always is.
+    // Of two values one is new; and what cannot be compared always is.
     let two = json!({ "kelvin": has.kelvin, "iso": 400 });
     let auto_wb = json!({ "kelvin": has.kelvin, "autoWb": true });
     let iris = json!({ "apertureStep": 1 });
-    for (body, keys) in [
-        (two, vec!["iso"]),
-        (auto_wb, vec!["kelvin", "tint"]),
-        (iris, vec!["aperture"]),
-    ] {
-        rig.set(json!({ "resume": true })).await;
+    for body in [two, auto_wb, iris] {
         let count = rig.relay.written();
         rig.call("PUT", path, body.clone()).await;
-        assert_eq!(rig.report().await.paused_by, keys);
         let mut sent = rig.relay.writes.lock().unwrap()[count..].to_vec();
         for write in &mut sent {
             write.as_object_mut().unwrap().retain(|_, v| !v.is_null());
@@ -619,6 +633,7 @@ async fn a_write_of_the_values_the_camera_has_is_no_hand() {
     }
 
     // With the automatic not running every write goes to the camera.
+    rig.set(json!({ "mode": "off" })).await;
     let count = rig.relay.written();
     rig.call("PUT", path, same).await;
     assert_eq!(rig.relay.written(), count + 1);
@@ -643,12 +658,11 @@ async fn a_write_of_a_value_the_grader_has_just_replaced_is_no_hand() {
     assert_ne!(now, Some(4500));
     let path = "/api/cameras/cam1/params";
     rig.call("PUT", path, json!({ "kelvin": 4500 })).await;
-    assert!(rig.report().await.paused_by.is_empty());
+    assert_eq!(rig.hands().await, 0);
     assert_eq!(rig.relay.kelvin(), now, "the step stands");
     // Somebody who sees the step and takes it back by hand is slower than that.
     tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
     rig.call("PUT", path, json!({ "kelvin": 4500 })).await;
-    assert_eq!(rig.report().await.paused_by, ["kelvin"]);
     assert_eq!(rig.relay.kelvin(), Some(4500));
 }
 
@@ -664,7 +678,7 @@ async fn a_slow_step_is_still_known_as_a_step() {
     }
     let path = "/api/cameras/cam1/params";
     rig.call("PUT", path, json!({ "kelvin": 4500 })).await;
-    assert!(rig.report().await.paused_by.is_empty());
+    assert_eq!(rig.hands().await, 0);
     assert_ne!(rig.relay.kelvin(), Some(4500), "the step stands");
 }
 
@@ -679,7 +693,7 @@ async fn a_repeated_write_is_sent_while_the_automatic_still_learns() {
     let path = "/api/cameras/cam1/params";
     rig.call("PUT", path, json!({ "kelvin": 4500 })).await;
     assert_eq!(rig.relay.kelvin(), Some(4500));
-    assert!(rig.report().await.paused_by.is_empty());
+    assert_eq!(rig.hands().await, 0);
 }
 
 #[tokio::test]
@@ -689,7 +703,7 @@ async fn a_write_of_the_value_the_camera_kept_against_a_step_is_no_hand() {
     let path = "/api/cameras/cam1/params";
     tokio::time::sleep(std::time::Duration::from_millis(2_100)).await;
     rig.call("PUT", path, json!({ "kelvin": 4500 })).await;
-    assert!(rig.report().await.paused_by.is_empty());
+    assert_eq!(rig.hands().await, 0);
 }
 
 /// The service reads a change at the camera's body only seconds later.
@@ -703,7 +717,7 @@ async fn a_write_of_an_old_reading_does_not_undo_a_change_at_the_camera() {
     assert_eq!(rig.relay.kelvin(), Some(6000));
     rig.poll().await;
     rig.run(1).await;
-    assert_eq!(rig.report().await.paused_by, ["kelvin"]);
+    assert_eq!(rig.hands().await, 1);
 }
 
 #[tokio::test]
@@ -715,17 +729,17 @@ async fn a_change_made_right_before_it_was_switched_on_is_no_hand() {
     rig.run(13).await;
     rig.poll().await;
     rig.run(2).await;
-    assert_ne!(rig.report().await.status, GradeStatus::Paused);
+    assert_eq!(rig.hands().await, 0);
     // Later it is one, also before the first own step.
     assert_eq!(rig.relay.written(), 0);
     rig.relay.state.lock().unwrap().params.kelvin = Some(5600);
     rig.poll().await;
     rig.run(2).await;
-    assert_eq!(rig.report().await.paused_by, ["kelvin"]);
+    assert_eq!(rig.hands().await, 1);
 }
 
 #[tokio::test]
-async fn a_recalled_preset_pauses_it() {
+async fn it_goes_on_after_a_recalled_preset() {
     let mut rig = Rig::new(4500, true, "", Grader::default()).await;
     let saved = rig.call("PUT", "/api/presets/A", Value::Null).await;
     assert_eq!(saved.0, 200, "{saved:?}");
@@ -735,7 +749,9 @@ async fn a_recalled_preset_pauses_it() {
     let body = json!({ "cameras": ["cam1"], "confirmPgm": ["cam1"] });
     let answer = rig.call("POST", "/api/presets/A/recall", body).await;
     assert_eq!(answer.0, 200, "{answer:?}");
-    assert_eq!(rig.report().await.status, GradeStatus::Paused);
+    let count = rig.relay.written();
+    rig.run(60).await;
+    assert!(rig.relay.written() > count);
 }
 
 #[tokio::test]
@@ -759,11 +775,10 @@ async fn a_restart_knows_its_own_write_and_sees_a_hand_from_the_time_it_was_down
     rig.relay.state.lock().unwrap().params.kelvin = Some(3300);
     rig.poll().await;
     rig.state.grade = open();
-    let count = rig.relay.written();
-    rig.run(60).await;
-    assert_eq!(rig.relay.written(), count);
-    let paused = rig.state.grade.store.camera("cam1").paused_by;
-    assert_eq!(paused, Some(vec!["kelvin".to_string()]));
+    rig.run(1).await;
+    // The routes still have the grader from before.
+    let log = rig.state.grade.store.camera("cam1").log;
+    assert!(log.iter().any(|l| l.event == GradeEvent::Hand), "{log:?}");
 }
 
 #[tokio::test]
@@ -1185,39 +1200,6 @@ async fn a_look_saved_on_a_matched_camera_is_without_its_own_part() {
             assert_eq!((gain, saturation), (1.0, 1.0));
         }
     }
-}
-
-#[tokio::test]
-async fn a_zoom_that_moves_the_f_number_is_no_hand() {
-    let mut rig = Rig::new(4500, true, TALLY, Grader::default()).await;
-    let lens = |rig: &Rig, av: f64, mm: Option<i64>| {
-        let mut s = rig.relay.state.lock().unwrap();
-        s.params.aperture_av = Some(av);
-        s.params.focal_mm = mm;
-    };
-    lens(&rig, 4.1, Some(24));
-    rig.poll().await;
-    rig.set(json!({ "mode": "auto" })).await;
-    rig.run(30).await;
-    for (av, mm, looks) in [
-        (4.4, Some(108), 20),
-        // The f-number was read before the zoom moved it.
-        (4.4, Some(24), 3),
-        (4.1, Some(24), 20),
-        // The focal length was not read once.
-        (4.4, None, 3),
-        (4.4, Some(108), 35),
-    ] {
-        lens(&rig, av, mm);
-        rig.poll().await;
-        rig.run(looks).await;
-        let paused = rig.report().await.paused_by;
-        assert!(paused.is_empty(), "f {av} at {mm:?}: {paused:?}");
-    }
-    lens(&rig, 5.2, Some(108));
-    rig.poll().await;
-    rig.run(3).await;
-    assert_eq!(rig.report().await.paused_by, ["aperture"]);
 }
 
 #[test]

@@ -131,7 +131,7 @@ test("a proposal says what it changes and why, one press writes it, undo gives i
   gate.assertClean();
 });
 
-test("automatic goes in small steps in program, also with the panel closed, a hand stops it, and one press puts the look back, console clean (shading#90)", async ({ page, request }, info) => {
+test("automatic goes in small steps in program, also with the panel closed, a hand does not stop it, and one press puts the look back, console clean (shading#90)", async ({ page, request }, info) => {
   const gate = consoleGate(page);
   await page.setViewportSize({ width: 1600, height: 1100 });
   await ready(request, { kelvin: 4100 });
@@ -161,20 +161,16 @@ test("automatic goes in small steps in program, also with the panel closed, a ha
 
   // Somebody turns the kelvin on the camera itself.
   await setBalance(request, "cam1", 6500, 0);
-  await expect.poll(async () => (await (await request.get(`${SVC}/api/grade`)).json()).cameras.cam1.status).toBe("paused");
-  const paused = await count();
+  // It stays on and measures afresh, and says in its log what happened.
+  const logged = async () => JSON.stringify((await (await request.get(`${SVC}/api/cameras/cam1/grade`)).json()).log);
+  await expect.poll(logged).toContain('"event":"hand"');
+  const after = await count();
   await page.goto(`${SVC}/`);
   await waitForApp(page);
-  await expect(button(page, "cam1")).toHaveText("Stojí");
-  await button(page, "cam1").click();
-  await expect(role(page, "grade-headline")).toHaveText("Stojím: niekto zmenil kameru ručne.");
-  await expect(role(page, "grade-why")).toContainText("Zmenené: Kelvin");
-  await page.waitForTimeout(12000);
-  expect(await count()).toBe(paused);
-
-  await role(page, "grade-resume").click();
-  await expect(role(page, "grade-resume")).toBeDisabled();
   await expect(button(page, "cam1")).toHaveText("Auto");
+  await button(page, "cam1").click();
+  await expect(role(page, "grade-log")).toContainText("Niekto zmenil kameru ručne, meriam znova.");
+  await expect.poll(count, { timeout: 60000 }).toBeGreaterThan(after);
 
   await role(page, "grade-stop").click();
   await expect(role(page, "grade-question")).toBeVisible();

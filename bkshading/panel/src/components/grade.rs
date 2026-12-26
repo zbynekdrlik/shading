@@ -13,7 +13,7 @@ use crate::behave::alerts::clock_text;
 use crate::behave::grade::{
     change_lines, explanation, headline, log_text, look_text, note, question, refusal_text,
     APPLY_TEXT, CANCEL_TEXT, CONFIRM_TEXT, DELETE_TEXT, DELETE_TITLE, EMPTY_LOG, MODES, MODE_LABEL,
-    NAME_HINT, RESUME_TEXT, SAVE_TEXT, SAVE_TITLE, STOP_TEXT, UNDO_TEXT,
+    NAME_HINT, SAVE_TEXT, SAVE_TITLE, STOP_TEXT, UNDO_TEXT,
 };
 use crate::behave::skin::NO_ANSWER;
 use crate::components::color::focus;
@@ -238,7 +238,7 @@ pub fn GradeSay(g: Grading) -> impl IntoView {
     }
 }
 
-/// The two buttons of the mode: apply and undo, or resume and stop.
+/// The buttons of the mode: apply and undo, or stop.
 #[component]
 pub fn GradeDo(g: Grading) -> impl IntoView {
     let has = move |f: fn(&GradeReport) -> bool| g.report.with(|r| r.as_ref().is_some_and(f));
@@ -262,16 +262,6 @@ pub fn GradeDo(g: Grading) -> impl IntoView {
             on:click=move |_| g.press("undo", GradePress::default())
         >
             {UNDO_TEXT}
-        </button>
-        <button
-            type="button"
-            class="sapply"
-            data-role="grade-resume"
-            hidden=move || !auto()
-            disabled=move || g.busy.get() || !has(|r| !r.paused_by.is_empty())
-            on:click=move |_| g.set(GradePut { resume: true, ..GradePut::default() })
-        >
-            {RESUME_TEXT}
         </button>
         <button
             type="button"

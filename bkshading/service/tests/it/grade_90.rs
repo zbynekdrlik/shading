@@ -265,6 +265,7 @@ impl Sim {
             kelvin_range: (2500, 10_000),
             on_air,
             target: &target,
+            white: None,
         });
         if !decision.changes.is_empty() {
             self.values.push((self.now, values.with(&decision.changes)));
@@ -303,6 +304,7 @@ impl Sim {
             kelvin_range: (2500, 10_000),
             on_air: false,
             target: &self.target,
+            white: None,
         };
         (
             skin.color.distance(&aim(&input)),
@@ -993,15 +995,24 @@ fn its_own_echo_is_told_from_a_hand() {
         (KELVIN, 4650.0),
         (TINT, 1.0),
         ("gamma.red", 0.02),
-        (APERTURE, 4.5),
-        (ISO, 400.0),
-        (SHUTTER, 60.0),
         (CODEC, 0.0),
     ] {
         let mut hand = after.clone();
         hand.set(key, v);
-        assert_eq!(known.clone().foreign(&hand), [key], "{key}");
+        let mut one = known.clone();
+        let seen = one.foreign(&hand);
+        assert!(
+            seen.len() == 1 && seen[0].key == key && seen[0].to == v,
+            "{seen:?}"
+        );
+        assert!(one.foreign(&hand).is_empty(), "taken over");
     }
+    // The exposure is a person's: a zoom or an iris is nothing the grader has to know.
+    let mut lens = after.clone();
+    lens.set(APERTURE, 4.5);
+    lens.set(ISO, 400.0);
+    lens.set(SHUTTER, 60.0);
+    assert!(known.foreign(&lens).is_empty());
 }
 
 #[test]
