@@ -100,6 +100,27 @@ test("edits a lower field, and a second page follows", async ({ page, context })
   secondGate.assertClean();
 });
 
+test("the settings still open after many clicks from field to field (shading#124)", async ({ page }) => {
+  const gate = consoleGate(page);
+  await open(page);
+  // As fast as the page draws: from a lower field, whose settings have the sources, to an upper one,
+  // whose settings have none, and closed again.
+  await page.evaluate(async () => {
+    const drawn = () => new Promise((done) => requestAnimationFrame(() => setTimeout(done)));
+    const click = async (place) => {
+      document.querySelector(`[data-testid="view-field"][data-place="${place}"]`).click();
+      await drawn();
+    };
+    for (let round = 0; round < 150; round++) {
+      for (const place of ["2.1", "0.0", "3.4", "2.0", "2.0"]) await click(place);
+    }
+  });
+  await expect(menu(page)).toHaveCount(0);
+  await field(page, "3.0").click();
+  await expect(menu(page)).toContainText("Pole vpravo dole");
+  gate.assertClean();
+});
+
 test("an upper field has only its false colour, also on a page without https", async ({ page }) => {
   const gate = consoleGate(page);
   await open(page, `${VIEW.replace("127.0.0.1", "shading.test")}/view`);
