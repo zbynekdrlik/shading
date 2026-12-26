@@ -28,6 +28,9 @@ const WHOLE: f64 = 60e6;
 const APART: f64 = 1.1;
 /// A stream may take so much of what the line carried.
 const SHARE: f64 = 0.9;
+/// Late so soon after it was measured as narrow, and measured so again: it is. One that is too narrow is late again after a
+/// moment, and when something was only lost on the way it is not.
+const AGAIN: Duration = Duration::from_secs(5);
 /// Late [`OFTEN`] times within this: the line does not carry this step, whatever was measured. Less
 /// often it is only late: the way through the internet has single late pictures all the time.
 const WITHIN: Duration = Duration::from_secs(10);
@@ -83,6 +86,8 @@ pub struct Pace {
     quickest: Option<Duration>,
     waits: bool,
     drained: Option<Drained>,
+    /// When it was measured as too narrow for this step, and the step it had room for.
+    narrow: Option<(Instant, usize)>,
     /// The last times it was late, at this step.
     late: VecDeque<Instant>,
     /// When this step began.
@@ -101,6 +106,8 @@ impl Pace {
             quickest: None,
             waits: false,
             drained: None,
+            // whoever comes with a narrow line shall not wait for the second time
+            narrow: Some((now, STEPS.len() - 1)),
             late: VecDeque::new(),
             since: now,
             tried: false,
@@ -163,7 +170,7 @@ impl Pace {
                 Some(_) => Now::Wait,
                 None => {
                     self.waits = false;
-                    self.lower(self.carried(), now);
+                    self.measured(self.carried(), now);
                     // with nothing on the way it is measured anew: the way itself may have changed
                     self.quickest = None;
                     Now::Anew
@@ -222,6 +229,19 @@ impl Pace {
         }
     }
 
+    /// The line had room for `step` just now.
+    fn measured(&mut self, step: usize, now: Instant) {
+        if step <= self.step {
+            return;
+        }
+        match self.narrow {
+            Some((at, before)) if self.late.back().is_some_and(|late| *late - at < AGAIN) => {
+                self.lower(step.min(before), now)
+            }
+            _ => self.narrow = Some((now, step)),
+        }
+    }
+
     /// The line does not carry more than `step`. Being late alone does not say so: the internet
     /// stops now and then for everybody, and that is no reason to stay at a small stream.
     fn lower(&mut self, step: usize, now: Instant) {
@@ -233,6 +253,7 @@ impl Pace {
         }
         self.step = step;
         self.late.clear();
+        self.narrow = None;
         self.tried = false;
         self.since = now;
     }
