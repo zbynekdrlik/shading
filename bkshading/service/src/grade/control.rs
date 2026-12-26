@@ -21,6 +21,7 @@ use super::values::{
     change, same, Values, CONTRAST, GAMMA_LUMA, HUE, KELVIN, LIFT_LUMA, LUMA_MIX, PIVOT,
     SATURATION, TINT,
 };
+use super::white::Shift;
 use crate::skin::propose::{coloured_light, moved, whole_way, KELVIN_STEP, PER_MIRED, PER_TINT};
 use crate::skin::watch::View;
 
@@ -186,6 +187,9 @@ pub struct Input<'a> {
     pub kelvin_range: (i64, i64),
     pub on_air: bool,
     pub target: &'a Target,
+    /// The white all cameras on automatic have together, as a shift from the look's own; `None` =
+    /// this camera's white follows its own picture.
+    pub white: Option<Shift>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -291,6 +295,8 @@ pub struct Memory {
     others: VecDeque<Scene>,
     /// The picture's black at the last reading.
     black: Option<f64>,
+    /// The white this camera's skin asks for, at the last look.
+    wish: Option<Shift>,
 }
 
 /// What was measured of one person in one light.
@@ -350,7 +356,7 @@ fn paled(i: &Input) -> f64 {
 
 /// The part of the error `own` that all of `others` have too: a correction of it helps everybody
 /// and carries nobody past the goal, so people taking turns never pull the picture to and fro.
-fn shared(own: f64, others: impl Iterator<Item = f64>) -> f64 {
+pub(super) fn shared(own: f64, others: impl Iterator<Item = f64>) -> f64 {
     others.fold(own, |all, e| {
         if all * e <= 0.0 {
             0.0
@@ -476,6 +482,12 @@ impl Memory {
     pub fn decide(&mut self, i: &Input) -> Decision {
         self.credits.clear();
         self.leads_to = None;
+        self.wish = None;
+        // The common white needs no face: a camera that sees nobody has it too.
+        let common = i.white.and_then(|white| self.common_white(white, i));
+        if let Some(step) = common {
+            return step;
+        }
         let reading = match i.view {
             View::Steady(r) => r,
             View::Not(why) => {
@@ -512,7 +524,12 @@ impl Memory {
             return hold(GradeStatus::NoWhiteBalance, advice);
         }
         let seen = self.seen(&reading, i);
-        let mut moves = vec![self.white_balance(&seen.reading, i)];
+        let mut moves = Vec::new();
+        if i.white.is_some() {
+            self.wish = wish(&seen.reading, i);
+        } else {
+            moves.push(self.white_balance(&seen.reading, i));
+        }
         if i.corrector {
             moves.push(self.face(&seen.reading, i));
             moves.push(self.deep(seen.black, i));
@@ -539,10 +556,7 @@ impl Memory {
             };
             return hold(status, advice);
         }
-        let paced = self
-            .last_step
-            .is_some_and(|at| i.on_air && i.now_ms - at < PACE_MS);
-        if paced {
+        if self.paced(i) {
             self.credits.clear();
             return hold(GradeStatus::Correcting, advice);
         }
@@ -551,24 +565,79 @@ impl Memory {
         let part = credit.map_or(0.0, |c| c.1 / error);
         let ((cb, cr), (ab, ar)) = (seen.reading.color.cb_cr(), aim(i).cb_cr());
         let shift = ((ab - cb) * part, (ar - cr) * part);
-        let after = |r: &SkinReading| Expected::after(r, &changes, shift);
-        let (gamma, lift) = (answer::BLACK_PER_GAMMA, answer::BLACK_PER_LIFT);
-        self.leads_to = Some(LeadsTo {
-            now: after(&reading),
-            others: self
-                .others
-                .iter()
-                .map(|o| Scene {
-                    reading: after(&o.reading).reading,
-                    black: o.black.map(|b| level_after(b, &changes, gamma, lift)),
-                })
-                .collect(),
-        });
+        self.lead(&reading, &changes, shift);
         Decision {
             status: GradeStatus::Correcting,
             changes,
             advice,
         }
+    }
+
+    /// The white this camera's skin asks for, when the last look measured it.
+    pub fn wish(&self) -> Option<Shift> {
+        self.wish
+    }
+
+    fn paced(&self, i: &Input) -> bool {
+        let last = self.last_step.map(|at| at.min(i.now_ms));
+        last.is_some_and(|at| i.on_air && i.now_ms - at < PACE_MS)
+    }
+
+    /// Remembers where `changes` lead from `reading`; the white balance moves the colour by `shift`.
+    fn lead(&mut self, reading: &SkinReading, changes: &[GradeChange], shift: (f64, f64)) {
+        let after = |r: &SkinReading| Expected::after(r, changes, shift);
+        let (gamma, lift) = (answer::BLACK_PER_GAMMA, answer::BLACK_PER_LIFT);
+        self.leads_to = Some(LeadsTo {
+            now: after(reading),
+            others: self
+                .others
+                .iter()
+                .map(|o| Scene {
+                    reading: after(&o.reading).reading,
+                    black: o.black.map(|b| level_after(b, changes, gamma, lift)),
+                })
+                .collect(),
+        });
+    }
+
+    /// The next step to the look's own white plus `white`; `None` = the camera has it, or cannot go
+    /// nearer without the step being seen.
+    fn common_white(&mut self, white: Shift, i: &Input) -> Option<Decision> {
+        let (kelvin, tint) = (i.values.get(KELVIN)?, i.values.get(TINT)?);
+        let reach = reach(i.on_air);
+        let (mired, own_tint) = (1e6 / kelvin, i.target.balance.tint as f64);
+        let goal = 1e6 / i.target.balance.kelvin as f64 + white.mired;
+        let goal = goal.clamp(1e6 / i.kelvin_range.1 as f64, 1e6 / i.kelvin_range.0 as f64);
+        // Rounded first, so that every camera of one look ends at the same number.
+        let goal = 1e6 / whole_kelvin(kelvin, 1e6 / goal, f64::INFINITY);
+        let to = mired + (goal - mired).clamp(-reach.mired, reach.mired);
+        let to_kelvin = whole_kelvin(kelvin, 1e6 / to, reach.mired);
+        let to_tint = (own_tint + white.tint)
+            .round()
+            .clamp(TINT_RANGE.0 as f64, TINT_RANGE.1 as f64);
+        let to_tint = tint + (to_tint - tint).clamp(-reach.tint, reach.tint);
+        let changes: Vec<GradeChange> = [(KELVIN, kelvin, to_kelvin), (TINT, tint, to_tint)]
+            .into_iter()
+            .filter(|(key, from, to)| !same(key, *from, *to))
+            .map(|(key, from, to)| change(key, from, to))
+            .collect();
+        if changes.is_empty() {
+            return None;
+        }
+        if self.paced(i) {
+            return Some(hold(GradeStatus::Correcting, None));
+        }
+        if let Some(was) = self.anchor {
+            let (cb, cr) = was.color.cb_cr();
+            let by = (1e6 / to_kelvin - mired, to_tint - tint);
+            let (ab, ar) = moved(&was.color, by.0, by.1).cb_cr();
+            self.lead(&was, &changes, (ab - cb, ar - cr));
+        }
+        Some(Decision {
+            status: GradeStatus::Correcting,
+            changes,
+            advice: None,
+        })
     }
 
     /// What to correct from: the reading, or while people take turns the nearest to the look that
@@ -607,7 +676,8 @@ impl Memory {
     fn waits_for_longer(&self, reading: &SkinReading, i: &Input) -> bool {
         let face = (reading.brightness - i.target.skin.brightness).abs();
         !self.others.is_empty()
-            && (reading.color.distance(&aim_for(&reading.color, i)) > COLOR_BAND.start
+            && ((i.white.is_none()
+                && reading.color.distance(&aim_for(&reading.color, i)) > COLOR_BAND.start)
                 || (i.corrector && face > FACE_BAND.start))
     }
 
@@ -769,6 +839,18 @@ pub fn aim(i: &Input) -> SkinColor {
         saturation: i.target.skin.color.saturation * now / own.max(0.1) * rest,
         ..i.target.skin.color
     }
+}
+
+/// The shift from the look's own white that would make `reading` right, inside the limits.
+fn wish(reading: &SkinReading, i: &Input) -> Option<Shift> {
+    let (kelvin, tint) = (i.values.get(KELVIN)?, i.values.get(TINT)?);
+    let whole = whole_way(&reading.color, &aim(i));
+    let own = i.target.balance;
+    let mired = 1e6 / kelvin - 1e6 / own.kelvin as f64 + whole.0;
+    Some(Shift {
+        mired: mired.clamp(-MIRED_LIMIT, MIRED_LIMIT),
+        tint: (tint - own.tint as f64 + whole.1).clamp(-TINT_LIMIT, TINT_LIMIT),
+    })
 }
 
 /// The colour the look gives this person. Kelvin moves mostly the strength of a skin's colour, tint

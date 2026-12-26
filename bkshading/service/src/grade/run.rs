@@ -6,10 +6,11 @@
 //! bounded for a camera on air. Every press of a person goes through [`allowed`] first and needs a
 //! confirmation when the camera is, or may be, on air.
 //!
-//! **A hand's change.** The service's public write routes say so at once ([`Grader::hand`]; a write
-//! that changes nothing is none, [`hand_set`]); any other change shows as a value that neither
-//! the last reading nor the grader's last write explains ([`Known::foreign`]). Both pause the
-//! automatic mode until somebody resumes it.
+//! **A hand's change** shows as a value that neither the last reading nor the grader's last write
+//! explains ([`Known::foreign`]). It does not stop the automatic mode (owner, 26.12.2026: on auto it
+//! stays on auto): the grader measures afresh and goes on. Only the switch turns it off.
+//!
+//! **One white.** The cameras on automatic share it ([`super::white`]).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -27,6 +28,7 @@ use super::control::{aim, Input, Memory};
 use super::look::{valid_name, Look, Offset};
 use super::store::{CameraGrade, GradeStore};
 use super::values::{self, corrector_acts, neutral, Known, Values, KELVIN, TINT};
+use super::white::{Shift, White};
 use crate::config::CameraConfig;
 use crate::http::{tally_knowledge, AppState};
 use crate::preview::store::wall_clock_ms;
@@ -118,6 +120,7 @@ impl Live {
 pub struct Grader {
     pub store: GradeStore,
     live: Arc<Mutex<HashMap<String, Live>>>,
+    white: Arc<Mutex<White>>,
     /// One write to a camera at a time.
     writes: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
 }
@@ -143,6 +146,10 @@ impl Grader {
         turns.entry(id.to_string()).or_default().clone()
     }
 
+    fn white(&self) -> MutexGuard<'_, White> {
+        self.white.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// What camera `id` steers to is another now.
     pub(crate) fn retarget(&self, id: &str) {
         self.live(id, Live::retarget);
@@ -158,35 +165,6 @@ impl Grader {
         blocking(move || store.save().map_err(|_| GradeRefusal::Write))
             .await
             .is_ok()
-    }
-
-    /// Somebody writes `keys` of camera `id` past the grader: automatic pauses, before the write
-    /// goes out.
-    pub async fn hand(&self, id: &str, keys: Vec<String>, by: &str) {
-        if !keys.is_empty() && self.pause(id, keys, by, wall_clock_ms()) {
-            self.save().await;
-        }
-    }
-
-    /// Whether this paused it (it ran until now).
-    fn pause(&self, id: &str, keys: Vec<String>, by: &str, now: u64) -> bool {
-        let paused = self.store.update(id, |c| {
-            if !c.runs() {
-                return false;
-            }
-            c.note(now, GradeEvent::Paused, None, Vec::new());
-            c.paused_by = Some(keys.clone());
-            true
-        });
-        if paused {
-            tracing::info!(
-                camera = id,
-                ?keys,
-                by,
-                "grader: changed by hand, automatic pauses"
-            );
-        }
-        paused
     }
 
     /// `GET /api/grade`: every camera whose grader is not off.
@@ -208,42 +186,39 @@ impl Grader {
     }
 }
 
-/// A write of the params route; whether to send it. While the automatic runs, one that only repeats
-/// what the camera has is no hand's change and is not sent: a rig test's shading load writes every
-/// camera's kelvin every few seconds, and an old reading would undo a step, or a change at the camera
-/// that the service has not read yet. Everything else pauses the automatic and is sent whole.
-pub(crate) async fn hand_set(state: &AppState, id: &str, req: &SetRequest, by: &str) -> bool {
-    let mut keys = values::keys_of(req);
+/// Whether to send a write of the params route. While the automatic runs, one that only repeats what
+/// the camera has is not sent: a rig test's shading load writes every camera's kelvin every few
+/// seconds, and an old reading would undo a step, or a change at the camera that the service has not
+/// read yet. Everything else is sent whole.
+pub(crate) fn worth_sending(state: &AppState, id: &str, req: &SetRequest) -> bool {
+    let keys = values::keys_of(req);
     let grade = state.grade.store.camera(id);
-    if keys.is_empty() || !grade.runs() {
+    // While it learns, a lost write against an old reading would never show.
+    if keys.is_empty() || !grade.runs() || grade.known.learning() {
         return true;
     }
-    if let Some(relay) = relay_state(state, id) {
-        let replaced = state.grade.live(id, |l| {
-            let step = l.stepped.as_ref().filter(|s| s.0.elapsed() <= LATE);
-            step.map(|s| s.1.clone()).unwrap_or_default()
-        });
-        let repeated = values::repeats(req, &Values::of(&relay), &replaced);
-        keys.retain(|key| !repeated.contains(&key.as_str()));
-        if keys.is_empty() {
-            tracing::debug!(
-                camera = id,
-                ?repeated,
-                by,
-                "grader: a write that changes nothing"
-            );
-            // While it learns, a lost write against an old reading would never show.
-            return grade.known.learning();
-        }
+    let Some(relay) = relay_state(state, id) else {
+        return true;
+    };
+    let replaced = state.grade.live(id, |l| {
+        let step = l.stepped.as_ref().filter(|s| s.0.elapsed() <= LATE);
+        step.map(|s| s.1.clone()).unwrap_or_default()
+    });
+    let repeated = values::repeats(req, &Values::of(&relay), &replaced);
+    let repeats = keys.iter().all(|key| repeated.contains(&key.as_str()));
+    if repeats {
+        tracing::debug!(
+            camera = id,
+            ?repeated,
+            "grader: a write that changes nothing"
+        );
     }
-    state.grade.hand(id, keys, by).await;
-    true
+    !repeats
 }
 
 fn shown(c: &CameraGrade, seen: Option<GradeStatus>) -> GradeStatus {
     match c.mode {
         GradeMode::Off => GradeStatus::Off,
-        GradeMode::Auto if c.paused_by.is_some() => GradeStatus::Paused,
         _ => seen.unwrap_or(GradeStatus::Measuring),
     }
 }
@@ -334,12 +309,20 @@ pub async fn tick(state: &AppState, cam: &CameraConfig, now: u64) {
             };
             (foreign, before != c.known.now)
         });
-        let paused = !foreign.is_empty() && grader.pause(id, foreign, "outside the panel", now);
-        if moved || paused {
-            grader.save().await;
+        if !foreign.is_empty() {
+            tracing::info!(
+                camera = id,
+                ?foreign,
+                "grader: changed by hand, measures afresh"
+            );
+            // It may lead anywhere, like a press.
+            grader.live(id, |l| l.memory = Memory::default());
+            grader
+                .store
+                .update(id, |c| c.note(now, GradeEvent::Hand, None, foreign));
         }
-        if !grader.store.camera(id).runs() {
-            return;
+        if moved {
+            grader.save().await;
         }
         state.previews.grade_wants(id, now);
     }
@@ -360,6 +343,7 @@ pub async fn tick(state: &AppState, cam: &CameraConfig, now: u64) {
     let air = air_now(state, id);
     let picture = skin.picture(id, now);
     let auto = settings.mode == GradeMode::Auto;
+    let white = auto.then(|| common_white(state, now)).flatten();
     let input = Input {
         now_ms: now,
         view,
@@ -370,6 +354,7 @@ pub async fn tick(state: &AppState, cam: &CameraConfig, now: u64) {
         // A proposal is made for a press, which asks for a confirmation on air.
         on_air: auto && air != Air::Off,
         target: &target,
+        white,
     };
     let retry = grader.live(id, |l| {
         l.retry_ms
@@ -406,9 +391,33 @@ pub async fn tick(state: &AppState, cam: &CameraConfig, now: u64) {
         l.status = Some(d.status);
         d
     });
+    if let Some(wish) = grader.live(id, |l| l.memory.wish()) {
+        grader.white().wish(id, wish, now);
+    }
     if auto && !decision.changes.is_empty() {
         automatic_step(state, cam, decision.changes, input.on_air, now).await;
     }
+}
+
+/// The white all cameras on automatic have now, as a shift from their looks' own.
+fn common_white(state: &AppState, now: u64) -> Option<Shift> {
+    let doc = state.grade.store.doc();
+    let place = |id: &str, c: &CameraGrade| {
+        let values = Values::of(&relay_state(state, id)?);
+        let offset = state.chart.offset(id);
+        let own = doc.look(&c.look)?.on_camera(c.strength, offset.as_ref());
+        let kelvin = values.get(KELVIN)?;
+        Some(Shift {
+            mired: 1e6 / kelvin - 1e6 / own.balance.kelvin as f64,
+            tint: values.get(TINT)? - own.balance.tint as f64,
+        })
+    };
+    let on_auto = doc.cameras.iter().filter(|(_, c)| c.runs());
+    // A camera that is gone from the configuration can still be in the file.
+    let on_auto = on_auto.filter(|(id, _)| state.config.cameras.iter().any(|c| c.id == **id));
+    let group: Vec<(String, Option<Shift>)> =
+        on_auto.map(|(id, c)| (id.clone(), place(id, c))).collect();
+    state.grade.white().common(&group, now)
 }
 
 /// The automatic mode's own step, the only write to a camera that may be on air without a
@@ -567,7 +576,6 @@ pub fn report(state: &AppState, id: &str, now: u64) -> GradeReport {
             picture: l.picture,
             proposal: proposal.map(|p| p.1.clone()).unwrap_or_default(),
             undo: values.map(|v| way_back(&c.undo, &v)).unwrap_or_default(),
-            paused_by: c.paused_by.clone().unwrap_or_default(),
             log: c.log.clone(),
         }
     })
@@ -604,19 +612,14 @@ pub async fn set(
             c.mode = asked.mode.unwrap_or(c.mode);
             c.look = asked.look.unwrap_or(c.look.clone());
             c.strength = asked.strength.unwrap_or(c.strength);
-            let resumed = asked.resume && c.paused_by.is_some();
-            if resumed || c.mode != was.mode {
-                // It goes on from whatever the camera has now.
-                c.paused_by = None;
+            if c.mode != was.mode {
+                // It begins with whatever the camera has now.
                 c.known = Known::start();
-            }
-            if resumed {
-                c.note(now, GradeEvent::Resumed, None, Vec::new());
             }
             if (c.mode, &c.look, c.strength) != (was.mode, &was.look, was.strength) {
                 c.note(now, GradeEvent::Set, None, Vec::new());
             }
-            Ok(resumed || c.mode != was.mode)
+            Ok(c.mode != was.mode)
         })
     })
     .await;
@@ -624,7 +627,6 @@ pub async fn set(
         // Off counts at once, whatever the disk says; the answer still tells of the failure.
         grader.store.update(&cam.id, |c| {
             c.mode = GradeMode::Off;
-            c.paused_by = None;
             c.note(now, GradeEvent::Set, None, Vec::new());
         });
         grader.live(&cam.id, |l| *l = Live::default());
@@ -748,7 +750,6 @@ pub async fn stop(
     if settings.mode != GradeMode::Off {
         tracing::info!(camera = %cam.id, by, "grader: stopped");
         state.grade.store.update(&cam.id, |c| {
-            c.paused_by = None;
             c.note(now, GradeEvent::Set, None, Vec::new());
         });
     }

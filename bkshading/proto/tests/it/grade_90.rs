@@ -16,10 +16,7 @@ fn the_words_are_the_contracts() {
     assert_eq!(to_value(GradeEvent::Restored).unwrap(), "restored");
     assert_eq!(to_value(GradeRefusal::MaybeOnAir).unwrap(), "maybe-on-air");
     let put: GradePut = from_value(json!({ "strength": 40 })).unwrap();
-    assert_eq!(
-        (put.mode, put.strength, put.resume),
-        (None, Some(40), false)
-    );
+    assert_eq!((put.mode, put.strength), (None, Some(40)));
     assert_eq!(to_value(put).unwrap(), json!({ "strength": 40 }));
 }
 

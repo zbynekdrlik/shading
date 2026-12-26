@@ -158,9 +158,6 @@ pub(super) async fn recall_preset(
                     step.skipped,
                 );
             };
-            // shading#90: a recall is a hand's change.
-            let keys = crate::grade::values::keys_of(&write);
-            state.grade.hand(&cam.id, keys, "a preset").await;
             match state.agg.forward_set(cam, &write).await {
                 Ok(relay_state) => {
                     let not_applied = relay_state

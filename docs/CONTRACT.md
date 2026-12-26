@@ -956,18 +956,18 @@ UseDomains=no
   - `GET /api/cameras/<id>/grade` -> `{mode: "off"|"propose"|"auto", look, strength: 0..100, status,
     onAir: true|false|null, corrector: true|false|null, advice?: "more-light"|"less-light"|"clipped", reading?,
     target?: {hue, saturation, brightness}, picture?, proposal?: [{key, from, to}], undo?: [...],
-    pausedBy?: [key], log: [{atMs, event, onAir, changes?}], faces?: "autofocus"|"own", face?}`. `faces` and `face`
+    log: [{atMs, event, onAir, changes?}], faces?: "autofocus"|"own", face?}`. `faces` and `face`
     as with the skin helper (since v0.2.49). `status`: `off`, `in-look`,
-    `correcting`, `proposal`, `at-limit`, `not-helping`, `paused`, `measuring`, `changing`,
+    `correcting`, `proposal`, `at-limit`, `not-helping`, `measuring`, `changing`,
     `no-picture`, `no-face`, `face-too-small`, `too-dark`, `overexposed`, `coloured-light`,
     `camera-offline`, `no-white-balance`, `write-failed`, `service-off`, `no-look`, `failed`. `key`:
     `kelvin`, `tint`, `contrast.adjust`, `contrast.pivot`, `hue`, `saturation`, `lumaMix`,
-    `<wheel>.<red|green|blue|luma>`; in `pausedBy` also `aperture`, `iso`, `shutter`, `codec`,
-    `color`. `event`: `step`, `applied`, `undone`, `restored`, `paused`, `resumed`, `set`, `failed`.
+    `<wheel>.<red|green|blue|luma>`, in a `hand` line also `codec`. `event`: `step`, `applied`, `undone`,
+    `restored`, `matched`, `hand`, `set`, `failed`.
     `onAir: null` = the tally cannot tell, and it is treated as on air.
     `picture` = `{black, middle, white, clippedBlack, clippedWhite, saturation, shadows, midtones,
     highlights}`. In `propose` the question is the demand, as with the skin helper.
-  - `PUT /api/cameras/<id>/grade {mode?, look?, strength?, resume?}` -> the same report.
+  - `PUT /api/cameras/<id>/grade {mode?, look?, strength?}` -> the same report.
   - `POST /api/cameras/<id>/grade/apply|undo|stop {"confirm": bool}` -> the same report. `apply` may
     carry `proposal` (the list that was on the screen); with another one now it is `nothing-to-do`. For a camera
     in program, or when the tally cannot tell that ANOTHER camera is, they need `confirm: true`. `stop`
@@ -983,10 +983,15 @@ UseDomains=no
     `maybe-on-air`, `nothing-to-do`, `not-written`, `no-reading`, `coloured-light`, `no-values`,
     `invalid-name`, `full`, `in-use`, `unknown-camera` (in a body), `too-large`; an unknown camera in
     the address is 404, a failed file write 500 `{"error": "write"}`.
-  - Every other write pauses `auto` on that camera: `PUT .../params`, a preset recall, the codec switch,
-    and any change of a value the service reads that is not its own (an f-number a zoom moved is no hand).
-    Since v0.2.58 a `PUT .../params` that only repeats the camera's `kelvin`, `tint`, `iso` or `shutter`
-    does not: while `auto` runs it is answered `{"ok": true}` and not sent to the relay.
+  - **Changed in v1.3.0:** nothing pauses `auto` any more (gone: status `paused`, `pausedBy`, `resume`, events
+    `paused` and `resumed`). After a change of `kelvin`, `tint`, `color` or the codec from anywhere else it logs
+    `hand`, measures afresh and goes on, so such a value does not last on a camera on `auto`; aperture, ISO and
+    shutter are never touched. Only `mode` or `stop` switches it off. As before, a `PUT .../params` that only
+    repeats the camera's `kelvin`, `tint`, `iso` or `shutter` is answered `{"ok": true}` and not sent to the relay
+    while `auto` runs.
+  - **New in v1.3.0:** all cameras on `auto` share one white balance: their look's own kelvin and tint plus one
+    common shift, which moves only when at least two of them see a face and all of those ask for the same side. A
+    camera that is alone on `auto` follows its own picture.
   - A camera on `auto` keeps its preview receiver running with no viewer, one picture per 900 ms.
   - The NEW file `bkshading-grade.json` lives beside `bkshading-presets.json` by the same rule
     (`--grade-file` moves it). For camera-box: one more file in the strih unit's state directory,

@@ -16,7 +16,6 @@ pub const MODES: [(GradeMode, &str, &str); 3] = [
 pub const MODE_LABEL: &str = "Automatické farby";
 pub const APPLY_TEXT: &str = "Použiť";
 pub const UNDO_TEXT: &str = "Vrátiť späť";
-pub const RESUME_TEXT: &str = "Pokračovať";
 pub const STOP_TEXT: &str = "Zastaviť a vrátiť vzhľad";
 pub const CONFIRM_TEXT: &str = "Áno, zapísať";
 pub const CANCEL_TEXT: &str = "Nie";
@@ -50,11 +49,12 @@ pub fn badge_text(badge: Option<&GradeBadge>) -> (&'static str, &'static str, St
         );
     };
     let title = format!("{MODE_LABEL}: {}", headline(b.mode, b.status));
-    match (b.mode, b.status) {
-        (_, GradeStatus::Paused) => ("Stojí", "waits", title),
-        (GradeMode::Auto, _) => ("Auto", "runs", title),
-        _ => ("Návrh", "runs", title),
-    }
+    let word = if b.mode == GradeMode::Auto {
+        "Auto"
+    } else {
+        "Návrh"
+    };
+    (word, "runs", title)
 }
 
 /// What it does now, one line.
@@ -67,7 +67,6 @@ pub fn headline(mode: GradeMode, status: GradeStatus) -> &'static str {
         S::Proposal => "Mám návrh.",
         S::AtLimit => "Ďalej už farby nemením.",
         S::NotHelping => "Úpravy nepomáhajú, prestal som.",
-        S::Paused => "Stojím: niekto zmenil kameru ručne.",
         S::Measuring => "Meriam obraz…",
         S::Changing => "Čakám: zmenilo sa svetlo alebo človek.",
         S::NoPicture => "Čakám: kamera nedáva obraz.",
@@ -103,20 +102,17 @@ pub fn explanation(report: &GradeReport) -> String {
         }
         S::Correcting => "Kamera nie je v programe, preto to spravím naraz.".into(),
         S::Proposal => format!("„{APPLY_TEXT}“ zapíše do kamery:"),
-        S::AtLimit => {
-            "Svetlo je priďaleko od vzhľadu. Skontroluj svetlo alebo nastav bielu ručne.".into()
-        }
+        S::AtLimit => "Svetlo je priďaleko od vzhľadu. Skontroluj svetlo na tvári.".into(),
         S::NotHelping => "Kamera reaguje inak, než čakám. Skúsim to znova, keď sa zmení svetlo \
                           alebo človek."
             .into(),
-        S::Paused => format!(
-            "Zmenené: {}. Nechávam to tak. „{RESUME_TEXT}“ ma znova zapne.",
-            paused_text(&report.paused_by)
-        ),
         S::Measuring => "Potrvá to pár sekúnd.".into(),
         S::Changing => "Počkám, kým sa obraz ustáli, aby som nemenil farby tam a späť.".into(),
         S::NoPicture => "Bez obrazu sa nedá merať. Nič nemením.".into(),
-        S::NoFace => "Farby ladím podľa pleti. Kým nevidím tvár, nič nemením.".into(),
+        S::NoFace => {
+            "Farby ladím podľa pleti. Kým nevidím tvár, držím len rovnakú bielu ako ostatné kamery."
+                .into()
+        }
         S::FaceTooSmall => "Pri bližšom zábere budem pokračovať. Zatiaľ nič nemením.".into(),
         S::TooDark => "Farba sa nedá odmerať. Zatiaľ nič nemením.".into(),
         S::Overexposed => "Farba sa nedá odmerať. Zatiaľ nič nemením.".into(),
@@ -193,26 +189,6 @@ pub fn change_lines(changes: &[GradeChange]) -> Vec<String> {
         .collect()
 }
 
-/// What a hand changed.
-fn paused_text(keys: &[String]) -> String {
-    let mut names: Vec<&str> = Vec::new();
-    for key in keys {
-        let name = match key.as_str() {
-            "kelvin" => "Kelvin",
-            "tint" => "tint",
-            "aperture" => "clona",
-            "iso" => "ISO",
-            "shutter" => "uzávierka",
-            "codec" => "formát záznamu",
-            _ => "farby",
-        };
-        if !names.contains(&name) {
-            names.push(name);
-        }
-    }
-    names.join(", ")
-}
-
 /// A line of the log after its time.
 pub fn log_text(line: &GradeLogLine) -> String {
     let changes = change_lines(&line.changes).join("; ");
@@ -222,15 +198,15 @@ pub fn log_text(line: &GradeLogLine) -> String {
         GradeEvent::Undone => format!("Vrátené späť. {changes}"),
         GradeEvent::Matched => format!("Zladené podľa tabuľky farieb. {changes}"),
         GradeEvent::Restored => format!("Vrátený vzhľad. {changes}"),
-        GradeEvent::Paused => "Zastavený: niekto zmenil kameru ručne.".into(),
-        GradeEvent::Resumed => "Pokračuje.".into(),
+        GradeEvent::Hand if line.changes.is_empty() => "Niekto zmenil kameru ručne.".into(),
+        GradeEvent::Hand => format!("Niekto zmenil kameru ručne, meriam znova. {changes}"),
         GradeEvent::Set => "Zmenené nastavenie automatiky.".into(),
         GradeEvent::Failed => format!("Kamera neprijala: {changes}"),
         GradeEvent::Unknown => "Neznáma udalosť, obnov stránku.".into(),
     };
     // A write in program is worth seeing at a glance.
     match line.on_air {
-        _ if line.changes.is_empty() => what,
+        _ if line.changes.is_empty() || line.event == GradeEvent::Hand => what,
         Some(false) => what,
         Some(true) => format!("{what} (v programe)"),
         None => format!("{what} (možno v programe)"),
@@ -289,7 +265,7 @@ mod tests {
         .unwrap()
     }
 
-    const ALL: [GradeStatus; 21] = {
+    const ALL: [GradeStatus; 20] = {
         use GradeStatus as S;
         [
             S::InLook,
@@ -297,7 +273,6 @@ mod tests {
             S::Proposal,
             S::AtLimit,
             S::NotHelping,
-            S::Paused,
             S::Measuring,
             S::Changing,
             S::NoPicture,
@@ -334,18 +309,6 @@ mod tests {
         assert!(explanation(&r).starts_with("Kamera je v programe"));
         r.on_air = None;
         assert!(explanation(&r).starts_with("Neviem, či je kamera v programe"));
-    }
-
-    #[test]
-    fn a_pause_names_what_a_hand_changed() {
-        let mut r = report(GradeMode::Auto, GradeStatus::Paused);
-        r.paused_by = ["kelvin", "gamma.red", "gain.blue", "aperture"]
-            .map(String::from)
-            .to_vec();
-        assert_eq!(
-            explanation(&r),
-            "Zmenené: Kelvin, farby, clona. Nechávam to tak. „Pokračovať“ ma znova zapne."
-        );
     }
 
     #[test]
@@ -391,19 +354,22 @@ mod tests {
             "Farba pleti: Kelvin 4500 → 4550 (možno v programe)"
         );
         assert_eq!(
-            log_text(&line(GradeEvent::Resumed, None, vec![])),
-            "Pokračuje."
+            log_text(&line(
+                GradeEvent::Hand,
+                None,
+                vec![change("kelvin", 4700.0, 6000.0)]
+            )),
+            "Niekto zmenil kameru ručne, meriam znova. Farba pleti: Kelvin 4700 → 6000"
         );
     }
 
     #[test]
-    fn the_card_shows_the_mode_and_a_stop() {
+    fn the_card_shows_the_mode() {
         let badge = |mode, status| badge_text(Some(&GradeBadge { mode, status })).0;
         assert_eq!(badge_text(None).0, "Pleť");
         assert_eq!(badge(GradeMode::Off, GradeStatus::Off), "Pleť");
         assert_eq!(badge(GradeMode::Propose, GradeStatus::Proposal), "Návrh");
         assert_eq!(badge(GradeMode::Auto, GradeStatus::NoFace), "Auto");
-        assert_eq!(badge(GradeMode::Auto, GradeStatus::Paused), "Stojí");
     }
 
     #[test]

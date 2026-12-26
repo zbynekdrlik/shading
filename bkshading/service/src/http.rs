@@ -652,16 +652,13 @@ async fn cameras(State(state): State<AppState>) -> Json<Aggregate> {
 
 async fn set_params(
     State(state): State<AppState>,
-    peer: Option<ConnectInfo<std::net::SocketAddr>>,
     Path(id): Path<String>,
     Json(req): Json<SetRequest>,
 ) -> Response {
     let Some(cam) = state.config.cameras.iter().find(|c| c.id == id) else {
         return (StatusCode::NOT_FOUND, format!("no camera '{id}'")).into_response();
     };
-    // shading#90: a write of this route is a hand's change, unless it changes nothing.
-    let by = peer.map_or_else(|| "unknown".to_string(), |ConnectInfo(a)| a.to_string());
-    if !crate::grade::run::hand_set(&state, &id, &req, &by).await {
+    if !crate::grade::run::worth_sending(&state, &id, &req) {
         return Json(serde_json::json!({ "ok": true })).into_response();
     }
     match state.agg.forward_set(cam, &req).await {

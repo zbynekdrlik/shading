@@ -46,8 +46,6 @@ pub(super) async fn raw_codec(
         return Json(RawCodecAnswer::refused(refusal)).into_response();
     }
     tracing::info!(id = %cam.id, client, "switch to Blackmagic RAW asked for");
-    let keys = vec![crate::grade::values::CODEC.to_string()];
-    state.grade.hand(&cam.id, keys, &client).await;
     let mut answer = state.agg.forward_raw_codec(cam).await;
     if let Some(relay_state) = answer.state.take() {
         state.agg.publish_update(&state.live_tx, cam, *relay_state);

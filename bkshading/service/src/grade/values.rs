@@ -1,5 +1,5 @@
 //! A camera's settings by name (shading#90): the values the grader moves, and beside them the
-//! exposure and the codec, which it only watches for a hand's change.
+//! exposure and the codec, which it only reads.
 
 use std::collections::BTreeMap;
 
@@ -227,9 +227,6 @@ pub fn request(changes: &[GradeChange]) -> SetRequest {
 pub struct Known {
     pub now: Values,
     pub sent: Values,
-    /// So many more looks may find an f-number that a zoom has moved.
-    #[serde(skip)]
-    pub zoom: u8,
     /// So many more looks take everything over, see [`Known::start`].
     #[serde(skip)]
     pub learn: u8,
@@ -238,11 +235,6 @@ pub struct Known {
 /// The relay may read the camera only every 10 s and the service asks it every 2, so the service's
 /// view may be almost this many looks old.
 const LEARN_LOOKS: u8 = 15;
-
-/// The relay reads the f-number before the focal length, so the one of the old zoom can come with
-/// the new focal length. The relay may read again only 10 s later, and a
-/// look is once a second and at every own write.
-const ZOOM_LOOKS: u8 = 30;
 
 impl Known {
     /// For a grader that somebody has just switched on: whatever the camera has is the beginning.
@@ -260,42 +252,32 @@ impl Known {
         self.learn > 0 && self.sent.iter().next().is_none()
     }
 
-    /// Compares what the camera reports with what it should have. The keys somebody else changed;
-    /// everything explained by the last write, by a zoom, or read for the first time, is taken over.
-    pub fn foreign(&mut self, reported: &Values) -> Vec<String> {
+    /// Compares what the camera reports with what it should have, and takes it over. Gives what
+    /// somebody else changed of the values the grader works with; what the last write explains, or
+    /// what is read for the first time, is none. The exposure is a person's and never counts.
+    pub fn foreign(&mut self, reported: &Values) -> Vec<GradeChange> {
         let mut foreign = Vec::new();
-        let focal = self.now.get(FOCAL).zip(reported.get(FOCAL));
-        self.zoom = if focal.is_some_and(|(a, b)| !same(FOCAL, a, b)) {
-            ZOOM_LOOKS
-        } else {
-            self.zoom.saturating_sub(1)
-        };
         let learning = self.learning();
         self.learn = self.learn.saturating_sub(1);
-        // The focal length was not read this time: the f-number is judged with the next one.
-        let unsure = self.now.get(FOCAL).is_some() && reported.get(FOCAL).is_none();
         for (key, v) in reported.iter() {
+            if [APERTURE, FOCAL, ISO, SHUTTER].contains(&key) {
+                continue;
+            }
             let known = self.now.get(key);
             if known.is_some_and(|k| same(key, k, v)) {
                 continue;
             }
-            if key == APERTURE && unsure {
-                continue;
-            }
             let ours = self.sent.get(key).is_some_and(|s| landed(key, s, v));
-            // A lens's f-number may move with its zoom.
-            let zoomed = key == FOCAL || (key == APERTURE && self.zoom > 0);
-            if known.is_none() || learning || ours || zoomed {
-                self.now.set(key, v);
-            } else {
-                foreign.push(key.to_string());
+            if let Some(from) = known.filter(|_| !learning && !ours) {
+                foreign.push(change(key, from, v));
             }
+            self.now.set(key, v);
         }
         foreign
     }
 }
 
-/// The keys a write from outside the grader touches, for the pause it causes.
+/// The keys a write from outside the grader touches.
 pub fn keys_of(req: &SetRequest) -> Vec<String> {
     let mut keys: Vec<&str> = Vec::new();
     let mut add = |on: bool, key: &'static str| {
