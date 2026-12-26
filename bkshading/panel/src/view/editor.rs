@@ -1,6 +1,8 @@
 //! The editor over the picture on the page `/view` (shading#82), after vswitcher's mockup
 //! `shading-view-v3`: a click on a field opens its settings beside it.
 
+use std::sync::Arc;
+
 use bkshading_proto::view::{FalseColor, ViewCommand, ViewState, DIVISIONS};
 use leptos::prelude::*;
 
@@ -41,31 +43,34 @@ pub fn Fields(editor: Editor, #[prop(into)] bare: Signal<bool>) -> impl IntoView
     }
 }
 
-/// One choice. `active` = the confirmed layout has it.
+/// One choice. `active` = the confirmed layout has it. Both closures own what they need: they can run
+/// once more when the settings are gone, and a `StoredValue` of the settings is gone with them (#124).
 fn choice(
     editor: Editor,
     label: impl IntoView + 'static,
-    command: impl Fn(Place) -> ViewCommand + Copy + Send + Sync + 'static,
-    active: impl Fn(&ViewState, Place) -> bool + Copy + Send + Sync + 'static,
+    command: impl Fn(Place) -> ViewCommand + Clone + Send + Sync + 'static,
+    active: impl Fn(&ViewState, Place) -> bool + Clone + Send + Sync + 'static,
 ) -> impl IntoView {
     let is_active = move || {
         let state = editor.state.read();
         let place = editor.chosen.get();
         state.as_ref().zip(place).is_some_and(|(s, p)| active(s, p))
     };
+    let pressed = is_active.clone();
+    let asked = command.clone();
     let is_busy = move || {
         let place = editor.chosen.get();
         let busy = editor.busy.read();
-        place.is_some_and(|p| busy.as_ref() == Some(&command(p)))
+        place.is_some_and(|p| busy.as_ref() == Some(&asked(p)))
     };
     view! {
         <button
             type="button"
-            aria-pressed=move || is_active().to_string()
+            aria-pressed=move || pressed().to_string()
             aria-busy=move || is_busy().to_string()
             aria-disabled=move || editor.busy.with(Option::is_some).to_string()
             on:click=move |_| {
-                if let Some(place) = editor.chosen.get_untracked().filter(|_| !untrack(is_active)) {
+                if let Some(place) = editor.chosen.get_untracked().filter(|_| !untrack(&is_active)) {
                     editor.send(place, command(place));
                 }
             }
@@ -124,7 +129,8 @@ fn sources(editor: Editor) -> impl IntoView {
             <For each=move || offered.get() key=|button| button.clone() let:button>
                 {
                     let (id, name, dark) = button;
-                    let id = StoredValue::new(id);
+                    let id: Arc<str> = id.into();
+                    let own = id.clone();
                     let label = view! {
                         <span class:view-dark=dark title=dark.then_some("bez signálu")>{name}</span>
                     };
@@ -134,11 +140,11 @@ fn sources(editor: Editor) -> impl IntoView {
                         move |place| ViewCommand::Field {
                             area: place.area,
                             field: place.field,
-                            source: id.get_value(),
+                            source: own.to_string(),
                         },
                         move |state, place| {
                             let source = field_of(state, place).and_then(|f| f.source.as_ref());
-                            source.is_some_and(|s| id.with_value(|id| id == s))
+                            source.is_some_and(|s| **s == *id)
                         },
                     )
                 }
