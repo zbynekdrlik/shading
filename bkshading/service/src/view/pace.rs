@@ -24,6 +24,8 @@ const FIRST: Duration = Duration::from_millis(400);
 /// What the whole stream takes when nothing else is set (`bkshading-picture --bit-rate`). Only to
 /// guess whether a line that was measured carries it.
 const WHOLE: f64 = 60e6;
+/// Pictures that arrive so much further apart than they were sent had to wait for the line.
+const APART: f64 = 1.1;
 /// A stream may take so much of what the line carried.
 const SHARE: f64 = 0.9;
 /// Late [`OFTEN`] times within this: the line does not carry this step, whatever was measured. Less
@@ -60,6 +62,15 @@ struct Sent {
     at: Instant,
 }
 
+/// What arrived while it waits: the first of these pictures and the last one, when they were sent
+/// and answered, and the bytes in between.
+#[derive(Debug, Clone, Copy)]
+struct Drained {
+    sent: (Instant, Instant),
+    answered: (Instant, Instant),
+    bytes: usize,
+}
+
 /// One viewer's line.
 #[derive(Debug)]
 pub struct Pace {
@@ -71,8 +82,7 @@ pub struct Pace {
     /// Since the way was empty.
     quickest: Option<Duration>,
     waits: bool,
-    /// The first answer while it waits, the last one, and the bytes in between.
-    drained: Option<(Instant, Instant, usize)>,
+    drained: Option<Drained>,
     /// The last times it was late, at this step.
     late: VecDeque<Instant>,
     /// When this step began.
@@ -124,10 +134,19 @@ impl Pace {
         };
         if self.waits {
             let bytes: usize = self.on_way.range(..=at).map(|sent| sent.bytes).sum();
+            let sent = self.on_way[at].at;
             self.drained = Some(match self.drained {
                 // it says when the line began, not how long this one took
-                None => (now, now, 0),
-                Some((first, _, before)) => (first, now, before + bytes),
+                None => Drained {
+                    sent: (sent, sent),
+                    answered: (now, now),
+                    bytes: 0,
+                },
+                Some(before) => Drained {
+                    sent: (before.sent.0, sent),
+                    answered: (before.answered.0, now),
+                    bytes: before.bytes + bytes,
+                },
             });
         }
         let took = now - self.on_way[at].at;
@@ -169,13 +188,23 @@ impl Pace {
         Now::Send
     }
 
-    /// The largest step the line carried while it was emptied: it was busy all that time.
+    /// The largest step the line carried while it was emptied, when that shows it at all: a line that
+    /// is too narrow brings the pictures further apart than they were sent. Otherwise only the way was
+    /// longer, and the bytes say how much was sent and not how much there is room for.
     fn carried(&self) -> usize {
-        let Some((first, last, bytes)) = self.drained else {
+        let Some(Drained {
+            sent,
+            answered,
+            bytes,
+        }) = self.drained
+        else {
             return 0;
         };
-        // nearly at once: it was held up, not narrow
-        let line = bytes as f64 * 8.0 / (last - first).as_secs_f64().max(0.001);
+        let took = answered.1 - answered.0;
+        if took <= (sent.1 - sent.0).mul_f64(APART) {
+            return 0;
+        }
+        let line = bytes as f64 * 8.0 / took.as_secs_f64().max(0.001);
         let fits = |step: &Option<u32>| step.map_or(WHOLE, f64::from) <= line * SHARE;
         match bytes {
             0 => 0,
