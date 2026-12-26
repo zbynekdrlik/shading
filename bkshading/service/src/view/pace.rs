@@ -221,6 +221,8 @@ mod tests {
         now: Instant,
         /// When the line is free again.
         free: Instant,
+        /// The way takes so much longer just now, for all pictures alike.
+        longer: Duration,
         on_way: VecDeque<(u64, Instant)>,
         number: u64,
         /// How long each picture took, and how many were due.
@@ -237,6 +239,7 @@ mod tests {
                 pace,
                 now,
                 free: now,
+                longer: Duration::ZERO,
                 on_way: VecDeque::new(),
                 number: 0,
                 took: Vec::new(),
@@ -262,7 +265,9 @@ mod tests {
                 let bits = f64::from(STEPS[self.pace.step()].unwrap_or(60_000_000)) / 30.0;
                 self.number += 1;
                 self.free = self.free.max(self.now) + Duration::from_secs_f64(bits / line);
-                let arrives = self.free + Duration::from_millis(24);
+                let arrives = self.free + Duration::from_millis(24) + self.longer;
+                let before = self.on_way.back().map_or(arrives, |(_, at)| *at);
+                let arrives = arrives.max(before);
                 self.took.push(arrives - self.now);
                 self.on_way.push_back((self.number, arrives));
                 self.pace.sent(self.number, (bits / 8.0) as usize, self.now);
@@ -351,6 +356,26 @@ mod tests {
         // it carries 24 Mbit/s, and that is what it has nearly all the time
         let good = steps[10..].iter().filter(|step| **step == 1).count();
         assert!(good >= 70, "{good} of 80: {steps:?}");
+    }
+
+    /// The pictures then arrive as far apart as they were sent, which says how much is sent and not
+    /// how much the line carries.
+    #[test]
+    fn a_way_that_is_longer_for_a_moment_does_not_make_the_line_narrow() {
+        for (carries, step) in [(500e6, 0), (30e6, 1)] {
+            let mut line = Line::new();
+            line.run(carries, 60);
+            let mut steps = Vec::new();
+            for _ in 0..85 {
+                line.longer = Duration::from_millis(200);
+                line.run(carries, 1);
+                line.longer = Duration::ZERO;
+                line.run(carries, 6);
+                steps.push(line.pace.step());
+            }
+            let good = steps.iter().filter(|at| **at == step).count();
+            assert!(good >= 75, "{carries}: {good} of 85: {steps:?}");
+        }
     }
 
     #[test]
