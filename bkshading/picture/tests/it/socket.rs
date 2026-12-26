@@ -6,19 +6,18 @@ use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use bkshading_picture::message::{Codec, Message, PictureHead, State, MAX_MESSAGE};
+use bkshading_picture::raw::{Answer, RawHead, MAX_MESSAGE};
 use bkshading_picture::reader::{connect, Messages};
 use bkshading_picture::server::Server;
 use tokio::io::AsyncWriteExt;
+use wstack_view::message::State;
 
-const HEAD: PictureHead = PictureHead {
-    key: true,
-    codec: Codec::H264,
-    width: 64,
-    height: 64,
+/// Of three megabytes, which is more than any buffer of the socket holds.
+const HEAD: RawHead = RawHead {
+    width: 1024,
+    height: 768,
     number: 1,
     grid_ns: 2,
-    encoded_ns: 3,
 };
 
 fn place() -> (tempfile::TempDir, PathBuf) {
@@ -49,35 +48,28 @@ async fn messages_come_whole_and_in_order_and_a_wish_goes_back() {
     assert_eq!(mode & 0o777, 0o660, "for the user and the group only");
     let program = std::thread::spawn(move || {
         let client = server.accept().unwrap();
-        assert!(!client.take_key_wish());
-        assert_eq!(client.rate(), None);
-        client.send(&Message::Status(State::Live, ""));
-        until(|| client.take_key_wish());
-        assert!(!client.take_key_wish(), "it is asked for once");
-        until(|| client.rate() == Some(16_000_000));
-        // larger than any buffer of the socket
-        let large = vec![7; 3 << 20];
-        client.send(&Message::Picture(HEAD, &large));
-        client.send(&Message::Status(State::NoWriter, "gone"));
+        assert!(!client.take_wish());
+        client.send(&Answer::Status(State::Live, ""));
+        until(|| client.take_wish());
+        assert!(!client.take_wish(), "it is asked for once");
+        let large = vec![7; HEAD.pixels()];
+        client.send(&Answer::Picture(HEAD, &large));
+        client.send(&Answer::Status(State::NoWriter, "gone"));
         until(|| client.gone());
     });
     let (mut messages, mut asks) = connect(&socket).await.unwrap();
     let first = within(messages.next()).await.unwrap();
-    assert_eq!(
-        Message::decode(&first),
-        Ok(Message::Status(State::Live, ""))
-    );
-    asks.key().await.unwrap();
-    asks.rate(16_000_000).await.unwrap();
+    assert_eq!(Answer::decode(&first), Ok(Answer::Status(State::Live, "")));
+    asks.picture().await.unwrap();
     let second = within(messages.next()).await.unwrap();
-    let Ok(Message::Picture(head, stream)) = Message::decode(&second) else {
+    let Ok(Answer::Picture(head, stream)) = Answer::decode(&second) else {
         panic!("a picture");
     };
-    assert_eq!((head, stream.len()), (HEAD, 3 << 20));
+    assert_eq!((head, stream.len()), (HEAD, HEAD.pixels()));
     let third = within(messages.next()).await.unwrap();
     assert_eq!(
-        Message::decode(&third),
-        Ok(Message::Status(State::NoWriter, "gone"))
+        Answer::decode(&third),
+        Ok(Answer::Status(State::NoWriter, "gone"))
     );
     drop((messages, asks));
     program.join().unwrap();
@@ -90,7 +82,7 @@ async fn a_wait_that_is_given_up_loses_nothing() {
     let listener = tokio::net::UnixListener::bind(&socket).unwrap();
     let (mut messages, _asks) = connect(&socket).await.unwrap();
     let (mut program, _) = listener.accept().await.unwrap();
-    let body = Message::Picture(HEAD, &[5; 100]).encode();
+    let body = Answer::Picture(HEAD, &[5; 100]).encode();
     let bytes = [&(body.len() as u32).to_le_bytes()[..], &body].concat();
     for part in bytes.chunks(50) {
         program.write_all(part).await.unwrap();
@@ -113,11 +105,9 @@ async fn refused(bytes: &[u8]) -> ErrorKind {
 }
 
 #[tokio::test]
-async fn what_is_no_message_ends_the_connection() {
+async fn what_is_too_long_or_cut_off_ends_the_connection() {
     let long = (MAX_MESSAGE as u32 + 1).to_le_bytes();
     assert_eq!(refused(&long).await, ErrorKind::InvalidData);
-    let other_release = [2, 0, 0, 0, 2, 200];
-    assert_eq!(refused(&other_release).await, ErrorKind::InvalidData);
     assert_eq!(
         refused(&[9, 0, 0, 0, 1]).await,
         ErrorKind::UnexpectedEof,
@@ -147,10 +137,10 @@ fn a_service_that_takes_nothing_is_let_go() {
     let client = server.accept().unwrap();
     let start = Instant::now();
     while !client.gone() {
-        client.send(&Message::Picture(HEAD, &[0; 1 << 20]));
+        client.send(&Answer::Picture(HEAD, &[0; 1 << 20]));
         assert!(start.elapsed() < Duration::from_secs(20), "it holds on");
     }
     let _still_there = silent;
-    client.send(&Message::Status(State::Live, ""));
+    client.send(&Answer::Status(State::Live, ""));
     assert!(client.gone(), "for good");
 }

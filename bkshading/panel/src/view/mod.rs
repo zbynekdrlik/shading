@@ -1,17 +1,18 @@
 //! The page `/view` (shading#82): the picture vswitcher draws for shading, in a window of its own.
-//! It shares only the code with the panel: no store, no `/ws`, no beat. The picture is `player`'s;
-//! the editor of its layout (`editor`, `layout_io`) works also without one.
+//! It shares only the code with the panel: no store, no `/ws`, no beat. The picture is
+//! `wstack_view`'s; the editor of its layout (`editor`, `layout_io`) works also without one.
 
 mod editor;
 mod layout_io;
-mod player;
-mod webcodecs;
 
 use leptos::ev;
 use leptos::html::Canvas;
 use leptos::prelude::*;
 
-use crate::behave::view::{Decoder, Numbers};
+use wstack_view::page::{Player, Shown};
+use wstack_view::rules::{Decoder, Numbers};
+
+use crate::behave::view::notice;
 use crate::store::net::fetch_within;
 use editor::{failure, Fields, Settings};
 use layout_io::Editor;
@@ -19,23 +20,8 @@ use layout_io::Editor;
 /// Where the page is.
 pub const PATH: &str = "/view";
 
-/// What the page shows beside the picture.
-#[derive(Clone, Copy)]
-pub struct Shown {
-    pub secure: bool,
-    pub notice: RwSignal<Option<(&'static str, &'static str)>>,
-    /// The program's own words to the notice, technical.
-    pub detail: RwSignal<String>,
-    /// The size of the last picture drawn.
-    pub picture: RwSignal<Option<(u32, u32)>>,
-    pub stream: RwSignal<String>,
-    pub decoder: RwSignal<Decoder>,
-    /// The numbers are open; they are not counted for nobody.
-    pub open: RwSignal<bool>,
-    pub numbers: RwSignal<Option<Numbers>>,
-    pub lost: RwSignal<u64>,
-    pub clock_error: RwSignal<Option<f64>>,
-}
+/// Where the service has the picture.
+const PICTURE_PATH: &str = "/api/view/ws";
 
 /// Whether this address is the view's.
 pub fn is_here() -> bool {
@@ -55,37 +41,33 @@ fn ms(value: Option<f64>) -> String {
 
 #[component]
 pub fn ViewPage() -> impl IntoView {
-    let window = web_sys::window();
     // `/view?stats` opens with the numbers
-    let search = window
-        .as_ref()
-        .and_then(|w| w.location().search().ok())
-        .unwrap_or_default();
-    let shown = Shown {
-        secure: window.is_some_and(|w| w.is_secure_context()),
-        notice: RwSignal::new(None),
-        detail: RwSignal::new(String::new()),
-        picture: RwSignal::new(None),
-        stream: RwSignal::new(String::new()),
-        decoder: RwSignal::new(Decoder::None),
-        open: RwSignal::new(search == "?stats"),
-        numbers: RwSignal::new(None),
-        lost: RwSignal::new(0),
-        clock_error: RwSignal::new(None),
-    };
+    let search = web_sys::window().and_then(|w| w.location().search().ok());
+    let open = RwSignal::new(search.as_deref() == Some("?stats"));
+    let shown = RwSignal::new(Shown::default());
+    let why = Memo::new(move |_| shown.with(|s| s.why.map(notice)));
+    let size = Memo::new(move |_| {
+        let stream = shown.with(|s| s.stream.as_ref().map(|s| (s.width, s.height)));
+        stream.map(|(width, height)| (u32::from(width), u32::from(height)))
+    });
     let canvas = NodeRef::<Canvas>::new();
-    canvas.on_load(move |canvas| player::start(canvas, shown));
+    // it plays for as long as the page lives
+    let player = StoredValue::new_local(None);
+    canvas.on_load(move |canvas| {
+        let tell = move |now: &Shown| shown.set(now.clone());
+        player.set_value(Some(Player::new(canvas, PICTURE_PATH, tell)));
+    });
     let editor = Editor::start();
     // the picture's own rectangle in the window, which can have another shape
     let ratio = Memo::new(move |_| {
-        let size = shown.picture.get().or_else(|| {
+        let ratio = size.get().or_else(|| {
             let state = editor.state.read();
             state.as_ref().map(|s| (s.layout.width, s.layout.height))
         });
-        size.map(|(width, height)| format!("--ratio:{}", f64::from(width) / f64::from(height)))
+        ratio.map(|(width, height)| format!("--ratio:{}", f64::from(width) / f64::from(height)))
     });
-    let no_picture = Signal::derive(move || shown.notice.with(Option::is_some));
-    let toggle = move || shown.open.update(|open| *open = !*open);
+    let no_picture = Signal::derive(move || why.get().is_some());
+    let toggle = move || open.update(|open| *open = !*open);
     window_event_listener(ev::keydown, move |e| {
         if e.key().eq_ignore_ascii_case("i") && !e.ctrl_key() && !e.meta_key() && !e.repeat() {
             toggle();
@@ -95,9 +77,7 @@ pub fn ViewPage() -> impl IntoView {
         }
     });
     let of = move |f: fn(&Numbers) -> String| {
-        shown
-            .numbers
-            .with(|n| n.as_ref().map_or("–".to_string(), f))
+        shown.with(|s| s.numbers.as_ref().map_or("–".to_string(), f))
     };
     view! {
         <main class="view" class:view-off=no_picture class:view-laid=move || editor.state.with(Option::is_some)>
@@ -105,15 +85,15 @@ pub fn ViewPage() -> impl IntoView {
             <div class="view-picture" class:view-bare=no_picture style=move || ratio.get() data-testid="view-fields">
                 <Fields editor=editor bare=no_picture />
             </div>
-            <Show when=move || shown.notice.with(Option::is_some)>
+            <Show when=move || no_picture.get()>
                 <p
                     class="view-notice"
                     role="status"
                     data-testid="view-notice"
-                    data-why=move || shown.notice.get().map(|n| n.0)
-                    title=move || shown.detail.get()
+                    data-why=move || why.get().map(|n| n.0)
+                    title=move || shown.with(|s| s.detail.clone())
                 >
-                    {move || shown.notice.get().map(|n| n.1)}
+                    {move || why.get().map(|n| n.1)}
                 </p>
             </Show>
             <button
@@ -121,19 +101,19 @@ pub fn ViewPage() -> impl IntoView {
                 class="view-info"
                 data-testid="view-info"
                 title="Údaje o obraze (kláves I)"
-                aria-expanded=move || shown.open.get().to_string()
+                aria-expanded=move || open.get().to_string()
                 on:click=move |_| toggle()
             >
                 "i"
             </button>
-            <Show when=move || shown.open.get()>
+            <Show when=move || open.get()>
                 <dl class="view-stats" data-testid="view-stats">
                     <dt>"Oneskorenie"</dt>
                     <dd data-testid="view-delay">
-                        {move || ms(shown.numbers.with(|n| n.as_ref()?.delay.map(|d| d.0)))}
+                        {move || ms(shown.with(|s| s.numbers.as_ref()?.delay.map(|d| d.0)))}
                     </dd>
                     <dt>"najdlhšie za 3 s"</dt>
-                    <dd>{move || ms(shown.numbers.with(|n| n.as_ref()?.delay.map(|d| d.1)))}</dd>
+                    <dd>{move || ms(shown.with(|s| s.numbers.as_ref()?.delay.map(|d| d.1)))}</dd>
                     <dt>"strižňa"</dt>
                     <dd>{move || of(|n| ms(Some(n.card_ms)))}</dd>
                     <dt>"cesta"</dt>
@@ -141,22 +121,25 @@ pub fn ViewPage() -> impl IntoView {
                     <dt>"dekódovanie"</dt>
                     <dd>{move || of(|n| ms(Some(n.decode_ms)))}</dd>
                     <dt>"presnosť hodín"</dt>
-                    <dd>{move || format!("± {}", ms(shown.clock_error.get()))}</dd>
+                    <dd>{move || format!("± {}", ms(shown.with(|s| s.clock_error_ms)))}</dd>
                     <dt>"Stratené snímky"</dt>
-                    <dd data-testid="view-lost">{move || shown.lost.get()}</dd>
+                    <dd data-testid="view-lost">{move || shown.with(|s| s.lost)}</dd>
                     <dt>"Snímky za sekundu"</dt>
                     <dd data-testid="view-rate">{move || of(|n| format!("{:.1}", n.per_second))}</dd>
                     <dt>"Dátový tok"</dt>
                     <dd>{move || of(|n| format!("{:.1} Mbit/s", n.mbit))}</dd>
                     <dt>"Obraz"</dt>
-                    <dd data-testid="view-stream">{move || shown.stream.get()}</dd>
+                    <dd data-testid="view-stream">{move || shown.with(|s| {
+                            let stream = s.stream.as_ref();
+                            stream.map(|s| format!("{}×{} · {}", s.width, s.height, s.codec))
+                        })}</dd>
                     <dt>"Dekodér"</dt>
                     <dd data-testid="view-decoder">
-                        {move || match shown.decoder.get() {
-                            Decoder::None => "–",
-                            Decoder::Hardware => "grafická karta",
-                            Decoder::Software => "procesor (softvér)",
-                            Decoder::Unsupported => "žiadny",
+                        {move || match shown.with(|s| s.decoder) {
+                            None => "–",
+                            Some(Decoder::Hardware) => "grafická karta",
+                            Some(Decoder::Software) => "procesor (softvér)",
+                            Some(Decoder::None) => "žiadny",
                         }}
                     </dd>
                     <dt>"Verzia"</dt>

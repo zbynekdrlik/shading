@@ -15,8 +15,8 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 # The wire types the service speaks (serde only, WASM-safe): one set of types, no JS mirror.
 bkshading-proto = { path = "../proto" }
-# The messages of the picture on the page /view (shading#82), the same ones the service sends.
-bkshading-picture = { path = "../picture" }
+# The picture on the page /view (shading#82, #126), by the same tag as in the service.
+wstack-view = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.11.0", features = ["page"] }
 
 leptos = { version = "0.7.8", features = ["csr"] }
 

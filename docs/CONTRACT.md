@@ -1080,6 +1080,9 @@ UseDomains=no
     (`<address>/api/v1/ws`, client name `shading`), connected only while a page is open and the service
     is on. It passes on only the commands `divide`, `field` and `false-color` for the view `shading`,
     with checked values: no page reaches another command of vswitcher.
+  - **Since v1.3.1 (shading#126)** the picture's way is the shared part `wstack-view`; its bytes are the same,
+    so a program, a service and an open page of v1.2.0 or newer go on with each other. A page that is hidden for
+    ten seconds lets go of the picture, and takes it again when it is seen.
   - A browser decodes the picture only on a secure page, so `/view` needs the `[tls]` name; at the bare
     IP it says that https is needed. The layout can be changed there too.
 

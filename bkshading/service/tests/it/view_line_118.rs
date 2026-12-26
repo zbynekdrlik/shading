@@ -8,13 +8,13 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use bkshading::view::{self, VswitcherConfig};
-use bkshading_picture::message::{Ask, Codec, Message, PictureHead, State};
-use bkshading_picture::server::Server;
-use bkshading_picture::unix_ns;
 use futures::{SinkExt, StreamExt};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::tungstenite::Message as Frame;
+use wstack_view::message::{Ask, Codec, Message, PictureHead, State};
+use wstack_view::socket::Server;
+use wstack_view::unix_ns;
 
 /// The bytes of a picture at 60 Mbit/s, thirty a second.
 const WHOLE: usize = 250_000;
@@ -24,7 +24,7 @@ const SMALL: usize = 16_000_000 / 8 / 30;
 /// The program's end of one socket: thirty pictures a second in the bit rate it is asked for, a key picture
 /// first and when one is asked for.
 fn program(socket: &Path) {
-    let server = Server::bind(socket).unwrap();
+    let server = Server::bind(socket, None).unwrap();
     std::thread::spawn(move || loop {
         let client = server.accept().unwrap();
         client.send(&Message::Status(State::Live, ""));

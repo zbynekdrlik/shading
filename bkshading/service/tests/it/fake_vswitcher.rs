@@ -283,7 +283,7 @@ async fn say(fake: &Fake, socket: &mut WebSocket, message: Value) -> Result<(), 
     if fake.lock().mode == Mode::Silent {
         return Ok(());
     }
-    let sent = socket.send(Message::Text(message.to_string())).await;
+    let sent = socket.send(Message::Text(message.to_string().into())).await;
     sent.map_err(|_| Gone)
 }
 
@@ -315,7 +315,7 @@ async fn session(fake: &Fake, mut socket: WebSocket) -> Result<(), Gone> {
                 if silent {
                     heard = Instant::now();
                 } else {
-                    socket.send(Message::Ping(Vec::new())).await.map_err(|_| Gone)?;
+                    socket.send(Message::Ping(Default::default())).await.map_err(|_| Gone)?;
                 }
             }
             message = socket.recv() => {

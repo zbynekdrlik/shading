@@ -1207,7 +1207,8 @@ dcontroller#294 readiness: "which cameras of this event cannot be shaded?".
    NOTE: a python static webui test CANNOT catch a CSS/JS runtime bug — the M1 review found an
    author `.block-preview{display:flex}` beating the UA `[hidden]` rule (params-only block still
    showed its preview); that needs a real Playwright E2E against a running service (M2).
-2. axum 0.7 routes are `:id`, not `{id}`. clippy `-D warnings` traps (a never-read struct field
+2. axum 0.8 routes are `{id}` and `{*path}`, and an extractor in an `Option` works for few types: take
+   `Result<ConnectInfo<_>, ExtensionRejection>`. clippy `-D warnings` traps (a never-read struct field
    fails `dead_code`; and since Rust 1.98, `chunks_exact(N)` with a CONSTANT N is a clippy-deny lint — use index math or
    `slice::as_chunks::<N>().0`; the main crate was fixed in dev `052da4c5d`;
    `Option::map_or(<bool literal>, |x| …)` trips `unnecessary_map_or` (clippy `style`, stable

@@ -16,9 +16,10 @@ use bkshading::preview::store::wall_clock_ms;
 use bkshading::preview::switcher_source::SwitcherSource;
 use bkshading::preview::wall::Wall;
 use bkshading::view::{self, VswitcherConfig};
-use bkshading_picture::message::{Message, RawHead, State};
+use bkshading_picture::raw::{Answer as Told, RawHead};
 use bkshading_picture::server::{Client, Server};
 use serde_json::{json, Value};
+use wstack_view::message::State;
 
 use crate::fake_vswitcher::Fake;
 
@@ -65,7 +66,7 @@ fn picture(number: u64) -> (RawHead, Vec<u8>) {
         width: width as u16,
         height: height as u16,
         number,
-        grid_ns: bkshading_picture::unix_ns(),
+        grid_ns: wstack_view::unix_ns(),
     };
     (head, pixels)
 }
@@ -96,10 +97,10 @@ impl Program {
         std::thread::spawn(move || {
             let mut number = 0;
             while !client.gone() {
-                if client.take_key_wish() {
+                if client.take_wish() {
                     number += 1;
                     let (head, pixels) = picture(number);
-                    client.send(&Message::Raw(head, &pixels));
+                    client.send(&Told::Picture(head, &pixels));
                 }
                 std::thread::sleep(Duration::from_millis(2));
             }
@@ -291,25 +292,25 @@ async fn without_the_switchers_picture_the_cameras_come_over_ndi_and_back_by_the
     let shared = Arc::new(AtomicBool::new(true));
     let connecting = async {
         let client = program.accept().await;
-        let (to, shared) = (client.clone(), shared.clone());
-        let answering = std::thread::spawn(move || {
+        let shared = shared.clone();
+        std::thread::spawn(move || {
             let mut number = 0;
             while shared.load(Ordering::Relaxed) {
-                if to.take_key_wish() {
+                if client.take_wish() {
                     number += 1;
                     let (head, pixels) = picture(number);
-                    to.send(&Message::Raw(head, &pixels));
+                    client.send(&Told::Picture(head, &pixels));
                 }
                 std::thread::sleep(Duration::from_millis(2));
             }
-        });
-        (client, answering)
+            client
+        })
     };
-    let ((client, answering), (camera, _)) = tokio::join!(connecting, asking);
+    let (answering, (camera, _)) = tokio::join!(connecting, asking);
     // OBS cuts again: the program says that nobody writes the share, and has no picture after that
     shared.store(false, Ordering::Relaxed);
-    answering.join().unwrap();
-    client.send(&Message::Status(State::NoWriter, "no share"));
+    let client = answering.join().unwrap();
+    client.send(&Told::Status(State::NoWriter, "no share"));
     frame(camera, |f| size(f) == STUB).await;
 }
 
@@ -343,11 +344,11 @@ async fn a_program_that_starts_again_brings_the_picture_back_each_time() {
             let client = program.accept().await;
             // the connection ends with its last clone, after one picture
             std::thread::spawn(move || {
-                while !client.take_key_wish() {
+                while !client.take_wish() {
                     std::thread::sleep(Duration::from_millis(2));
                 }
                 let (head, pixels) = picture(1);
-                client.send(&Message::Raw(head, &pixels));
+                client.send(&Told::Picture(head, &pixels));
             });
         };
         (_, (camera, _)) = tokio::join!(connecting, frame(camera, |f| size(f) == FIELD));
@@ -365,14 +366,14 @@ async fn an_old_picture_is_not_given() {
         let client = program.accept().await;
         std::thread::spawn(move || {
             for number in 1..=2 {
-                while !client.take_key_wish() {
+                while !client.take_wish() {
                     std::thread::sleep(Duration::from_millis(2));
                 }
                 let (mut head, pixels) = picture(number);
                 if number == 1 {
                     head.grid_ns -= 900_000_000;
                 }
-                client.send(&Message::Raw(head, &pixels));
+                client.send(&Told::Picture(head, &pixels));
             }
             std::thread::sleep(Duration::from_secs(1));
         });

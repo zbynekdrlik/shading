@@ -23,7 +23,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{timeout, timeout_at, Instant};
 use tokio_tungstenite::tungstenite::Message as Text;
 
-use super::{while_wanted, Counted, Rest, DEAD};
+use super::{while_wanted, Counted, Rest};
 use crate::power::ServicePower;
 use crate::preview::wall::{Places, Wall};
 
@@ -40,6 +40,8 @@ const VIEW: &str = "shading";
 const SILENCE: Duration = Duration::from_secs(3);
 /// How often a page hears that the service lives.
 const ALIVE: Duration = Duration::from_secs(1);
+/// A page that takes nothing for so long is gone.
+const DEAD: Duration = Duration::from_secs(10);
 /// Commands on their way to vswitcher. There is one operator with one mouse.
 const MOST_ORDERS: usize = 8;
 
@@ -463,7 +465,7 @@ async fn serve(hub: &Hub, mut socket: WebSocket) {
             },
         };
         let text = json!(message).to_string();
-        match timeout(DEAD, socket.send(Frame::Text(text))).await {
+        match timeout(DEAD, socket.send(Frame::Text(text.into()))).await {
             Ok(Ok(())) => {}
             _ => return,
         }

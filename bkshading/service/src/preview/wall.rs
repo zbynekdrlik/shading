@@ -11,11 +11,11 @@ use std::collections::HashMap;
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use bkshading_picture::message::{Message, RawHead};
-use bkshading_picture::unix_ns;
+use bkshading_picture::raw::{self, RawHead};
 use bkshading_proto::view::{Layout, Signal, Source};
 use bytes::Bytes;
 use tokio::sync::{watch, Notify};
+use wstack_view::unix_ns;
 
 use crate::preview::frame::RawFrame;
 
@@ -222,7 +222,7 @@ impl Wall {
         self.wish.notified().await;
     }
 
-    /// A picture came: a whole [`Message::Raw`] with this head.
+    /// A picture came: a whole [`raw::Answer::Picture`] with this head.
     pub(crate) fn show(&self, head: RawHead, message: Bytes) {
         let mut inner = self.lock();
         inner.count += 1;
@@ -264,7 +264,7 @@ impl Wall {
 
 /// The part of the picture at `place`; both are of one size, see [`Wall::next`].
 fn cut(message: &[u8], width: usize, place: Place) -> RawFrame {
-    let Ok(Message::Raw(_, pixels)) = Message::decode(message) else {
+    let Ok(raw::Answer::Picture(_, pixels)) = raw::Answer::decode(message) else {
         unreachable!("only `show` puts one here, and its caller has decoded it");
     };
     let (x, across) = (place.x as usize, place.width as usize);

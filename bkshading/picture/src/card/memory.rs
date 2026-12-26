@@ -1,9 +1,8 @@
 //! Memory that the CPU and the card share, and the commands for the queue that copies.
 
 use anyhow::{Context, Result};
-use card_share::vulkan::ash::vk;
-
-use super::Gpu;
+use wstack_view::card::card_share::vulkan::ash::vk;
+use wstack_view::card::Gpu;
 
 pub(super) fn commands(gpu: &Gpu) -> Result<vk::CommandBuffer> {
     let pool = vk::CommandPoolCreateInfo::default()

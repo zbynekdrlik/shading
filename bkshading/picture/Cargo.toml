@@ -3,7 +3,7 @@ name = "bkshading-picture"
 version.workspace = true
 edition = "2021"
 authors = ["zbynekdrlik"]
-description = "The shading picture from the graphics card to the service: the wire format, its two ends, and the program that encodes (shading#82)"
+description = "The program at the graphics card: the shading picture through wstack-view, and the previews raw (shading#82, #109)"
 license = "MIT"
 repository = "https://github.com/zbynekdrlik/shading"
 
@@ -26,25 +26,22 @@ required-features = ["card"]
 test = false
 
 [features]
-# The graphics card, through vstack's crates. Never a default: the service and the panel use only
-# the wire format, and they build on machines without Vulkan.
-card = ["dep:anyhow", "dep:card-encode", "dep:card-share", "dep:clap", "dep:tracing", "dep:tracing-subscriber"]
+# The graphics card. Never a default: the service uses only the previews' messages, and it builds on
+# machines without Vulkan.
+card = ["dep:anyhow", "dep:clap", "dep:tracing", "dep:tracing-subscriber", "wstack-view/card"]
 
 [dependencies]
 anyhow = { version = "1", optional = true }
 clap = { version = "4", features = ["derive"], optional = true }
 tracing = { version = "0.1", optional = true }
 tracing-subscriber = { version = "0.3", features = ["env-filter"], optional = true }
+# The live picture (shading#126). All parts of wstack move together, by its tag; vstack comes with it.
+wstack-view = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.11.0" }
 
-# The two ends of the unix socket. The panel (wasm32) and the Windows service take the format alone.
+# The two ends of the previews' socket. The Windows service takes the messages alone.
 [target.'cfg(unix)'.dependencies]
 bytes = "1"
 tokio = { version = "1", features = ["io-util", "net"] }
-
-# All crates of vstack move together, by its tag.
-[target.'cfg(target_os = "linux")'.dependencies]
-card-encode = { git = "https://github.com/zbynekdrlik/vstack", tag = "v2.0.0", features = ["vulkan"], optional = true }
-card-share = { git = "https://github.com/zbynekdrlik/vstack", tag = "v2.0.0", features = ["vulkan"], optional = true }
 
 [dev-dependencies]
 tempfile = "3"

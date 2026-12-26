@@ -7,7 +7,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use bkshading_picture::message::{Message, RawHead};
+use bkshading_picture::raw::{Answer as Told, RawHead};
 use bkshading_picture::server::Server;
 use serde_json::{json, Value};
 
@@ -86,15 +86,15 @@ async fn the_switchers_pictures_do_not_pile_up_in_the_program() {
             let pixels = vec![90; usize::from(SIZE.0) * usize::from(SIZE.1) * 4];
             let mut number = 0;
             while !client.gone() {
-                if client.take_key_wish() {
+                if client.take_wish() {
                     number += 1;
                     let head = RawHead {
                         width: SIZE.0,
                         height: SIZE.1,
                         number,
-                        grid_ns: bkshading_picture::unix_ns(),
+                        grid_ns: wstack_view::unix_ns(),
                     };
-                    client.send(&Message::Raw(head, &pixels));
+                    client.send(&Told::Picture(head, &pixels));
                 }
                 std::thread::sleep(Duration::from_millis(2));
             }

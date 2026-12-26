@@ -10,11 +10,11 @@ use std::time::{Duration, Instant};
 
 use bkshading::power::ServicePower;
 use bkshading::view::{self, VswitcherConfig};
-use bkshading_picture::message::{Ask, Codec, Message, PictureHead, State};
-use bkshading_picture::server::{Client, Server};
 use bkshading_proto::rig::PowerState;
 use futures::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::Message as Frame;
+use wstack_view::message::{Ask, Codec, Message, PictureHead, State};
+use wstack_view::socket::{Client, Server};
 
 const LIMIT: Duration = Duration::from_secs(20);
 
@@ -126,7 +126,7 @@ impl Page {
 #[tokio::test]
 async fn the_program_works_only_while_a_page_is_open() {
     let place = Place::new();
-    let server = Arc::new(Server::bind(&place.socket).unwrap());
+    let server = Arc::new(Server::bind(&place.socket, None).unwrap());
     let url = place.service(Default::default()).await;
     let connecting = accept(&server);
     tokio::pin!(connecting);
@@ -172,7 +172,7 @@ async fn a_page_is_told_what_is_wrong_and_goes_on_by_itself() {
     let mut page = Page::open(&url).await;
     page.state(State::NoProgram).await;
 
-    let server = Arc::new(Server::bind(&place.socket).unwrap());
+    let server = Arc::new(Server::bind(&place.socket, None).unwrap());
     let program = accept(&server).await;
     program.send(&Message::Status(State::NoWriter, "no share"));
     page.state(State::NoWriter).await;
@@ -189,7 +189,7 @@ async fn a_page_is_told_what_is_wrong_and_goes_on_by_itself() {
 #[tokio::test]
 async fn a_service_that_is_off_lets_the_card_alone() {
     let place = Place::new();
-    let server = Arc::new(Server::bind(&place.socket).unwrap());
+    let server = Arc::new(Server::bind(&place.socket, None).unwrap());
     let file = place.dir.path().join("state.json");
     let power = Arc::new(ServicePower::open(Some(file)));
     let url = place.service(power.clone()).await;
@@ -197,7 +197,7 @@ async fn a_service_that_is_off_lets_the_card_alone() {
     let program = accept(&server).await;
     power.change(PowerState::Off, |_| ()).unwrap();
     until("the program is let go", || program.gone()).await;
-    page.state(State::ServiceOff).await;
+    page.state(State::Off).await;
     power.change(PowerState::On, |_| ()).unwrap();
     accept(&server).await;
     page.state(State::Starting).await;
@@ -210,7 +210,7 @@ async fn a_slow_page_goes_on_at_a_key_picture_and_holds_up_nobody() {
     // the slow page is behind after a few; all have to go before the service gives it up (10 s)
     const COUNT: u64 = 100;
     let place = Place::new();
-    let server = Arc::new(Server::bind(&place.socket).unwrap());
+    let server = Arc::new(Server::bind(&place.socket, None).unwrap());
     let url = place.service(Default::default()).await;
     let mut slow = Page::open(&url).await;
     let mut quick = Page::open(&url).await;
@@ -248,7 +248,7 @@ async fn a_slow_page_goes_on_at_a_key_picture_and_holds_up_nobody() {
 #[tokio::test]
 async fn a_page_learns_the_service_clock_and_can_ask_for_a_key_picture() {
     let place = Place::new();
-    let server = Arc::new(Server::bind(&place.socket).unwrap());
+    let server = Arc::new(Server::bind(&place.socket, None).unwrap());
     let url = place.service(Default::default()).await;
     let mut page = Page::open(&url).await;
     let program = accept(&server).await;
@@ -322,7 +322,7 @@ impl Service {
 async fn without_the_config_key_there_is_no_view() {
     let place = Place::new();
     // the program listens, and the service without the key does not touch it
-    let server = Arc::new(Server::bind(&place.socket).unwrap());
+    let server = Arc::new(Server::bind(&place.socket, None).unwrap());
     let service = Service::start(&place, "").await;
     assert_eq!(service.get(view::VIEW_WS_URL).await.0, 404);
     let url = format!("ws://{}{}", service.1, view::VIEW_WS_URL);

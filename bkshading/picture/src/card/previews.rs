@@ -7,15 +7,22 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
-use card_share::vulkan::{ash::vk, CardPictures};
-use card_share::{Event, Picture, PixelFormat, Reconnecting, ShareName, ShareReader, ShareSpec};
+use wstack_view::card::card_share::vulkan::{ash::vk, CardError, CardPictures};
+use wstack_view::card::card_share::{
+    Event, Picture, PixelFormat, Reconnecting, ShareName, ShareReader, ShareSpec,
+};
+use wstack_view::card::Gpu;
+use wstack_view::message::State;
+use wstack_view::unix_ns;
 
 use super::memory::{commands, Buffer};
-use super::serve::{unless_lost, Refusal, AGAIN, DRAWN_WITHIN};
-use super::Gpu;
-use crate::message::{Message, RawHead, State};
+use crate::raw::{Answer, RawHead, HEAD, MAX_MESSAGE};
 use crate::server::{Client, Server};
-use crate::unix_ns;
+
+/// From a share that went, or cannot be taken, to the next attempt.
+const AGAIN: Duration = Duration::from_millis(500);
+/// How long the card may still draw a picture that was offered; after it the one before is taken.
+const DRAWN_WITHIN: Duration = Duration::from_millis(15);
 
 /// How soon a question is seen when no picture wakes this up. Small beside a preview's third of a
 /// second.
@@ -57,7 +64,7 @@ fn give(gpu: &Gpu, commands: vk::CommandBuffer, name: &ShareName, client: &Clien
                 Some(why) => tracing::warn!(?state, "previews: {why}"),
                 None => tracing::info!(?state, "previews"),
             }
-            client.send(&Message::Status(state, why.as_deref().unwrap_or_default()));
+            client.send(&Answer::Status(state, why.as_deref().unwrap_or_default()));
             said = Some((state, why));
         }
     };
@@ -91,7 +98,7 @@ fn give(gpu: &Gpu, commands: vk::CommandBuffer, name: &ShareName, client: &Clien
                 say(State::NoWriter, Some(why.to_string()));
             }
         }
-        asked |= client.take_key_wish();
+        asked |= client.take_wish();
         if let (true, Some(copier), Some(reader)) = (asked, &mut copier, share.reader()) {
             if copier.give(reader, client)? {
                 asked = false;
@@ -100,6 +107,24 @@ fn give(gpu: &Gpu, commands: vk::CommandBuffer, name: &ShareName, client: &Clien
         }
     }
     Ok(given)
+}
+
+/// Why a share is not taken.
+enum Refusal {
+    /// This share or this moment: another attempt may succeed.
+    Now(String),
+    /// The card is not usable any more.
+    Fatal(anyhow::Error),
+}
+
+fn unless_lost(e: CardError) -> Refusal {
+    match e {
+        CardError::Vulkan {
+            result: vk::Result::ERROR_DEVICE_LOST,
+            ..
+        } => Refusal::Fatal(anyhow!("the graphics card is lost: {e}")),
+        e => Refusal::Now(e.to_string()),
+    }
 }
 
 /// One writer's pictures, and the way of one into memory.
@@ -130,7 +155,7 @@ impl<'a> Copier<'a> {
             number: 0,
             grid_ns: 0,
         };
-        if head.pixels() + crate::message::RAW_HEAD > crate::message::MAX_MESSAGE {
+        if head.pixels() + HEAD > MAX_MESSAGE {
             return Err(Refusal::Now("too large".into()));
         }
         let made = || -> Result<_> {
@@ -173,7 +198,7 @@ impl<'a> Copier<'a> {
         }
         self.head.number = picture.number;
         self.head.grid_ns = picture.grid_ns;
-        client.send(&Message::Raw(self.head, self.memory.read()));
+        client.send(&Answer::Picture(self.head, self.memory.read()));
         Ok(true)
     }
 
