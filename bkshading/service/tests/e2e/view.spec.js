@@ -224,6 +224,10 @@ test("gives up a connection that is never answered", async ({ page }) => {
     mute.close();
   }
   film.assertPlays();
-  // the browser's own line about the connection that was given up, and nothing else
-  expect(gate.problems).toEqual([expect.stringContaining("closed before the connection is established")]);
+  // the browser's own lines about the connection that was given up and about the page's question why
+  // (a GET of the same address, which is no WebSocket: 400), and nothing else
+  expect(gate.problems).toEqual([
+    expect.stringContaining("closed before the connection is established"),
+    expect.stringMatching(/^error: Failed to load resource: .* 400 /),
+  ]);
 });

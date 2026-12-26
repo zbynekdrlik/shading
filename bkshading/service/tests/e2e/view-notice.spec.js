@@ -40,10 +40,13 @@ test("says that the service has no picture to give, and the panel is as before",
   const gate = consoleGate(page);
   await page.goto("/view");
   await expect(page.getByTestId("view-notice")).toHaveAttribute("data-why", "not-set-up");
-  // the browser itself writes the refused sockets into the console, and nothing else may be there
+  // the browser itself writes the refused sockets into the console, and the page's question why (a GET
+  // of the picture's address), and nothing else may be there
   expect(gate.problems.length).toBeGreaterThan(0);
   for (const problem of gate.problems) {
-    expect(problem).toMatch(/^error: WebSocket connection to '.*\/api\/view\/(ws|layout)' failed: .* 404$/);
+    expect(problem).toMatch(
+      /^error: (WebSocket connection to '.*\/api\/view\/(ws|layout)' failed: .* 404$|Failed to load resource: .* 404 )/
+    );
   }
   const panel = await page.context().newPage();
   const panelGate = consoleGate(panel);
