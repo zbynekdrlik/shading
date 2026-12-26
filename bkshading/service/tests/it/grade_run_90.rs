@@ -536,9 +536,7 @@ async fn a_hand_change_from_anywhere_does_not_stop_it() {
                 rig.call("PUT", path, json!({ "kelvin": 4300 })).await;
             }
             _ => {
-                let mut camera = rig.relay.state.lock().unwrap();
-                camera.color.as_mut().unwrap().active = Some(false);
-                drop(camera);
+                rig.relay.state.lock().unwrap().color = camera(4500, false).color;
                 rig.poll().await;
             }
         };
