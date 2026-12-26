@@ -407,6 +407,23 @@ mod tests {
         }
     }
 
+    /// As it is when something is lost on the way: for a second it gives a few megabits, and then all
+    /// is as before.
+    #[test]
+    fn a_line_that_is_narrow_for_a_second_is_not_a_narrow_line() {
+        for (carries, step) in [(500e6, 0), (30e6, 1)] {
+            let mut line = Line::new();
+            line.run(carries, 60);
+            let mut steps = Vec::new();
+            for _ in 0..40 {
+                line.run(carries / 100.0 + 5e6, 1).run(carries, 20);
+                steps.push(line.pace.step());
+            }
+            let good = steps.iter().filter(|at| **at == step).count();
+            assert!(good >= 35, "{carries}: {good} of 40: {steps:?}");
+        }
+    }
+
     #[test]
     fn a_page_that_never_answers_is_served_as_before() {
         let mut now = Instant::now();
