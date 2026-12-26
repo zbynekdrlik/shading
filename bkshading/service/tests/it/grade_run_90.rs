@@ -199,12 +199,17 @@ const TALLY: &str = "[tally]\nurl = \"http://127.0.0.1:9/state\"\n";
 
 impl Rig {
     async fn new(kelvin: i64, raw: bool, extra: &str, grader: Grader) -> Rig {
+        Rig::beside("127.0.0.1:9", kelvin, raw, extra, grader).await
+    }
+
+    /// With the relay of camera 2 at `second`.
+    async fn beside(second: &str, kelvin: i64, raw: bool, extra: &str, grader: Grader) -> Rig {
         let (relay, address) = Relay::serve(kelvin, raw).await;
         let toml = format!(
             "bind = \"127.0.0.1:0\"\n{extra}[[camera]]\nid = \"cam1\"\nlabel = \"Cam 1\"\n\
              transport = \"cambox-relay\"\naddress = \"{address}\"\nndi_preview = \"X\"\n\
              [[camera]]\nid = \"cam2\"\nlabel = \"Cam 2\"\ntransport = \"cambox-relay\"\n\
-             address = \"127.0.0.1:9\"\n"
+             address = \"{second}\"\nndi_preview = \"Y\"\n"
         );
         let config = Arc::new(ServiceConfig::from_toml_str(&toml).unwrap());
         let registry = RelayRegistry::new();
@@ -315,8 +320,11 @@ impl Rig {
 
     /// This rig's face in the picture of `now`.
     fn see(&self) {
-        self.state.previews.put("cam1", vec![1], self.now);
-        let skin = self.skin;
+        self.see_on("cam1", self.skin);
+    }
+
+    fn see_on(&self, id: &str, skin: SkinReading) {
+        self.state.previews.put(id, vec![1], self.now);
         let face = Face {
             x: 100.0,
             y: 100.0,
@@ -335,7 +343,7 @@ impl Rig {
             highlights: None,
         };
         let watch = self.state.previews.skin();
-        watch.look_with("cam1", self.now, |_| Seen {
+        watch.look_with(id, self.now, |_| Seen {
             faces: Ok(vec![face]),
             skin: Ok(skin),
             face: Some((face, true)),
@@ -360,12 +368,37 @@ impl Rig {
         }
     }
 
+    async fn auto_on_both(&self) {
+        for id in ["cam1", "cam2"] {
+            let path = format!("/api/cameras/{id}/grade");
+            let (status, v) = self.call("PUT", &path, json!({ "mode": "auto" })).await;
+            assert!(status == 200 && v.get("error").is_none(), "{v}");
+        }
+    }
+
+    /// `seconds` in which camera 2 sees `other`.
+    async fn run_both(&mut self, seconds: u64, other: SkinReading) {
+        let second = self.state.config.cameras[1].clone();
+        for _ in 0..seconds {
+            self.run(1).await;
+            self.see_on("cam2", other);
+            tick(&self.state, &second, self.now).await;
+        }
+    }
+
     fn in_program(&self, pgm: u64) {
         self.state.agg.set_tally(Some(TallyState {
             pgm,
             pvw: 0,
             obs_connected: true,
         }));
+    }
+}
+
+fn skin(hue: f64, saturation: f64) -> SkinReading {
+    SkinReading {
+        color: SkinColor { hue, saturation },
+        brightness: 0.58,
     }
 }
 
@@ -460,50 +493,90 @@ async fn a_power_cycle_does_not_pause_it() {
     assert!(rig.report().await.paused_by.is_empty());
 }
 
+/// The owner, 26.12.2026: "when I have it on auto, I want it on auto".
 #[tokio::test]
-async fn a_hand_change_from_anywhere_pauses_it_until_somebody_resumes() {
-    // At the camera itself, on the panel or a Stream Deck, by a preset, and the codec switch.
+async fn a_hand_change_from_anywhere_does_not_stop_it() {
+    // At the camera itself, on the panel or a Stream Deck, and the codec switch.
     for way in ["body", "iris", "panel", "codec"] {
         let mut rig = Rig::new(4500, true, TALLY, Grader::default()).await;
         rig.set(json!({ "mode": "auto" })).await;
         rig.run(30).await;
         assert!(rig.relay.written() > 0);
-        let expected = match way {
+        match way {
             "body" => {
-                rig.relay.state.lock().unwrap().params.kelvin = Some(6000);
+                rig.relay.turn_kelvin(6000);
                 rig.poll().await;
-                "kelvin"
             }
             "iris" => {
                 rig.relay.state.lock().unwrap().params.aperture_av = Some(5.0);
                 rig.poll().await;
-                "aperture"
             }
             "panel" => {
                 let path = "/api/cameras/cam1/params";
-                rig.call("PUT", path, json!({ "iso": 400 })).await;
-                "iso"
+                rig.call("PUT", path, json!({ "kelvin": 4300 })).await;
             }
             _ => {
                 rig.in_program(2);
                 rig.call("POST", "/api/cameras/cam1/raw-codec", Value::Null)
                     .await;
-                "codec"
             }
         };
         let count = rig.relay.written();
         rig.run(60).await;
-        assert_eq!(rig.relay.written(), count, "{way}: paused");
+        assert!(rig.relay.written() > count, "{way}: it goes on by itself");
         let report = rig.report().await;
-        assert_eq!(report.status, GradeStatus::Paused, "{way}");
-        assert_eq!(report.paused_by, [expected]);
         assert_eq!(report.mode, GradeMode::Auto);
-
-        rig.set(json!({ "resume": true })).await;
-        rig.run(60).await;
-        assert!(rig.relay.written() > count, "{way}: resumed");
-        assert!(rig.report().await.paused_by.is_empty());
+        let log = serde_json::to_value(&report.log).unwrap();
+        assert!(!log.to_string().contains("paused"), "{way}: {log}");
     }
+}
+
+/// The owner, 26.12.2026: "every camera has another white balance". On one man at one white the
+/// skin read differently on each camera, and each walked to its own kelvin.
+#[tokio::test]
+async fn cameras_on_automatic_keep_one_white_when_their_skins_disagree() {
+    let (second, address) = Relay::serve(4800, true).await;
+    let mut rig = Rig::beside(&address, 4800, true, "", Grader::default()).await;
+    // Camera 1 sees a pale skin and wants a warmer picture, camera 2 a strong one.
+    let strong = skin(124.3, 0.30);
+    rig.skin = skin(124.3, 0.14);
+    rig.auto_on_both().await;
+    rig.run_both(240, strong).await;
+    assert_eq!(
+        (rig.relay.kelvin(), second.kelvin()),
+        (Some(4800), Some(4800))
+    );
+}
+
+/// The light of the hall changed: every camera sees it, and all go together.
+#[tokio::test]
+async fn cameras_on_automatic_follow_a_light_they_all_see() {
+    let (second, address) = Relay::serve(4800, true).await;
+    let mut rig = Rig::beside(&address, 4800, true, "", Grader::default()).await;
+    rig.skin = skin(124.3, 0.14);
+    rig.auto_on_both().await;
+    rig.run_both(240, skin(124.3, 0.16)).await;
+    let kelvin = rig.relay.kelvin().unwrap();
+    assert!(kelvin > 5000, "{kelvin}");
+    assert_eq!(second.kelvin(), Some(kelvin));
+}
+
+/// A camera that sees nobody, or somebody it alone sees, keeps the white of the others.
+#[tokio::test]
+async fn one_camera_alone_does_not_move_the_white_of_all() {
+    let (second, address) = Relay::serve(5200, true).await;
+    let mut rig = Rig::beside(&address, 4800, true, "", Grader::default()).await;
+    rig.skin = skin(124.3, 0.14);
+    rig.auto_on_both().await;
+    for _ in 0..240 {
+        rig.run(1).await;
+        rig.state.previews.put("cam2", vec![1], rig.now);
+        tick(&rig.state, &rig.state.config.cameras[1], rig.now).await;
+    }
+    assert_eq!(
+        (rig.relay.kelvin(), second.kelvin()),
+        (Some(4800), Some(4800))
+    );
 }
 
 /// The rig test's shading load writes every camera's current kelvin, over and over.
