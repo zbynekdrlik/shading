@@ -5,13 +5,13 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
-use card_share::vulkan::{ash::vk, CardWriter, Plane};
-use card_share::{PixelFormat, ShareName, ShareSpec, MIN_SLOTS};
+use wstack_view::card::card_share::vulkan::{ash::vk, CardWriter, Plane};
+use wstack_view::card::card_share::{PixelFormat, ShareName, ShareSpec, MIN_SLOTS};
+use wstack_view::card::Gpu;
+use wstack_view::unix_ns;
 
 use super::memory::{commands, Buffer};
-use super::Gpu;
 use crate::pattern::{bars, panel, shift, GRAINS, PANEL, PANEL_AT, PERIOD};
-use crate::unix_ns;
 
 /// Far more than one drawing takes: past it the card hangs.
 const HUNG: Duration = Duration::from_secs(5);

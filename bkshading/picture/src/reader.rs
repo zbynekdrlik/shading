@@ -1,4 +1,5 @@
-//! The service's end of the socket.
+//! The service's end of the previews' socket. It reads the messages of the other ones too, for a
+//! measurement (`examples/film.rs`).
 
 use std::io::{Error, ErrorKind, Result};
 use std::path::Path;
@@ -8,7 +9,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::UnixStream;
 
-use crate::message::{Ask, Message, WireError, MAX_MESSAGE};
+use crate::raw::{ASK, MAX_MESSAGE};
 
 /// Connects to the program, which starts to work with it. Dropping both ends stops it.
 pub async fn connect(socket: &Path) -> Result<(Messages, Asks)> {
@@ -25,8 +26,8 @@ pub struct Messages {
 }
 
 impl Messages {
-    /// The next message, whole and checked; [`Message::decode`] reads it. An error ends the
-    /// connection, also [`ErrorKind::UnexpectedEof`] when the program went. Can be cancelled
+    /// The next message, whole; [`Answer::decode`](crate::raw::Answer::decode) reads it. An error ends
+    /// the connection, also [`ErrorKind::UnexpectedEof`] when the program went. Can be cancelled
     /// without losing anything.
     pub async fn next(&mut self) -> Result<Bytes> {
         loop {
@@ -44,18 +45,16 @@ impl Messages {
             return Ok(None);
         };
         let length = u32::from_le_bytes(*length) as usize;
-        let bad = |e: WireError| Error::new(ErrorKind::InvalidData, e);
         if length > MAX_MESSAGE {
-            return Err(bad(WireError::TooLong(length)));
+            let why = format!("a message of {length} bytes, at most {MAX_MESSAGE} are taken");
+            return Err(Error::new(ErrorKind::InvalidData, why));
         }
         if self.buffer.len() < 4 + length {
             self.buffer.reserve(4 + length - self.buffer.len());
             return Ok(None);
         }
         self.buffer.advance(4);
-        let message = self.buffer.split_to(length).freeze();
-        Message::decode(&message).map_err(bad)?;
-        Ok(Some(message))
+        Ok(Some(self.buffer.split_to(length).freeze()))
     }
 }
 
@@ -64,13 +63,8 @@ impl Messages {
 pub struct Asks(OwnedWriteHalf);
 
 impl Asks {
-    /// A picture to start at, as soon as the program lets one through.
-    pub async fn key(&mut self) -> Result<()> {
-        self.0.write_all(&Ask::Key.encode()).await
-    }
-
-    /// So many bits a second from the next picture on, at most what the program makes there.
-    pub async fn rate(&mut self, bits: u32) -> Result<()> {
-        self.0.write_all(&Ask::Rate(bits).encode()).await
+    /// The next picture; on the other sockets one that a decoder can start at.
+    pub async fn picture(&mut self) -> Result<()> {
+        self.0.write_all(&[ASK]).await
     }
 }

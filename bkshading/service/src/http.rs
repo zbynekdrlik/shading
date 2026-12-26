@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use axum::{
     extract::{
+        rejection::ExtensionRejection,
         ws::{Message, WebSocket, WebSocketUpgrade},
         ConnectInfo, Path, Query, State,
     },
@@ -119,42 +120,42 @@ pub fn router(state: AppState) -> Router {
         .route("/api/status", get(rig_status))
         .route("/api/state", put(put_state))
         .route("/api/cameras", get(cameras))
-        .route("/api/cameras/:id/params", put(set_params))
-        .route("/api/cameras/:id/raw-codec", post(color::raw_codec))
-        .route("/api/cameras/:id/ble/pair", post(ble_pair))
-        .route("/api/cameras/:id/ble/pin", post(ble_pin))
-        .route("/api/cameras/:id/ble/cancel", post(ble_cancel))
-        .route("/api/cameras/:id/ble/scan", post(ble_scan))
-        .route("/api/cameras/:id/ble/name", put(ble_name))
-        .route("/api/cameras/:id/transport", put(set_transport))
-        .route("/api/cameras/:id/preview.jpg", get(preview_jpg))
-        .route("/api/cameras/:id/skin", get(skin::get_skin))
+        .route("/api/cameras/{id}/params", put(set_params))
+        .route("/api/cameras/{id}/raw-codec", post(color::raw_codec))
+        .route("/api/cameras/{id}/ble/pair", post(ble_pair))
+        .route("/api/cameras/{id}/ble/pin", post(ble_pin))
+        .route("/api/cameras/{id}/ble/cancel", post(ble_cancel))
+        .route("/api/cameras/{id}/ble/scan", post(ble_scan))
+        .route("/api/cameras/{id}/ble/name", put(ble_name))
+        .route("/api/cameras/{id}/transport", put(set_transport))
+        .route("/api/cameras/{id}/preview.jpg", get(preview_jpg))
+        .route("/api/cameras/{id}/skin", get(skin::get_skin))
         .route(
             "/api/skin/reference",
             put(skin::put_reference).delete(skin::delete_reference),
         )
         .route("/api/grade", get(grade::badges))
         .route(
-            "/api/cameras/:id/grade",
+            "/api/cameras/{id}/grade",
             get(grade::get_grade).put(grade::put_grade),
         )
-        .route("/api/cameras/:id/grade/:press", post(grade::press))
-        .route("/api/cameras/:id/chart", get(chart::get_chart))
-        .route("/api/cameras/:id/chart.jpg", get(chart::chart_jpg))
-        .route("/api/cameras/:id/chart/:press", post(chart::press))
+        .route("/api/cameras/{id}/grade/{press}", post(grade::press))
+        .route("/api/cameras/{id}/chart", get(chart::get_chart))
+        .route("/api/cameras/{id}/chart.jpg", get(chart::chart_jpg))
+        .route("/api/cameras/{id}/chart/{press}", post(chart::press))
         .route("/api/looks", get(grade::get_looks))
         .route(
-            "/api/looks/:name",
+            "/api/looks/{name}",
             put(grade::put_look).delete(grade::delete_look),
         )
         .route("/api/preview/viewer", post(presence::preview_viewer))
         .route("/api/panels", get(presence::get_panels))
         .route("/api/presets", get(presets::get_presets))
         .route(
-            "/api/presets/:name",
+            "/api/presets/{name}",
             put(presets::save_preset).delete(presets::delete_preset),
         )
-        .route("/api/presets/:name/recall", post(presets::recall_preset))
+        .route("/api/presets/{name}/recall", post(presets::recall_preset))
         .route(
             SETTINGS_URL,
             get(settings::get_settings).put(settings::put_settings),
@@ -172,9 +173,9 @@ pub fn router(state: AppState) -> Router {
         // shading#16's switch: the panel moved from /next/ to /.
         .route("/next", get(to_panel))
         .route("/next/", get(to_panel))
-        .route("/next/*path", get(to_panel))
+        .route("/next/{*path}", get(to_panel))
         // The panel's files, and the page for a client-side address.
-        .route("/*path", get(panel_path))
+        .route("/{*path}", get(panel_path))
         .with_state(state)
 }
 
@@ -389,7 +390,7 @@ async fn ws_upgrade(State(state): State<AppState>, ws: WebSocketUpgrade) -> Resp
 /// Sends one push message; false when the client is gone or the message did not serialize.
 async fn ws_send(socket: &mut WebSocket, msg: &ServerMsg) -> bool {
     match serde_json::to_string(msg) {
-        Ok(text) => socket.send(Message::Text(text)).await.is_ok(),
+        Ok(text) => socket.send(Message::Text(text.into())).await.is_ok(),
         Err(e) => {
             tracing::warn!(error = %e, "ws: serialize push failed");
             false
@@ -591,10 +592,10 @@ fn error_json(status: StatusCode, text: &str) -> Response {
 /// applied change is an INFO line with its caller. No token: the rig LAN is the trust boundary.
 async fn put_state(
     State(state): State<AppState>,
-    peer: Option<ConnectInfo<std::net::SocketAddr>>,
+    peer: Result<ConnectInfo<std::net::SocketAddr>, ExtensionRejection>,
     body: axum::body::Bytes,
 ) -> Response {
-    let caller = peer.map_or_else(|| "unknown".to_string(), |ConnectInfo(a)| a.to_string());
+    let caller = peer.map_or_else(|_| "unknown".to_string(), |ConnectInfo(a)| a.to_string());
     let want = match parse_state(&body) {
         Ok(w) => w,
         Err(e) => {

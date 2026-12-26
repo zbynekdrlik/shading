@@ -15,7 +15,7 @@ use axum::extract::{ConnectInfo, State};
 use axum::response::{IntoResponse, Json, Response};
 use bkshading_proto::rig::rig_ipv4;
 
-use super::{error_json, Backend, Shared};
+use super::{error_json, Backend, Peer, Shared};
 use crate::transport::focus::{valid_focus, FocusError, FocusLane, FocusPut};
 
 /// The peers refused so far (`None` = one without an address), so a client on another machine is
@@ -82,11 +82,8 @@ pub fn focus_error_status(e: &FocusError) -> u16 {
 
 /// The lane to use, or `(status, why)`: another machine (403) before anything else, Bluetooth
 /// (501), a relay that is switched off (503).
-fn lane(
-    s: &Shared,
-    peer: Option<ConnectInfo<SocketAddr>>,
-) -> Result<Arc<FocusLane>, (u16, &'static str)> {
-    let peer = peer.map(|ConnectInfo(a)| a);
+fn lane(s: &Shared, peer: Peer) -> Result<Arc<FocusLane>, (u16, &'static str)> {
+    let peer = peer.ok().map(|ConnectInfo(a)| a);
     if !may_use_focus(peer, s.focus_peer) {
         let mut refused = s
             .focus_refused
@@ -116,11 +113,7 @@ fn failed(e: &FocusError) -> Response {
     error_json(focus_error_status(e), &e.to_string())
 }
 
-pub(super) async fn put_focus(
-    State(s): State<Shared>,
-    peer: Option<ConnectInfo<SocketAddr>>,
-    body: Body,
-) -> Response {
+pub(super) async fn put_focus(State(s): State<Shared>, peer: Peer, body: Body) -> Response {
     let lane = match lane(&s, peer) {
         Ok(l) => l,
         Err((status, why)) => return error_json(status, why),
@@ -151,10 +144,7 @@ pub(super) async fn put_focus(
     }
 }
 
-pub(super) async fn get_focus(
-    State(s): State<Shared>,
-    peer: Option<ConnectInfo<SocketAddr>>,
-) -> Response {
+pub(super) async fn get_focus(State(s): State<Shared>, peer: Peer) -> Response {
     let lane = match lane(&s, peer) {
         Ok(l) => l,
         Err((status, why)) => return error_json(status, why),
@@ -169,10 +159,7 @@ pub(super) async fn get_focus(
     }
 }
 
-pub(super) async fn get_focus_assist(
-    State(s): State<Shared>,
-    peer: Option<ConnectInfo<SocketAddr>>,
-) -> Response {
+pub(super) async fn get_focus_assist(State(s): State<Shared>, peer: Peer) -> Response {
     let lane = match lane(&s, peer) {
         Ok(l) => l,
         Err((status, why)) => return error_json(status, why),

@@ -4,8 +4,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use bkshading_picture::message::{Message, State};
+use bkshading_picture::raw::Answer;
 use tokio::time::{sleep_until, timeout, Instant};
+use wstack_view::message::State;
 
 use super::{while_wanted, Rest};
 use crate::power::ServicePower;
@@ -48,7 +49,7 @@ async fn take(wall: &Wall, socket: &Path, period: Duration) -> String {
     loop {
         wall.wished().await;
         sleep_until(next).await;
-        if let Err(e) = asks.key().await {
+        if let Err(e) = asks.picture().await {
             return lost(e);
         }
         loop {
@@ -65,20 +66,19 @@ async fn take(wall: &Wall, socket: &Path, period: Duration) -> String {
                 Ok(message) => message,
                 Err(e) => return lost(e),
             };
-            match Message::decode(&message) {
-                Ok(Message::Raw(head, _)) => {
+            match Answer::decode(&message) {
+                Ok(Answer::Picture(head, _)) => {
                     next = Instant::now() + period + SPARE;
                     wall.show(head, message);
                     break;
                 }
-                Ok(Message::Status(state, detail)) => {
+                Ok(Answer::Status(state, detail)) => {
                     live = matches!(state, State::Live | State::Starting);
                     if !live {
                         wall.no_picture(Some(detail));
                     }
                 }
-                // not of this socket
-                Ok(Message::Picture(..) | Message::Clock { .. }) | Err(_) => {}
+                Err(e) => return format!("{}: {e}", socket.display()),
             }
         }
     }

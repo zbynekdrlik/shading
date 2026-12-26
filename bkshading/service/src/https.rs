@@ -16,7 +16,7 @@ use tokio::task::JoinHandle;
 /// The listener, from its bind to its stop.
 pub struct Https {
     addr: SocketAddr,
-    handle: Handle,
+    handle: Handle<SocketAddr>,
     task: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -31,7 +31,7 @@ impl Https {
         listener.set_nonblocking(true)?;
         let addr = listener.local_addr()?;
         let handle = Handle::new();
-        let server = axum_server::Server::from_tcp(listener)
+        let server = axum_server::from_tcp(listener)?
             .acceptor(RustlsAcceptor::new(RustlsConfig::from_config(config)))
             .handle(handle.clone())
             .serve(app.into_make_service_with_connect_info::<SocketAddr>());

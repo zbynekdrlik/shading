@@ -13,11 +13,10 @@ mod film {
     use std::path::Path;
     use std::time::{Duration, Instant};
 
-    use bkshading_picture::codec;
-    use bkshading_picture::message::{Message, PictureHead, State};
     use bkshading_picture::reader::connect;
-    use bkshading_picture::server::Server;
-    use bkshading_picture::unix_ns;
+    use wstack_view::message::{Message, PictureHead, State};
+    use wstack_view::socket::Server;
+    use wstack_view::{codec, unix_ns};
 
     type Outcome = Result<(), Box<dyn std::error::Error>>;
 
@@ -104,7 +103,7 @@ mod film {
         if !film.first().is_some_and(|(head, _)| head.key) {
             return Err("the film does not begin with a key picture".into());
         }
-        let server = Server::bind(Path::new(socket))?;
+        let server = Server::bind(Path::new(socket), None)?;
         println!("{} pictures", film.len());
         loop {
             let client = server.accept()?;

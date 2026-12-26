@@ -11,10 +11,6 @@ ignore = [
     { id = "RUSTSEC-2024-0436", reason = "leptos 0.7 dependency of the panel, no vulnerability" },
     # proc-macro-error2: unmaintained (no vulnerability). Build-time proc-macro of leptos 0.7.
     { id = "RUSTSEC-2026-0173", reason = "leptos 0.7 build-time proc-macro, no vulnerability" },
-    # rustls-pemfile: unmaintained (no vulnerability; a thin wrapper over rustls-pki-types). Pulled
-    # by axum-server 0.7.3, the release for axum 0.7 (shading#41 design 7441224720: no axum 0.8
-    # upgrade in that ticket); goes with the axum 0.8 + axum-server 0.8 upgrade.
-    { id = "RUSTSEC-2025-0134", reason = "axum-server 0.7 dependency, no vulnerability" },
 ]
 
 [licenses]

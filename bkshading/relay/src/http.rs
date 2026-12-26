@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use axum::{
     body::Bytes,
-    extract::{ConnectInfo, State},
+    extract::{rejection::ExtensionRejection, ConnectInfo, State},
     http::{HeaderName, HeaderValue, StatusCode},
     response::{IntoResponse, Json, Response},
     routing::{get, post, put},
@@ -35,6 +35,9 @@ use crate::transport::{ApplyOutcome, CameraSession};
 pub mod color;
 pub mod focus;
 pub mod record;
+
+/// Who asks. An error is a server that was started without the address of its clients.
+type Peer = Result<ConnectInfo<std::net::SocketAddr>, ExtensionRejection>;
 
 /// The camera session behind the API: REST over the camera's USB-C (the default) or Bluetooth LE
 /// (shading#45). Both answer the same routes with the same `RelayState`.
@@ -240,12 +243,8 @@ fn error_json(status: u16, text: &str) -> Response {
 /// another change runs; 500 when the state could not be saved (nothing changed). Every applied
 /// change is an INFO line with its caller. No token: the rig LAN is the trust boundary, as for
 /// every other route.
-async fn put_state(
-    State(s): State<Shared>,
-    peer: Option<ConnectInfo<std::net::SocketAddr>>,
-    body: Bytes,
-) -> Response {
-    let caller = peer.map_or_else(|| "unknown".to_string(), |ConnectInfo(a)| a.to_string());
+async fn put_state(State(s): State<Shared>, peer: Peer, body: Bytes) -> Response {
+    let caller = peer.map_or_else(|_| "unknown".to_string(), |ConnectInfo(a)| a.to_string());
     let want = match parse_state(&body) {
         Ok(w) => w,
         Err(e) => {

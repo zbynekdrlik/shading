@@ -9,11 +9,13 @@ mod program {
     use std::convert::Infallible;
 
     use anyhow::Result;
-    use bkshading_picture::card::{self, Encoding, Gpu, TestPicture};
-    use bkshading_picture::message::Codec;
-    use bkshading_picture::{small_socket, DEFAULT_SOCKET, SMALL_RATE};
-    use card_share::{ShareName, DEFAULT_BASE};
+    use bkshading_picture::card::{draw, give_previews, TestPicture};
+    use bkshading_picture::DEFAULT_SOCKET;
     use clap::{Args, Parser, Subcommand, ValueEnum};
+    use wstack_view::card::card_share::{ShareName, DEFAULT_BASE};
+    use wstack_view::card::{run as give_picture, Gpu, Source};
+    use wstack_view::message::Codec;
+    use wstack_view::Rates;
 
     /// The shading picture from the graphics card to the shading service (shading#82).
     #[derive(Parser)]
@@ -86,22 +88,6 @@ mod program {
         frame_rate: u32,
     }
 
-    /// A thread for good. An error ends the program as one of the whole stream does: systemd starts
-    /// everything again.
-    fn beside_the_whole(
-        name: &str,
-        run: impl FnOnce() -> Result<Infallible> + Send + 'static,
-    ) -> Result<()> {
-        std::thread::Builder::new()
-            .name(name.into())
-            .spawn(move || {
-                let Err(e) = run();
-                eprintln!("Error: {e:#}");
-                std::process::exit(1);
-            })?;
-        Ok(())
-    }
-
     /// Runs until something is wrong.
     pub fn run() -> Result<Infallible> {
         tracing_subscriber::fmt()
@@ -117,28 +103,27 @@ mod program {
                 let previews = ShareName::under(&a.share_base, &a.previews_share)?;
                 let beside = || a.socket.with_file_name("previews.sock");
                 let previews_socket = a.previews_socket.unwrap_or_else(beside);
-                let encoding = Encoding {
-                    codec: match a.codec {
-                        Kind::H264 => Codec::H264,
-                        Kind::Hevc => Codec::H265,
-                    },
-                    rate: a.bit_rate * 1_000_000,
-                    pictures: a.frame_rate,
+                let mut source = Source::new(share, a.socket);
+                source.codec = match a.codec {
+                    Kind::H264 => Codec::H264,
+                    Kind::Hevc => Codec::H265,
                 };
+                source.pictures = a.frame_rate;
+                // the steps for a narrow line are the ones of the service
+                let steps = Rates::default();
+                source.rates = Rates::new(a.bit_rate * 1_000_000, &steps.steps()[1..]);
                 let gpu = Gpu::open()?;
-                // devices of their own: each encoder has the queues of its device to itself
-                let raw = Gpu::open()?;
-                beside_the_whole("previews", move || {
-                    card::give_previews(&raw, &previews, &previews_socket)
-                })?;
-                let small = Gpu::open()?;
-                let (of, socket) = (share.clone(), small_socket(&a.socket));
-                let fewer = Encoding {
-                    rate: encoding.rate.min(SMALL_RATE),
-                    ..encoding
-                };
-                beside_the_whole("small", move || card::serve(&small, &of, &socket, fewer))?;
-                card::serve(&gpu, &share, &a.socket, encoding)
+                // An error of the previews ends the program as one of the picture does: systemd
+                // starts everything again.
+                std::thread::Builder::new()
+                    .name("previews".into())
+                    .spawn(move || {
+                        let Err(e) = give_previews(&gpu, &previews, &previews_socket);
+                        eprintln!("Error: {e:#}");
+                        std::process::exit(1);
+                    })?;
+                let Err(e) = give_picture(&source);
+                Err(e.into())
             }
             What::TestPicture(a) => {
                 let share = ShareName::under(a.share_base, &a.share)?;
@@ -149,7 +134,7 @@ mod program {
                     group: a.share_gid,
                 };
                 let say = || tracing::info!(share = share.as_str(), ?picture, "drawing");
-                card::draw(&Gpu::open()?, &share, picture, say)
+                draw(&Gpu::open()?, &share, picture, say)
             }
         }
     }

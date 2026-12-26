@@ -20,6 +20,7 @@ use bkshading_proto::rig::{
     PowerState, PowerSwitch, RigStatus, CONTRACT_VERSION, MACHINE_FILE,
 };
 use serde::Deserialize;
+use tokio::sync::watch;
 
 use crate::layout::atomic_write;
 
@@ -83,6 +84,8 @@ pub struct ServicePower {
     switch: PowerSwitch,
     path: Option<PathBuf>,
     problem: Option<String>,
+    /// The state for who waits for a change of it.
+    on: watch::Sender<bool>,
 }
 
 impl Default for ServicePower {
@@ -103,6 +106,7 @@ impl ServicePower {
                 ),
                 path: None,
                 problem: None,
+                on: watch::channel(true).0,
             };
         };
         let (state, problem) = initial_state(
@@ -117,6 +121,7 @@ impl ServicePower {
             switch: PowerSwitch::new(state, None),
             path: Some(path),
             problem,
+            on: watch::channel(state == PowerState::On).0,
         }
     }
 
@@ -128,6 +133,11 @@ impl ServicePower {
 
     pub fn is_on(&self) -> bool {
         self.switch.is_on()
+    }
+
+    /// Whether it is on, to wait for a change of it.
+    pub fn watch(&self) -> watch::Receiver<bool> {
+        self.on.subscribe()
     }
 
     /// [`PowerSwitch::flips`]: changes since the start.
@@ -162,7 +172,10 @@ impl ServicePower {
                 atomic_write(path, &state_file_text(s))
                     .map_err(|e| format!("{}: {e}", path.display()))
             },
-            apply,
+            |state| {
+                self.on.send_replace(state == PowerState::On);
+                apply(state);
+            },
         )
     }
 
