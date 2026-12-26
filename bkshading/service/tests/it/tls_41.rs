@@ -1,7 +1,8 @@
 //! shading#41 (the #1414 standard): the REAL service binary with `[tls]` and a certificate in its
 //! store serves the panel and the API over TLS on the `[tls]` port while `:8770`-style plain HTTP
 //! keeps serving; without `[tls]` there is no HTTPS listener and `/api/cameras` keeps its shape.
-//! No ACME is reached here: the stored certificate has 90 days left, so the keeper keeps it.
+//! Let's Encrypt is never asked here: the certificate has 90 days left, and there is no token.
+//! The certificate lies there as a release before 1.2.1 left it (shading#120).
 
 use std::io::Read as _;
 use std::net::{SocketAddr, TcpListener};
@@ -152,8 +153,7 @@ async fn with_tls_and_a_stored_certificate_https_serves_next_to_plain_http() {
         &config,
         format!(
             "bind = \"127.0.0.1:{http_port}\"\n\n[tls]\nname = \"{NAME}\"\nport = {https_port}\n\
-             token_file = \"{}\"\ndata_dir = \"{}\"\n\
-             acme_directory = \"http://127.0.0.1:9/directory\"\n",
+             token_file = \"{}\"\ndata_dir = \"{}\"\n",
             dir.path().join("absent-token").display(),
             data.display()
         ),
@@ -188,7 +188,7 @@ async fn with_tls_and_a_stored_certificate_https_serves_next_to_plain_http() {
     assert_eq!(tls["name"], NAME);
     assert_eq!(tls["serving"], true);
     assert_eq!(tls["notAfter"], not_after);
-    assert_eq!(tls["lastAttempt"], serde_json::Value::Null);
+    assert_eq!(tls.get("lastAttempt"), None);
     assert_eq!(tls["lastError"], serde_json::Value::Null);
     // The same over HTTPS.
     let over_tls = https_get(addr, "/api/cameras", &ca).await.unwrap();
@@ -198,6 +198,18 @@ async fn with_tls_and_a_stored_certificate_https_serves_next_to_plain_http() {
     );
     let log = service.log();
     assert!(log.contains("HTTPS server listening"), "{log}");
+    // shading#120: it lies where `wstack-https` keeps it, and the files of an older release are gone.
+    let kept = data.join("tls/certificate.sealed");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(&kept).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    assert!(kept.exists());
+    for old in ["cert.pem", "key.pem"] {
+        assert!(!data.join("tls").join(old).exists(), "{old}");
+    }
 }
 
 #[tokio::test]
@@ -231,15 +243,7 @@ fn a_tls_table_the_service_cannot_use_fails_check_config() {
         ("name = \"nodots\"\ntoken_file = \"/t\"\n", "is not a DNS name"),
         (
             "name = \"a.example.org\"\ntoken_file = \"/t\"\nacme_directory = \"http://ca.example/dir\"\n",
-            "must be https://",
-        ),
-        (
-            "name = \"a.example.org\"\ntoken_file = \"/t\"\npropagation_s = 601\n",
-            "is over 600",
-        ),
-        (
-            "name = \"a.example.org\"\ntoken_file = \"/t\"\nacme_directory = \"http://localhost:1@ca.example/dir\"\n",
-            "must be https://",
+            "unknown field",
         ),
         ("name = \"a.example.org\"\n", "token_file"),
         (

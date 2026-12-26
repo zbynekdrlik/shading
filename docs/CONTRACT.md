@@ -647,37 +647,38 @@ UseDomains=no
   no `tls` key (the pre-0.2.18 shape byte for byte). With it, the service ALSO serves the same
   router (panel, `/api/*`, `/ws`) over TLS on `port` (default 443) on the `bind` address, while
   `bind` (`:8770`) keeps serving plain HTTP. The certificate is Let's Encrypt's, got by DNS-01
-  through the Cloudflare DNS API and renewed in the service (30 days before its end, hot-swapped,
-  no restart). Keys:
+  through the Cloudflare DNS API and renewed in the service (30 days before its end, no
+  restart). Since 1.2.1 the shared part `wstack-https` does that. Keys:
   ```toml
   [tls]
   name = "shading.newlevel.media"      # required: the certificate's one DNS name
   token_file = "/etc/bkshading/cloudflare-token"  # required: Zone > DNS > Edit on the zone
   # port = 443                         # the HTTPS port
-  # data_dir = "/var/lib/bkshading"    # tls/cert.pem, tls/key.pem, acme_account.json
-  # email = "ops@example.org"          # the ACME account's contact (optional)
-  # acme_directory = "https://acme-v02.api.letsencrypt.org/directory"
-  # propagation_s = 20                 # wait for the TXT record (max 600)
+  # data_dir = "/var/lib/bkshading"    # the certificate and the ACME account, in `tls/`
   ```
-  Unknown keys in `[tls]` are refused, as are a name without a dot, `port = 0`, a plain-http
-  `acme_directory` off loopback and `propagation_s` over 600 (`--check-config` reports them).
+  Unknown keys in `[tls]` are refused, as are a name that nobody can own and `port = 0`
+  (`--check-config` reports them). **Changed in 1.2.1 (shading#120):** the keys `email`,
+  `acme_directory` and `propagation_s` are gone and therefore refused. A certificate that an older
+  release left as `tls/cert.pem` + `tls/key.pem` is taken over at the first start into
+  `tls/certificate.sealed` (mode 600), and the two files are removed.
   - **camera-box must provide:** the unit's `AmbientCapabilities=CAP_NET_BIND_SERVICE` (port 443
     as a non-root user); `data_dir` existing and writable by the service's user (the service
     creates `tls/` inside; the key and the account are written mode 600); the token file owned by
-    the service's user with mode **600** — any other mode, a missing file or a file that holds no
-    token is refused (no ACME attempt, retried every 5 min, the reason in `tls.lastError`).
+    the service's user with mode **600**. A missing file or one that holds no token means no ACME attempt (looked
+    again every 5 min); with any other mode it is not read until the service is restarted. The
+    reason is in `tls.lastError` once a new certificate is due.
   - The mode checks (token 600, key and account written 600) apply on Unix only. On Windows the
     token file is not mode-checked and the default `data_dir` does not exist: set `data_dir` and
     protect both with the folder's ACL (the strih boxes run Linux).
   - A taken or forbidden port costs HTTPS only (retried every 30 s, `tls.lastError` names it);
-    plain HTTP is never affected. Without a usable stored certificate HTTPS starts with the first
-    one the ACME client gets (`tls.serving` false, `tls.lastError` null meanwhile: starting).
+    plain HTTP is never affected. While there is no certificate the port refuses every handshake
+    (`tls.serving` false).
 - **`Aggregate.tls` (v0.2.18, shading#41, additive, `GET /api/cameras` and `/ws`).** Present only
-  with `[tls]`: `{"name", "serving", "notAfter", "lastAttempt", "lastError"}` — the name, whether
-  the HTTPS listener serves a certificate now, its end (Unix seconds, `null` before one), the ACME
-  client's last attempt (Unix seconds, `null` before any) and the reason HTTPS is not right (a
-  taken port first, then the ACME client's failure, then an unusable stored certificate; `null`
-  when all is well). The panel shows it as one Slovak line in the top bar.
+  with `[tls]`: `{"name", "serving", "notAfter", "lastError"}` — the name, whether the HTTPS
+  listener serves a certificate now, its end (Unix seconds, `null` before one) and the reason HTTPS
+  is not right (a taken port first, then why there is no certificate or no newer one; `null` when
+  all is well). `lastAttempt` is gone since 1.2.1. The panel shows it as one Slovak line in the top
+  bar.
 - **`Aggregate.view` (shading#82, additive, `GET /api/cameras` and `/ws`).** Present only with
   `[vswitcher]`: `{"secureUrl"}` — the address of the page `/view` at the `[tls]` name, `null` without
   `[tls]`. The panel shows the key that opens the page only when it is there.

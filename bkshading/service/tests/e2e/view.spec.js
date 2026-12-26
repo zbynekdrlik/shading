@@ -94,8 +94,10 @@ test("goes on by itself when the program or the service was away", async ({ page
 
   const lost = async () => Number(await page.getByTestId("view-lost").innerText());
   const before = await lost();
-  lose = 5;
-  await expect.poll(lost).toBeGreaterThanOrEqual(before + 4);
+  // Few enough that the service does not take it for a narrow line: after 150 ms without an answer
+  // it would wait for these, and no real connection loses a message and lives (shading#118).
+  lose = 3;
+  await expect.poll(lost).toBeGreaterThanOrEqual(before + 2);
   await expectMoving(page);
 
   // a service whose machine went dark closes nothing

@@ -42,5 +42,5 @@ wildcards = "allow"
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
-# Our own shared code for the graphics card (shading#82), pinned by its tag.
-allow-git = ["https://github.com/zbynekdrlik/vstack"]
+# Our own shared code, pinned by its tag: the graphics card (shading#82), HTTPS (shading#120).
+allow-git = ["https://github.com/zbynekdrlik/vstack", "https://github.com/zbynekdrlik/wstack"]

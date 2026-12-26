@@ -26,9 +26,11 @@ const FIRST: Duration = Duration::from_millis(400);
 const WHOLE: f64 = 60e6;
 /// A stream may take so much of what the line carried.
 const SHARE: f64 = 0.9;
-/// Late a second time within this: the line does not carry this step, whatever was measured.
-const TWICE: Duration = Duration::from_secs(10);
-/// So long without being late and the next larger step is tried, ...
+/// Late [`OFTEN`] times within this: the line does not carry this step, whatever was measured. Less
+/// often it is only late: the way through the internet has single late pictures all the time.
+const WITHIN: Duration = Duration::from_secs(10);
+const OFTEN: usize = 4;
+/// So long at a step and the next larger one is tried, ...
 const TRY: Duration = Duration::from_secs(30);
 /// ... and twice as long after each try that failed, up to this: every one costs a short stop.
 const LONGEST_TRY: Duration = Duration::from_secs(30 * 60);
@@ -71,8 +73,9 @@ pub struct Pace {
     waits: bool,
     /// The first answer while it waits, the last one, and the bytes in between.
     drained: Option<(Instant, Instant, usize)>,
-    last_late: Option<Instant>,
-    /// When this step began, or was late last.
+    /// The last times it was late, at this step.
+    late: VecDeque<Instant>,
+    /// When this step began.
     since: Instant,
     /// This step was tried from the one below and is not proven yet.
     tried: bool,
@@ -88,7 +91,7 @@ impl Pace {
             quickest: None,
             waits: false,
             drained: None,
-            last_late: None,
+            late: VecDeque::new(),
             since: now,
             tried: false,
             patience: TRY,
@@ -141,10 +144,9 @@ impl Pace {
                 Some(_) => Now::Wait,
                 None => {
                     self.waits = false;
-                    self.step = self.step.max(self.carried());
+                    self.lower(self.carried(), now);
                     // with nothing on the way it is measured anew: the way itself may have changed
                     self.quickest = None;
-                    self.since = now;
                     Now::Anew
                 }
             };
@@ -184,15 +186,26 @@ impl Pace {
     fn late(&mut self, now: Instant) {
         self.waits = true;
         self.drained = None;
-        let again = self.last_late.is_some_and(|last| now - last < TWICE);
-        self.last_late = Some(now);
+        self.late.retain(|at| now - *at < WITHIN);
+        self.late.push_back(now);
+        if self.late.len() >= OFTEN {
+            self.lower((self.step + 1).min(STEPS.len() - 1), now);
+        }
+    }
+
+    /// The line does not carry more than `step`. Being late alone does not say so: the internet
+    /// stops now and then for everybody, and that is no reason to stay at a small stream.
+    fn lower(&mut self, step: usize, now: Instant) {
+        if step <= self.step {
+            return;
+        }
         if self.tried {
             self.patience = (self.patience * 2).min(LONGEST_TRY);
         }
-        if (self.tried || again) && self.step + 1 < STEPS.len() {
-            self.step += 1;
-        }
+        self.step = step;
+        self.late.clear();
         self.tried = false;
+        self.since = now;
     }
 }
 
@@ -312,6 +325,32 @@ mod tests {
         line.run(7e6, 10);
         assert_eq!(line.pace.step(), 4);
         assert_eq!(line.run(500e6, 5 * 30).pace.step(), 0);
+    }
+
+    #[test]
+    fn a_wide_line_that_stops_now_and_then_gets_the_whole_stream_back() {
+        let mut line = Line::new();
+        line.run(7e6, 10);
+        assert_eq!(line.pace.step(), 4);
+        for _ in 0..12 {
+            line.free = line.free.max(line.now) + Duration::from_millis(400);
+            line.run(500e6, 20);
+        }
+        assert_eq!(line.pace.step(), 0);
+    }
+
+    #[test]
+    fn single_late_pictures_do_not_make_a_line_narrow() {
+        let mut line = Line::new();
+        let mut steps = Vec::new();
+        for _ in 0..90 {
+            line.free = line.free.max(line.now) + Duration::from_millis(250);
+            line.run(30e6, 7);
+            steps.push(line.pace.step());
+        }
+        // it carries 24 Mbit/s, and that is what it has nearly all the time
+        let good = steps[10..].iter().filter(|step| **step == 1).count();
+        assert!(good >= 70, "{good} of 80: {steps:?}");
     }
 
     #[test]
