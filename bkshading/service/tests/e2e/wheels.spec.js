@@ -582,8 +582,9 @@ for (const [where, size] of [["a phone", { width: 390, height: 844 }], ["a table
     const look = { ...neutral(true), lift: tuned, gain: { red: 1.1, green: 1, blue: 0.9, luma: 1.5 } };
     await setState(request, "cam4", { color: look });
     await open(page, "cam4");
-    const before = await rgb(page, "lift");
     await expect(role(page, "color-lift-luma-val")).toHaveValue("0,050");
+    // Only now does the page show this look and not the one of the test before.
+    const before = await rgb(page, "lift");
     await expect(role(page, "color-lift-reset")).toHaveAttribute("title", "Vynulovať celé koliesko");
     for (const key of ["lift", "gamma", "gain", "offset"]) {
       const reset = role(page, `color-${key}-luma-reset`);

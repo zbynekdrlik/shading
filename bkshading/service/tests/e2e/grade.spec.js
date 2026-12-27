@@ -359,7 +359,8 @@ test("the brightness of the face follows by itself also in program, a hand on th
     last = c.gamma.luma;
   }
 
-  // Somebody turns the wheel at the camera.
+  // Somebody turns the wheel at the camera, when no step is under way: one would write over it.
+  await expect(says).not.toContainText("dolaďujem", { timeout: 20000 });
   const now = await color(request, "cam1");
   await request.post(`${STUBS.cam1}/__state`, { data: { color: { ...now, gamma: { ...now.gamma, luma: -0.03 } } } });
   await expect(says).toContainText("Jas niekto nastavil ručne", { timeout: 15000 });
