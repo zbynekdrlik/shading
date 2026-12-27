@@ -319,6 +319,26 @@ async fn a_step_that_landed_without_a_clean_answer_is_no_hands() {
     }
 }
 
+/// The colours to give back after a power cycle are the newest, also after an answer was lost.
+#[tokio::test]
+async fn the_colour_keeper_follows_the_ride_after_a_lost_answer() {
+    let mut s = Stage::live(riding()).await;
+    s.turn(0.01);
+    s.rig.poll().await;
+    s.run(2).await;
+    let state = s.rig.state.clone();
+    bkshading::keep::tick(&state.agg, &state.live_tx, &s.rig.cam, s.rig.now).await;
+    let kept = || state.agg.keep().kept("cam1").unwrap().color.gamma.unwrap();
+    assert_eq!(kept().luma, Some(0.01));
+    *s.rig.relay.loses.lock().unwrap() = true;
+    s.bare = Some(SHADOW);
+    s.run(3).await;
+    *s.rig.relay.loses.lock().unwrap() = false;
+    s.run(10).await;
+    assert!(s.wheel() > 0.08, "{}", s.wheel());
+    assert_eq!(kept().luma, Some(s.wheel()));
+}
+
 /// While live nobody takes a wrong saturation back.
 #[tokio::test]
 async fn a_hands_saturation_stays_whatever_begins_anew_and_none_goes_above_the_look() {

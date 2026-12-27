@@ -148,15 +148,17 @@ impl Rig {
             values: &self.values,
             target: &self.target,
             rest: REST,
+            hand: None,
         });
         if let Some(step) = d.step {
+            self.ride.sends(now_ms, &step);
             self.values.set(GAMMA_LUMA, step.gamma);
             if let Some(s) = step.saturation {
                 self.values.set(SATURATION, s);
             }
             self.shown.push_back((self.ms, step.gamma));
             self.writes.push((self.ms, step.gamma, step.saturation));
-            self.ride.wrote(now_ms, &step);
+            self.ride.wrote(now_ms);
         }
         self.lines.push(Line {
             t: self.ms as f64 / 1000.0,

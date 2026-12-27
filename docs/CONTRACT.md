@@ -993,7 +993,7 @@ UseDomains=no
     `color.saturation` that belongs to it, at most ten small steps a second (0.055 of the wheel a second), at most
     0.15 above and 0.12 below where the wheel stood when it was switched on. `ride` in the report, absent when off
     or not in `auto`: `steady`, `moving`, `holding` (no face to go by), `stopped` (somebody else changed the
-    wheel's luma; `ride: true` starts it again from there), `iso-up`, `iso-down` (the end of its range: change
+    wheel's luma, also with a preset; `ride: true` starts it again from there, and changes nothing while it runs), `iso-up`, `iso-down` (the end of its range: change
     the ISO or the iris). A change of ISO, iris or shutter does not stop it. Such a camera is read at the preview's own
     rate, also with no viewer; it needs at least 3 pictures a second. Switch and starting value are kept in
     `bkshading-grade.json` (`ride: {rest, stopped}`).

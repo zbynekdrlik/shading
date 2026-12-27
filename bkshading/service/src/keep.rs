@@ -253,9 +253,20 @@ impl Keeper {
     fn asked(&mut self, set: &ColorSet, now: u64) -> u64 {
         self.wrote_ms = Some(now);
         self.last_press += 1;
+        let set = numbers(&set.resolved());
+        // One value after the other for the same parts (a ride, a drag): the newest says it all. One
+        // that puts a part to rest stays, `seen` asks for it.
+        let rest = numbers(&ColorSet::neutral());
+        let same_parts = |p: &Press| {
+            let mut pairs = p.set.iter().zip(set).zip(rest);
+            pairs.all(|((old, new), r)| {
+                old.is_some() == new.is_some() && !old.zip(r).is_some_and(|(v, r)| resting(v, r))
+            })
+        };
+        self.presses.retain(|p| !same_parts(p));
         self.presses.push(Press {
             id: self.last_press,
-            set: numbers(&set.resolved()),
+            set,
         });
         self.last_press
     }

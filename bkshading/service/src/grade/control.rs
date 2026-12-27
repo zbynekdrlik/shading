@@ -902,7 +902,7 @@ fn whole_kelvin(from: f64, to: f64, reach: f64) -> f64 {
 }
 
 /// The precision the panel and the camera show.
-fn rounded(v: f64) -> f64 {
+pub(super) fn rounded(v: f64) -> f64 {
     (v * 1000.0).round() / 1000.0
 }
 

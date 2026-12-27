@@ -327,6 +327,8 @@ test("the brightness of the face follows by itself also in program, a hand on th
   const gate = consoleGate(page);
   await page.setViewportSize({ width: 1600, height: 1100 });
   await ready(request, { kelvin: 4500 });
+  // Colours of its own: to a camera without any the service gives back those of the test before.
+  await request.post(`${STUBS.cam1}/__state`, { data: { color: { ...corrector(true), lift: { ...wheel(0), red: 0.01 } } } });
   await program(request, 1);
   const light = play(request, { wheel: true });
   await open(page, "propose");
@@ -343,7 +345,6 @@ test("the brightness of the face follows by itself also in program, a hand on th
   await expect(says).toHaveText(/^(Jas tváre|Tvár je)/);
 
   // Into the shadow: the wheel goes up in small steps, and nothing else is written on air.
-  // Not counting what the service gave back of the earlier tests' colours.
   earlier = (await writes(request, "cam1")).length;
   const wheelNow = async () => (await color(request, "cam1")).gamma.luma;
   light.cam1 = [0.5, 0.5, 0.5];
@@ -354,7 +355,7 @@ test("the brightness of the face follows by itself also in program, a hand on th
   for (const c of sent) {
     expect(Object.keys(c).filter((k) => c[k] != null && !["gamma", "saturation"].includes(k))).toEqual([]);
     expect(Object.keys(c.gamma).filter((k) => c.gamma[k] != null)).toEqual(["luma"]);
-    expect(Math.abs(c.gamma.luma - last)).toBeLessThanOrEqual(0.0121);
+    expect(Math.abs(c.gamma.luma - last)).toBeLessThanOrEqual(0.0061);
     last = c.gamma.luma;
   }
 

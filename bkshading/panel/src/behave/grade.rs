@@ -175,6 +175,9 @@ pub fn ride_text(report: &GradeReport) -> &'static str {
         None => "",
         Some(R::Steady) => "Jas tváre sedí, strážim ho.",
         Some(R::Moving) => "Jas tváre práve dolaďujem.",
+        Some(R::Holding) if report.corrector == Some(false) => {
+            "Jas tváre nemením, kamera nenahráva Blackmagic RAW."
+        }
         Some(R::Holding) => "Jas tváre držím, čakám na tvár.",
         Some(R::Stopped) => {
             "Jas niekto nastavil ručne, preto ho nemením. Tlačidlo „Jas tváre“ ho znova zapne."
@@ -427,6 +430,10 @@ mod tests {
         assert_eq!((ride_runs(&r), ride_text(&r)), (false, ""));
         r.ride = Some(RideState::IsoUp);
         assert!(ride_runs(&r) && ride_text(&r).contains("pridaj ISO"));
+        r.ride = Some(RideState::Holding);
+        assert!(ride_text(&r).contains("čakám na tvár"));
+        r.corrector = Some(false);
+        assert!(ride_text(&r).contains("Blackmagic RAW"));
         r.ride = Some(RideState::Stopped);
         assert!(!ride_runs(&r) && ride_text(&r).contains("ručne"));
     }

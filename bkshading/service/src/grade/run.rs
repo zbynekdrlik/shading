@@ -521,6 +521,40 @@ async fn automatic_step(
     let _ = write(state, cam, changes, GradeEvent::Step, now, go).await;
 }
 
+/// Takes over what the camera has after a write of `changes`, a `step` of the service's own or a
+/// person's press. Gives whether it kept another value against that.
+pub(super) fn answered(
+    state: &AppState,
+    cam: &CameraConfig,
+    changes: &[GradeChange],
+    rs: RelayState,
+    step: bool,
+    now: u64,
+) -> bool {
+    let (grader, id) = (&state.grade, cam.id.as_str());
+    // The relay names what its reading after the write shows otherwise. The values alone do not
+    // tell: a newer press of somebody else can be in them already.
+    let kept = !not_applied_of(&values::request(changes), &rs.not_applied).is_empty();
+    // A value the camera kept against the step is no hand's.
+    let own = |key: &str| kept && changes.iter().any(|c| c.key == key);
+    let reported = its_own(state, id, &rs, changes);
+    let mut foreign = grader.store.update(id, |c| {
+        if step {
+            c.takes(&reported, !own(SATURATION))
+        } else {
+            // A press is the last word itself.
+            c.known.foreign(&reported);
+            Vec::new()
+        }
+    });
+    foreign.retain(|f| !own(&f.key));
+    if !foreign.is_empty() {
+        by_hand(grader, id, foreign, now);
+    }
+    state.agg.publish_update(&state.live_tx, cam, rs);
+    kept
+}
+
 /// Writes `changes` through the relay path every press takes. What is sent is stored first, so a
 /// service that dies in between knows its own write at the next start. `go` is asked last, after every
 /// wait: whether it may still go out, and whether the camera is on air.
@@ -563,26 +597,7 @@ pub(crate) async fn write(
         // Queued: the next readings tell.
         let Some(rs) = answer else { break true };
         let has = Values::of(&rs);
-        // The relay names what its reading after the write shows otherwise. The values alone do not
-        // tell: a newer press of somebody else can be in them already.
-        let kept = !not_applied_of(&request, &rs.not_applied).is_empty();
-        // A value the camera kept against the step is no hand's.
-        let own = |key: &str| kept && changes.iter().any(|c| c.key == key);
-        let reported = its_own(state, id, &rs, &changes);
-        let mut foreign = grader.store.update(id, |c| {
-            if event == GradeEvent::Step {
-                c.takes(&reported, !own(SATURATION))
-            } else {
-                // A press is the last word itself.
-                c.known.foreign(&reported);
-                Vec::new()
-            }
-        });
-        foreign.retain(|f| !own(&f.key));
-        if !foreign.is_empty() {
-            by_hand(grader, id, foreign, now);
-        }
-        state.agg.publish_update(&state.live_tx, cam, rs);
+        let kept = answered(state, cam, &changes, rs, event == GradeEvent::Step, now);
         if !kept {
             break true;
         }
@@ -724,7 +739,9 @@ pub async fn set(
                 c.ride = c.ride.map(|_| RideSet::default());
             }
             if let Some(on) = asked.ride {
-                c.ride = on.then(RideSet::default);
+                // Pressed again while it runs it keeps its rest, else the wheel could go on for ever.
+                let running = c.ride.filter(|r| !r.stopped);
+                c.ride = on.then(|| running.unwrap_or_default());
             }
             if (c.mode, &c.look, c.strength) != (was.mode, &was.look, was.strength)
                 || c.ride != was.ride

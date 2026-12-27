@@ -266,11 +266,12 @@ impl SkinWatch {
 
     /// The light on the face in the picture of `now_ms`; dropped when no ride asks.
     pub fn lit(&self, cam: &str, now_ms: u64, light: impl FnOnce() -> Option<f64>) {
-        let rides = |c: &&mut Camera| {
-            c.ridden_ms
-                .is_some_and(|at| now_ms.saturating_sub(at) <= DEMAND_MS)
-        };
-        let person = self.lock().get_mut(cam).filter(rides).map(|c| c.person);
+        let person = self.lock().get_mut(cam).and_then(|c| {
+            // A clock that stepped back never stretches the demand.
+            c.ridden_ms = c.ridden_ms.map(|at| at.min(now_ms));
+            let rides = c.ridden_ms.is_some_and(|at| now_ms - at <= DEMAND_MS);
+            rides.then_some(c.person)
+        });
         let Some(person) = person else { return };
         let light = light();
         tracing::debug!(cam, light, person, "skin: light on the face");

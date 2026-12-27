@@ -11,11 +11,12 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use bkshading_proto::grade::RideState;
-use bkshading_proto::preset::not_applied_of;
 use bkshading_proto::wire::SetRequest;
+use tokio::sync::OwnedMutexGuard;
+use tokio::time::MissedTickBehavior;
 
 use super::ride::{Input, Ride, Step, TICK_MS};
-use super::run::{air_now, by_hand, in_preview, its_own, relay_state, Air};
+use super::run::{air_now, answered, in_preview, relay_state, Air};
 use super::values::{self, change, same, Values, GAMMA_LUMA, SATURATION};
 use crate::config::CameraConfig;
 use crate::http::AppState;
@@ -23,6 +24,8 @@ use crate::preview::store::wall_clock_ms;
 
 /// After a write that the camera did not take.
 const RETRY_MS: u64 = 5_000;
+/// The longest pause: a write that hung until its timeout, and the retry after it.
+const PAUSE_MS: u64 = 20_000;
 /// How long a hand's write waits for a step that is under way.
 const LAST_STEP: Duration = Duration::from_millis(500);
 
@@ -90,8 +93,10 @@ impl Rides {
 pub(super) fn start(state: &AppState, cam: &CameraConfig) {
     let (state, cam) = (state.clone(), cam.clone());
     tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(Duration::from_millis(TICK_MS));
-        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // Between two looks of the grader's own task, so that they do not take turns from each other.
+        let begin = tokio::time::Instant::now() + Duration::from_millis(TICK_MS / 2);
+        let mut ticker = tokio::time::interval_at(begin, Duration::from_millis(TICK_MS));
+        ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             ticker.tick().await;
             tick(&state, &cam, wall_clock_ms()).await;
@@ -117,8 +122,13 @@ pub async fn tick(state: &AppState, cam: &CameraConfig, now: u64) {
     let Some(values) = relay.as_ref().map(Values::of) else {
         return grader.rides.forget(id);
     };
+    let holds = || {
+        grader
+            .rides
+            .with(id, |r| r.state = Some(RideState::Holding));
+    };
     let Some(wheel) = values.get(GAMMA_LUMA) else {
-        return;
+        return holds();
     };
     let rest = match set.rest {
         Some(rest) => rest,
@@ -136,8 +146,8 @@ pub async fn tick(state: &AppState, cam: &CameraConfig, now: u64) {
         }
     };
     let grade = grader.store.camera(id);
-    let Some(look) = grader.store.doc().look(&grade.look) else {
-        return;
+    let Some(look) = grader.store.look(&grade.look) else {
+        return holds();
     };
     let target = look.on_camera(grade.strength, state.chart.offset(id).as_ref());
     let place = (air_now(state, id), in_preview(state, id));
@@ -155,6 +165,7 @@ pub async fn tick(state: &AppState, cam: &CameraConfig, now: u64) {
             values: &values,
             target: &target,
             rest,
+            hand: grade.saturation,
         });
         if r.state.replace(d.state) != Some(d.state) {
             tracing::info!(camera = id, state = ?d.state, ?place, wheel, "ride: state");
@@ -166,7 +177,7 @@ pub async fn tick(state: &AppState, cam: &CameraConfig, now: u64) {
             r.from.take()
         };
         // A clock that stepped back does not hold it.
-        let waits = r.next_ms > now && r.next_ms - now <= RETRY_MS;
+        let waits = r.next_ms > now && r.next_ms - now <= PAUSE_MS;
         let step = d.step.filter(|_| !waits);
         (step, d.state == RideState::Stopped, ended)
     });
@@ -197,27 +208,26 @@ async fn stop(state: &AppState, id: &str, wheel: f64) {
     }
 }
 
-/// Somebody sends `req` to camera `id` through the service: with a wheel in it the ride stops before
-/// that, so that no step of it lands on the hand's value.
-pub(crate) async fn hand(state: &AppState, id: &str, req: &SetRequest) {
-    let asked = req.color.as_ref().and_then(|c| c.gamma?.luma);
-    let riding = state.grade.store.ride(id).is_some_and(|r| !r.stopped);
-    let Some(asked) = asked.filter(|_| riding) else {
-        return;
-    };
-    // A panel sends a whole wheel for one of its colours, with the luma it read a moment ago.
-    let mut wheel = Values::default();
-    wheel.set(GAMMA_LUMA, asked);
-    let has = relay_state(state, id).and_then(|s| Values::of(&s).get(GAMMA_LUMA));
-    if has.is_some_and(|has| same(GAMMA_LUMA, has, asked))
-        || !state.grade.rides.own(id, &wheel).is_empty()
-    {
-        return;
-    }
-    stop(state, id, asked).await;
-    let turn = state.grade.write_turn(id);
+/// Somebody sends `req` to camera `id` through the service. A colour waits for a step of the ride that is
+/// under way, and no other begins until the caller drops what this gives. Another brightness of the
+/// wheel than the camera has stops the ride.
+pub(crate) async fn hand(
+    state: &AppState,
+    id: &str,
+    req: &SetRequest,
+) -> Option<OwnedMutexGuard<()>> {
+    let color = req.color.as_ref()?;
+    state.grade.store.ride(id).filter(|r| !r.stopped)?;
+    let turn = state.grade.write_turn(id).lock_owned();
     // A relay that does not answer must not hold the person's write.
-    let _ = tokio::time::timeout(LAST_STEP, turn.lock()).await;
+    let turn = tokio::time::timeout(LAST_STEP, turn).await.ok();
+    let asked = color.resolved().gamma.and_then(|wheel| wheel.luma);
+    let has = relay_state(state, id).and_then(|s| Values::of(&s).get(GAMMA_LUMA));
+    let stays = |asked: f64| has.is_some_and(|has| same(GAMMA_LUMA, has, asked));
+    if let Some(asked) = asked.filter(|v| !stays(*v)) {
+        stop(state, id, asked).await;
+    }
+    turn
 }
 
 /// Sends one step, under the camera's turn. Not saved and not in the panel's log: there are ten in a
@@ -242,6 +252,7 @@ async fn write(state: &AppState, cam: &CameraConfig, has: &Values, step: Step, n
     grader
         .store
         .update(id, |c| c.known.sent = c.known.sent.with(&changes));
+    grader.rides.with(id, |r| r.ride.sends(now, &step));
     let started = Instant::now();
     let answer = state.agg.forward_set(cam, &request).await;
     let took_ms = started.elapsed().as_millis() as u64;
@@ -249,17 +260,12 @@ async fn write(state: &AppState, cam: &CameraConfig, has: &Values, step: Step, n
         // Queued: the next readings tell.
         Ok(None) => true,
         Ok(Some(rs)) => {
-            let kept = !not_applied_of(&request, &rs.not_applied).is_empty();
-            let reported = its_own(state, id, &rs, &changes);
-            let mut foreign = grader.store.update(id, |c| c.takes(&reported, !kept));
-            // A value the camera kept against the step is no hand's.
-            foreign.retain(|f| !kept || !changes.iter().any(|c| c.key == f.key));
-            if !foreign.is_empty() {
-                by_hand(grader, id, foreign, now);
-            }
-            state.agg.publish_update(&state.live_tx, cam, rs);
-            !kept
+            let wheel = Values::of(&rs).get(GAMMA_LUMA);
+            // Without its saturation it is still a step.
+            !answered(state, cam, &changes, rs, true, now)
+                || wheel.is_some_and(|v| same(GAMMA_LUMA, v, step.gamma))
         }
+        // It may be in the camera all the same: the next readings tell that too.
         Err(_) => false,
     };
     tracing::debug!(camera = id, ?step, taken, took_ms, "ride: wrote");
@@ -267,10 +273,16 @@ async fn write(state: &AppState, cam: &CameraConfig, has: &Values, step: Step, n
         tracing::warn!(camera = id, ?step, "ride: the camera did not take a step");
     }
     grader.rides.with(id, |r| {
+        let done = now + took_ms;
         if taken {
-            r.ride.wrote(now + took_ms, &step);
+            r.ride.wrote(done);
         }
         // A slow relay gets fewer steps, so there is a turn for the others too.
-        r.next_ms = now + if taken { 2 * took_ms } else { RETRY_MS };
+        r.next_ms = done
+            + if taken {
+                took_ms.min(RETRY_MS)
+            } else {
+                RETRY_MS
+            };
     });
 }

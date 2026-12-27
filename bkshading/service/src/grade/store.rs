@@ -229,6 +229,10 @@ impl GradeStore {
         self.lock().cameras.get(id).filter(|c| c.runs())?.ride
     }
 
+    pub fn look(&self, name: &str) -> Option<Look> {
+        self.lock().look(name)
+    }
+
     /// Changes one camera in memory; [`Self::save`] writes the file.
     pub fn update<T>(&self, id: &str, f: impl FnOnce(&mut CameraGrade) -> T) -> T {
         f(self.lock().cameras.entry(id.to_string()).or_default())
