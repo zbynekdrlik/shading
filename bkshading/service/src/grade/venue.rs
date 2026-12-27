@@ -1,6 +1,6 @@
 //! Whether the venue is live (shading#129): the custom variable `live` of Companion, `1` or `0`.
 //!
-//! While it is live the automatic grader writes nothing to any camera ([`super::run`]). Companion is
+//! While it is live the automatic grader writes nothing to any camera by itself ([`super::run`]). Companion is
 //! only ever read. Without an answer the last value counts, and until the first one the venue is live.
 
 use std::sync::atomic::{AtomicBool, Ordering};

@@ -11,10 +11,10 @@ use leptos::task::spawn_local;
 
 use crate::behave::alerts::clock_text;
 use crate::behave::grade::{
-    change_lines, explanation, headline, log_text, look_text, note, question, reassess_text,
-    refusal_text, APPLY_TEXT, CANCEL_TEXT, CONFIRM_TEXT, DELETE_TEXT, DELETE_TITLE, EMPTY_LOG,
-    MODES, MODE_LABEL, NAME_HINT, REASSESS_TEXT, REASSESS_TITLE, REASSESS_UNDO_TEXT, SAVE_TEXT,
-    SAVE_TITLE, STOP_TEXT, UNDO_TEXT,
+    change_lines, explanation, headline, log_text, look_text, note, question, reassess_refusal,
+    reassess_text, refusal_text, APPLY_TEXT, CANCEL_TEXT, CONFIRM_TEXT, DELETE_TEXT, DELETE_TITLE,
+    EMPTY_LOG, MODES, MODE_LABEL, NAME_HINT, REASSESS_TEXT, REASSESS_TITLE, REASSESS_UNDO_TEXT,
+    SAVE_TEXT, SAVE_TITLE, STOP_TEXT, UNDO_TEXT,
 };
 use crate::behave::skin::NO_ANSWER;
 use crate::components::color::focus;
@@ -185,7 +185,7 @@ pub fn Reassess() -> impl IntoView {
         spawn_local(async move {
             let got = grade_io::reassess(store, tail).await;
             busy.set(false);
-            failure.set(got.err().map(|why| why.map_or(NO_ANSWER, refusal_text)));
+            failure.set(got.err().map(|why| why.map_or(NO_ANSWER, reassess_refusal)));
         });
     };
     view! {

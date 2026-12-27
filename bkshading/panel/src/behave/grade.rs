@@ -48,6 +48,15 @@ pub fn reassess_text(state: ReassessState) -> &'static str {
     }
 }
 
+/// Why a press on them did nothing.
+pub fn reassess_refusal(why: GradeRefusal) -> &'static str {
+    match why {
+        GradeRefusal::NothingToDo => "Farby už nie sú zamknuté, automatika ich ladí sama.",
+        GradeRefusal::NotWritten => "Niektorá kamera zmenu neprijala, skús to znova.",
+        other => refusal_text(other),
+    }
+}
+
 /// How often the cards ask which cameras are graded.
 pub const BADGES_MS: u64 = 2_000;
 
@@ -417,5 +426,7 @@ mod tests {
         ];
         let lines: std::collections::BTreeSet<_> = all.map(reassess_text).into_iter().collect();
         assert_eq!(lines.len(), all.len());
+        assert!(reassess_refusal(GradeRefusal::NothingToDo).contains("zamknuté"));
+        assert!(reassess_refusal(GradeRefusal::NotWritten).contains("znova"));
     }
 }

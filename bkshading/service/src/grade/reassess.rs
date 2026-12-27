@@ -43,24 +43,15 @@ pub struct Course {
     before: BTreeMap<String, Values>,
 }
 
-/// The colours a reassessment moves.
-fn colours(values: &Values) -> Values {
-    let mut out = Values::default();
-    for key in [KELVIN, TINT, SATURATION] {
-        if let Some(v) = values.get(key) {
-            out.set(key, v);
-        }
-    }
-    out
-}
-
 /// Whether it stands on a calm, readable face in an honest light.
 fn sure(status: GradeStatus) -> bool {
     use GradeStatus as S;
-    matches!(
-        status,
-        S::InLook | S::Locked | S::AtLimit | S::NotHelping | S::Correcting
-    )
+    matches!(status, S::InLook | S::Locked | S::AtLimit | S::NotHelping)
+}
+
+/// Whether it got where it can.
+fn there(status: GradeStatus) -> bool {
+    sure(status) && status != GradeStatus::Locked
 }
 
 /// Whether more may come of it by itself in a moment.
@@ -72,6 +63,22 @@ fn under_way(status: GradeStatus) -> bool {
     )
 }
 
+/// `before` with the values of `group` that it does not have yet.
+fn remember(
+    mut before: BTreeMap<String, Values>,
+    group: &[(String, Values)],
+) -> BTreeMap<String, Values> {
+    for (id, values) in group {
+        let has = before.entry(id.clone()).or_default();
+        for (key, v) in values.iter() {
+            if has.get(key).is_none() {
+                has.set(key, v);
+            }
+        }
+    }
+    before
+}
+
 impl Course {
     /// Whether the lock is open at `now`.
     pub fn moves(&self, now: u64) -> bool {
@@ -79,8 +86,15 @@ impl Course {
         run.is_some_and(|r| now.saturating_sub(r.began) < MOST_MS)
     }
 
+    /// Nothing under way, nothing to say and nothing to take back.
+    fn at_rest(&self) -> bool {
+        self.run.is_none() && self.ended.is_none() && self.before.is_empty()
+    }
+
     fn begin(&mut self, now: u64) {
-        if self.run.is_none() {
+        // One that is older has no camera left to feed it.
+        let goes_on = |r: &Run| now.abs_diff(r.began) < MOST_MS;
+        if !self.run.as_ref().is_some_and(goes_on) {
             self.run = Some(Run {
                 began: now,
                 moving: false,
@@ -107,13 +121,15 @@ impl Course {
         let any = |f: fn(GradeStatus) -> bool| seen.iter().flatten().any(|s| f(s.status));
         let coloured = any(|s| s == GradeStatus::ColouredLight);
         if run.moving {
+            // Also a camera that came only now.
+            self.before = remember(std::mem::take(&mut self.before), group);
             let settled = |s: &Option<&Seen>| {
                 let quiet = s.and_then(|s| s.quiet);
                 quiet.is_some_and(|at| now.saturating_sub(at) >= SETTLED_MS)
             };
             if coloured {
                 self.end(ReassessState::ColouredLight);
-            } else if seen.iter().all(settled) {
+            } else if any(there) && seen.iter().all(settled) {
                 self.end(ReassessState::Done);
             } else if time >= MOST_MS {
                 self.end(ReassessState::Timeout);
@@ -124,10 +140,7 @@ impl Course {
         } else if any(sure) {
             run.moving = true;
             run.seen.clear();
-            self.before = group
-                .iter()
-                .map(|(id, values)| (id.clone(), colours(values)))
-                .collect();
+            self.before = remember(BTreeMap::new(), group);
             tracing::info!(before = ?self.before, "grader: the lock of the colours is open");
         } else if time >= FACE_MS {
             self.end(ReassessState::NoFace);
@@ -143,38 +156,56 @@ impl Course {
     }
 }
 
-/// The cameras on automatic, with the values they report.
+/// The cameras on automatic, with the colours a reassessment moves. A saturation that the camera lost
+/// ([`crate::keep`]) is not its own.
 fn group(state: &AppState) -> Vec<(String, Values)> {
     let doc = state.grade.store.doc();
     let cameras = state.config.cameras.iter();
     cameras
         .filter(|c| c.ndi_preview.is_some())
         .filter(|c| doc.cameras.get(&c.id).is_some_and(|g| g.runs()))
-        .filter_map(|c| Some((c.id.clone(), Values::of(&relay_state(state, &c.id)?))))
+        .filter_map(|c| {
+            let relay = relay_state(state, &c.id)?;
+            let lost = state.agg.keep().lost(&c.id, &relay);
+            let keys = [KELVIN, TINT, SATURATION];
+            let keys = if lost { &keys[..2] } else { &keys[..] };
+            Some((c.id.clone(), Values::of(&relay).only(keys)))
+        })
         .collect()
 }
 
-/// What the look at camera `id` said, for a reassessment under way.
+fn any_locked(state: &AppState, group: &[(String, Values)]) -> bool {
+    group.iter().any(|(id, _)| locked(state, id))
+}
+
+/// What the look at camera `id` said. Once nothing is locked any more the automatic works on its own,
+/// and the values from before are no way back for the next time.
 pub(super) fn saw(state: &AppState, id: &str, status: GradeStatus, now: u64) {
-    if state.grade.course().run.is_some() {
-        let group = group(state);
+    if state.grade.course().at_rest() {
+        return;
+    }
+    let group = group(state);
+    // A camera that is offline for a moment ends nothing.
+    if !group.is_empty() && !any_locked(state, &group) {
+        *state.grade.course() = Course::default();
+    } else {
         state.grade.course().saw(id, status, now, &group);
     }
 }
 
 pub fn view(state: &AppState) -> ReassessView {
-    let possible = group(state).iter().any(|(id, _)| locked(state, id));
+    let possible = any_locked(state, &group(state));
     let course = state.grade.course();
     ReassessView {
         state: course.state(),
         possible,
-        undo: possible && !course.before.is_empty(),
+        undo: possible && (course.run.is_some() || !course.before.is_empty()),
     }
 }
 
 /// `POST /api/grade/reassess`. One that is under way goes on.
 pub fn press(state: &AppState, by: &str, now: u64) -> Result<(), GradeRefusal> {
-    if !group(state).iter().any(|(id, _)| locked(state, id)) {
+    if !any_locked(state, &group(state)) {
         return Err(GradeRefusal::NothingToDo);
     }
     tracing::info!(by, "grader: the colours are looked at anew");
@@ -182,38 +213,53 @@ pub fn press(state: &AppState, by: &str, now: u64) -> Result<(), GradeRefusal> {
     Ok(())
 }
 
-/// `POST /api/grade/reassess/undo`: ends one that is under way and writes the values from before, each
-/// camera's in one write. What a camera did not take can be asked again.
+/// `POST /api/grade/reassess/undo`: ends one that still measures; else, also in the middle of the steps,
+/// writes the values from before, each camera's in one write. It goes on when the one who asked is gone.
+/// What a camera did not take can be asked again.
 pub async fn undo(state: &AppState, by: &str, now: u64) -> Result<(), GradeRefusal> {
+    if !any_locked(state, &group(state)) {
+        return Err(GradeRefusal::NothingToDo);
+    }
     let before = {
         let mut course = state.grade.course();
-        let before = std::mem::take(&mut course.before);
-        if before.is_empty() {
+        if course.run.as_ref().is_some_and(|r| !r.moving) {
+            tracing::info!(by, "grader: no new look at the colours");
+            course.end(ReassessState::Undone);
+            return Ok(());
+        }
+        if course.before.is_empty() {
             return Err(GradeRefusal::NothingToDo);
         }
-        course.end(ReassessState::Undone);
-        before
+        (course.run, course.ended) = (None, None);
+        std::mem::take(&mut course.before)
     };
     tracing::info!(by, ?before, "grader: the colours from before go back");
-    let mut writes = tokio::task::JoinSet::new();
-    for (id, values) in before {
-        let state = state.clone();
-        writes.spawn(async move {
-            let done = give_back(&state, &id, &values, now).await;
-            (id, values, done)
-        });
-    }
+    let state = state.clone();
+    let writes = tokio::spawn(async move { give_all_back(&state, before, now).await });
+    // A task that panicked has logged it.
+    writes.await.unwrap_or(Err(GradeRefusal::NotWritten))
+}
+
+async fn give_all_back(
+    state: &AppState,
+    before: BTreeMap<String, Values>,
+    now: u64,
+) -> Result<(), GradeRefusal> {
+    let writes = before.into_iter().map(|(id, values)| async move {
+        let done = give_back(state, &id, &values, now).await;
+        (id, values, done)
+    });
     let mut answer = Ok(());
-    while let Some(done) = writes.join_next().await {
-        // A task that panicked has logged it.
-        let Ok((id, values, done)) = done else {
-            answer = Err(GradeRefusal::NotWritten);
-            continue;
-        };
+    for (id, values, done) in futures::future::join_all(writes).await {
+        // One that is not locked any more is the automatic's again.
         if done == Err(GradeRefusal::NotWritten) {
             state.grade.course().before.insert(id, values);
             answer = done;
         }
+    }
+    let mut course = state.grade.course();
+    if answer.is_ok() && course.run.is_none() {
+        course.ended = Some(ReassessState::Undone);
     }
     answer
 }

@@ -34,6 +34,9 @@ let earlier = 0;
 const sentTo = async (request) => (await writes(request, "cam1")).slice(earlier);
 const program = (request, pgm) => request.post(`${STUBS.cam1}/__tally`, { data: { pgm } });
 
+const onAir = (request) =>
+  expect.poll(async () => (await (await request.get(`${SVC}/api/cameras/cam1/grade`)).json()).onAir).toBe(true);
+
 /** Too blue for the portrait beyond doubt: at 3800 K its skin has just the look's strength of colour. */
 const BLUE = 3200;
 
@@ -177,7 +180,7 @@ test("automatic writes nothing in program and goes in small steps else, also wit
 
   // On air the way back to the look asks first.
   await program(request, 1);
-  await expect.poll(async () => (await (await request.get(`${SVC}/api/cameras/cam1/grade`)).json()).onAir).toBe(true);
+  await onAir(request);
   await role(page, "grade-stop").click();
   await expect(role(page, "grade-question")).toBeVisible();
   // It is off already, whatever the answer.
@@ -197,11 +200,14 @@ test("while the colours are locked one press looks at them anew and one press ta
   const gate = consoleGate(page);
   await page.setViewportSize({ width: 390, height: 844 });
   await ready(request, { kelvin: 4100 });
+  // At rest it would look like after a power cycle, and the service gives the colours of before back.
+  await request.post(`${STUBS.cam1}/__state`, { data: { color: { ...corrector(true), saturation: 1.05 } } });
   play(request);
   await page.goto(`${SVC}/`);
   await waitForApp(page);
   await expect(role(page, "reassess")).toBeHidden();
   await program(request, 1);
+  await onAir(request);
   await request.put(`${SVC}/api/cameras/cam1/grade`, { data: { mode: "auto" } });
   await expect(role(page, "reassess")).toBeVisible();
   await expect(role(page, "reassess-text")).toHaveText("Farby sú počas vysielania zamknuté.");

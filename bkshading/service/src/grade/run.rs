@@ -3,7 +3,9 @@
 //!
 //! **Who may write to a camera on air.** Only a person: every press goes through [`allowed`] first and
 //! needs a confirmation when the camera is, or may be, on air. The automatic mode's own steps go out
-//! through [`automatic_step`], and only while the colours are not locked, see [`locked`].
+//! through [`automatic_step`], and while the colours are locked ([`locked`]) only when a person has
+//! asked for a new look at them ([`super::reassess`]): that press, and the one that takes it back, need
+//! no confirmation, because they are made for cameras on air.
 //!
 //! **A hand's change** shows as a value that neither the last reading nor the grader's last write
 //! explains ([`Known::foreign`]). It does not stop the automatic mode (owner, 26.12.2026: on auto it
@@ -85,7 +87,7 @@ pub(crate) fn air_now(state: &AppState, id: &str) -> Air {
 }
 
 /// Whether the automatic may write nothing to camera `id` now (owner, 27.12.2026: every write is seen
-/// as a flicker). While the venue is live that is so for all cameras. Without `[venue]` in the
+/// as a flicker), but for a reassessment ([`scope`]). While the venue is live that is so for all cameras. Without `[venue]` in the
 /// configuration nobody says that, and it is so for a camera that is, or may be, in program or preview.
 pub(super) fn locked(state: &AppState, id: &str) -> bool {
     if state.config.venue.poll_url().is_some() {
@@ -331,11 +333,16 @@ pub async fn tick(state: &AppState, cam: &CameraConfig, now: u64) {
         // The camera's state may be older than a write under way: then it is asked the next time.
         let turn = grader.write_turn(id);
         let Ok(_turn) = turn.try_lock() else { return };
-        let lost = state.agg.keep().lost(id, &relay);
+        // Colours the camera lost are nobody's change, and neither is their return.
+        let reported = if state.agg.keep().lost(id, &relay) {
+            values.only(&[KELVIN, TINT])
+        } else {
+            values.clone()
+        };
         let (foreign, moved) = grader.store.update(id, |c| {
             let before = c.known.now.clone();
             let foreign = if c.runs() {
-                c.takes(&values, !lost)
+                c.takes(&reported, true)
             } else {
                 Vec::new()
             };

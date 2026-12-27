@@ -444,7 +444,7 @@ async fn main() -> Result<()> {
         obs,
     };
 
-    // shading#129: while the venue is live the automatic writes nothing.
+    // shading#129: while the venue is live the automatic writes nothing by itself.
     match state.config.venue.poll_url() {
         Some(url) => {
             tokio::spawn(bkshading::grade::venue::follow(

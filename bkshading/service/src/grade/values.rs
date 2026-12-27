@@ -91,6 +91,12 @@ impl Values {
         self.0.iter().map(|(k, v)| (k.as_str(), *v))
     }
 
+    /// Only the values of `keys`.
+    pub fn only(&self, keys: &[&str]) -> Values {
+        let kept = self.0.iter().filter(|(k, _)| keys.contains(&k.as_str()));
+        Values(kept.map(|(k, v)| (k.clone(), *v)).collect())
+    }
+
     /// `self` with `changes` made.
     pub fn with(&self, changes: &[GradeChange]) -> Values {
         let mut out = self.clone();

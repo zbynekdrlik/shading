@@ -2,7 +2,7 @@
 //!
 //! The order is a colourist's: white balance, brightness of the face, black level, saturation,
 //! contrast, the tint of shadows and highlights; the skin is read again after every step, so it is
-//! also the last check. While the colours are locked it only measures; else it goes there in small steps.
+//! also the last check. How much of it a step may move says [`Scope`]; else it goes there in small steps.
 //!
 //! The camera's answer to the corrector was measured on one camera ([`answer`]). Another one, or
 //! another LUT, may differ, so every step goes only a part of the way, is small, and is followed by
