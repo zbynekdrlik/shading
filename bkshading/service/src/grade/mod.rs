@@ -6,6 +6,7 @@
 //! - [`look`]: what a look asks for, pure;
 //! - [`control`]: readings and look to a bounded step, or a reason to hold, pure;
 //! - [`white`]: the one white all cameras on automatic have, pure;
+//! - [`window`]: when a camera that is shown may be corrected, and by how much, pure;
 //! - [`store`]: mode, look, strength and the last known values per camera, kept over a restart;
 //! - [`run`]: the only part with IO: demand for pictures and writes.
 //!
@@ -18,3 +19,4 @@ pub mod run;
 pub mod store;
 pub mod values;
 pub mod white;
+pub mod window;

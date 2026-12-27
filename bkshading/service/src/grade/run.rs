@@ -3,8 +3,8 @@
 //!
 //! **Who may write to a camera on air.** Only a person: every press goes through [`allowed`] first and
 //! needs a confirmation when the camera is, or may be, on air. The automatic mode's own steps go out
-//! through [`automatic_step`], and never to a camera that is, or may be, in program, or is in preview
-//! ([`held`]): each write is seen as a flicker (owner, 27.12.2026).
+//! through [`automatic_step`]; to a camera in program or preview only the few that [`super::window`]
+//! allows in a long shot, because each write is seen as a flicker (owner, 27.12.2026).
 //!
 //! **A hand's change** shows as a value that neither the last reading nor the grader's last write
 //! explains ([`Known::foreign`]). It does not stop the automatic mode (owner, 26.12.2026: on auto it
@@ -30,6 +30,7 @@ use super::look::{valid_name, Look, Offset};
 use super::store::{CameraGrade, GradeStore};
 use super::values::{self, corrector_acts, neutral, Known, Values, KELVIN, TINT};
 use super::white::{Shift, White};
+use super::window::Place;
 use crate::config::CameraConfig;
 use crate::http::{tally_knowledge, AppState};
 use crate::preview::store::wall_clock_ms;
@@ -83,15 +84,19 @@ pub(crate) fn air_now(state: &AppState, id: &str) -> Air {
     air(id, tally_knowledge(state), state.agg.tally().as_ref())
 }
 
-/// Whether the automatic writes nothing to camera `id`: it is, or may be, in program, or it is in
-/// preview, from where a cut takes it on air.
-pub fn held(id: &str, knowledge: TallyKnowledge, tally: Option<&TallyState>) -> bool {
+/// Where camera `id` is for the automatic.
+pub fn place(id: &str, knowledge: TallyKnowledge, tally: Option<&TallyState>) -> Place {
     let next = tally.map(|t| t.pvw).filter(|n| *n != 0);
-    air(id, knowledge, tally) != Air::Off || (next.is_some() && next == tally_number(id))
+    match air(id, knowledge, tally) {
+        Air::On => Place::Program,
+        Air::Unknown => Place::Unknown,
+        Air::Off if next.is_some() && next == tally_number(id) => Place::Preview,
+        Air::Off => Place::Off,
+    }
 }
 
-fn held_now(state: &AppState, id: &str) -> bool {
-    held(id, tally_knowledge(state), state.agg.tally().as_ref())
+fn place_now(state: &AppState, id: &str) -> Place {
+    place(id, tally_knowledge(state), state.agg.tally().as_ref())
 }
 
 /// A person's press on a camera: on air only when they said that they know it.
@@ -364,7 +369,11 @@ pub async fn tick(state: &AppState, cam: &CameraConfig, now: u64) {
         corrector: corrector_acts(&values) == Some(true),
         kelvin_range: balance.kelvin_range,
         // A proposal is made for a press, which asks for a confirmation on air.
-        hold: auto && held_now(state, id),
+        place: if auto {
+            place_now(state, id)
+        } else {
+            Place::Off
+        },
         target: &target,
         white,
     };
@@ -404,7 +413,7 @@ pub async fn tick(state: &AppState, cam: &CameraConfig, now: u64) {
             d.changes.clear();
         }
         if l.status != Some(d.status) {
-            tracing::info!(camera = id, status = ?d.status, hold = input.hold, reading = ?l.reading, "grader: state");
+            tracing::info!(camera = id, status = ?d.status, place = ?input.place, reading = ?l.reading, "grader: state");
         }
         l.status = Some(d.status);
         d
@@ -413,7 +422,7 @@ pub async fn tick(state: &AppState, cam: &CameraConfig, now: u64) {
         grader.white().wish(id, wish, now);
     }
     if auto && !decision.changes.is_empty() {
-        automatic_step(state, cam, decision.changes, now).await;
+        automatic_step(state, cam, decision.changes, input.place, now).await;
     }
 }
 
@@ -438,15 +447,23 @@ fn common_white(state: &AppState, now: u64) -> Option<Shift> {
     state.grade.white().common(&group, now)
 }
 
-/// The automatic mode's own step, the only write without a person's press. A camera that is, or may
-/// be, in program, or is in preview, gets none.
-async fn automatic_step(state: &AppState, cam: &CameraConfig, changes: Vec<GradeChange>, now: u64) {
+/// The automatic mode's own step, the only write without a person's press. It was made for a camera
+/// `decided_at` some place, so it goes out only while the camera is still there.
+async fn automatic_step(
+    state: &AppState,
+    cam: &CameraConfig,
+    changes: Vec<GradeChange>,
+    decided_at: Place,
+    now: u64,
+) {
     let turn = state.grade.write_turn(&cam.id);
     let _turn = turn.lock().await;
     let go = || {
         // The operator may have cut to this camera, or taken it over, since the decision.
-        let may = !held_now(state, &cam.id) && state.grade.store.camera(&cam.id).runs();
-        may.then_some(Air::Off).ok_or(GradeRefusal::NothingToDo)
+        let stays = place_now(state, &cam.id) == decided_at;
+        let may = stays && state.grade.store.camera(&cam.id).runs();
+        may.then(|| air_now(state, &cam.id))
+            .ok_or(GradeRefusal::NothingToDo)
     };
     // The next look at the camera shows what came of it.
     let _ = write(state, cam, changes, GradeEvent::Step, now, go).await;
