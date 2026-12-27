@@ -14,6 +14,7 @@ use bkshading::grade::values::{
     KELVIN, LIFT_LUMA, SATURATION, SHUTTER, TINT,
 };
 use bkshading::grade::white::Shift;
+use bkshading::grade::window::Place;
 use bkshading::preview::frame::RawFrame;
 use bkshading::skin::detector::Face;
 use bkshading::skin::propose::{PER_MIRED, PER_TINT};
@@ -262,7 +263,7 @@ impl Sim {
             corrector: values.get(CODEC) == Some(1.0),
             values: &values,
             kelvin_range: (2500, 10_000),
-            hold: false,
+            place: Place::Off,
             target: &target,
             white: None,
         });
@@ -299,7 +300,7 @@ impl Sim {
             values: v,
             corrector: raw,
             kelvin_range: (2500, 10_000),
-            hold: false,
+            place: Place::Off,
             target: &self.target,
             white: None,
         };
@@ -1060,7 +1061,7 @@ impl Told {
     }
 
     /// `seconds` in which the camera shows `view`; after every write the readings start again.
-    fn run(&mut self, view: View, hold: bool, seconds: u64) {
+    fn run(&mut self, view: View, shown: bool, seconds: u64) {
         for _ in 0..seconds {
             let again = self.wrote.is_some_and(|at| self.now - at < 4_000);
             let decision = self.memory.decide(&Input {
@@ -1074,7 +1075,7 @@ impl Told {
                 values: &self.values,
                 corrector: true,
                 kelvin_range: (2500, 10_000),
-                hold,
+                place: if shown { Place::Unknown } else { Place::Off },
                 target: &self.target,
                 white: self.white,
             });
@@ -1149,9 +1150,9 @@ fn a_raised_gamma_does_not_put_the_saturation_above_the_looks_own() {
     assert!(knob <= own + 1e-9 && knob > own - 0.02, "{knob}");
 }
 
-/// The owner, 27.12.2026: every write to the camera in program is seen as a flicker.
+/// Every write to a camera in program is seen as a flicker, and without a tally nobody knows of a cut.
 #[test]
-fn a_held_camera_is_measured_and_never_written_to() {
+fn a_camera_that_may_be_in_program_is_measured_and_never_written_to() {
     for view in [
         reads(119.0, 0.44, 0.18),
         reads(119.0, 0.44, 0.40),

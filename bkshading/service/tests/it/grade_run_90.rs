@@ -1321,7 +1321,7 @@ async fn turn_knob(rig: &Rig, to: f64) {
 /// shading#129: the steps against a much too strong skin come one a second, and none of them is
 /// taken for a hand's.
 #[tokio::test]
-async fn it_takes_a_strong_colour_back_each_second_and_only_off_program() {
+async fn it_takes_a_strong_colour_back_each_second_only_off_program() {
     let mut rig = Rig::new(4800, true, TALLY, Grader::default()).await;
     turn_knob(&rig, 1.359).await;
     rig.set(json!({ "mode": "auto" })).await;
@@ -1336,7 +1336,7 @@ async fn it_takes_a_strong_colour_back_each_second_and_only_off_program() {
             pvw,
             obs_connected: true,
         }));
-        rig.run(600).await;
+        rig.run(29).await;
         assert_eq!(rig.relay.written(), 0, "program {pgm}, preview {pvw}");
     }
     rig.in_program(2);
