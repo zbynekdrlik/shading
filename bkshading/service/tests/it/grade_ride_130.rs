@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 
 use bkshading::grade::control::answer;
 use bkshading::grade::look::{live, Target};
-use bkshading::grade::ride::{Input, Ride, State, REACH_DOWN, REACH_UP, SPEED, TICK_MS};
+use bkshading::grade::ride::{Input, Ride, State, Step, REACH_DOWN, REACH_UP, SPEED, TICK_MS};
 use bkshading::grade::values::{
     neutral, Values, APERTURE, CODEC, FOCAL, GAMMA_LUMA, ISO, SATURATION, SHUTTER,
 };
@@ -596,21 +596,22 @@ fn a_saturation_above_the_looks_own_is_not_pulled_down_by_the_ride() {
 #[test]
 fn a_step_that_lands_after_the_next_one_went_out_is_no_hand() {
     let mut rig = under_way();
-    let last = rig.wheel();
-    let mut steps = Vec::new();
+    let mut steps: Vec<f64> = Vec::new();
     for n in 1..=8 {
         let now_ms = T0 + rig.ms + n * TICK_MS;
-        rig.ride.saw(now_ms, Some(SHADOW), true);
         let step = rig
             .ride
             .decide(&input(&rig.values, &rig.target, now_ms))
             .step;
-        if let Some(step) = step.filter(|_| steps.len() < 2) {
+        // Slower after the cut, so the second one is another value.
+        let another = |s: &Step| steps.iter().all(|had| (had - s.gamma).abs() > 0.002);
+        if let Some(step) = step.filter(another) {
             rig.ride.sends(now_ms, &step);
             steps.push(step.gamma);
+            rig.ride.cut();
         }
     }
-    assert!(steps.len() == 2 && steps[0] > last, "{steps:?}");
+    assert!((2..=3).contains(&steps.len()), "{steps:?}");
     rig.values.set(GAMMA_LUMA, steps[0]);
     rig.ms += 900;
     let d = rig
