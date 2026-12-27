@@ -211,7 +211,6 @@ impl Ride {
         }
         let way = self.way(i);
         self.steer(way.map_or(0.0, |w| w.inside), seconds);
-        self.speed = 0.0;
         let step = self.step(own, seconds);
         let state = match way {
             _ if self.speed != 0.0 => State::Moving,
