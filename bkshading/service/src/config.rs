@@ -11,6 +11,7 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use crate::grade::venue::VenueConfig;
 use crate::power::{default_machine_file, MachineConfig};
 use crate::preview::PreviewConfig;
 use crate::tally::TallyConfig;
@@ -37,6 +38,10 @@ pub struct ServiceConfig {
     /// service's `/state`; absent or empty = no tally.
     #[serde(default)]
     pub tally: TallyConfig,
+    /// Whether the venue is live (the optional `[venue]` table, shading#129): `live_url` = where
+    /// Companion gives its variable `live`; absent or empty = always live.
+    #[serde(default)]
+    pub venue: VenueConfig,
     /// The service's own HTTPS (shading#41, the #1414 standard): the optional `[tls]` table.
     /// Absent = no HTTPS listener, no ACME client, no `tls` in `/api/cameras` (today's behaviour).
     #[serde(default)]
@@ -337,6 +342,7 @@ impl ServiceConfig {
             cameras: Vec::new(),
             preview: PreviewConfig::default(),
             tally: TallyConfig::default(),
+            venue: VenueConfig::default(),
             tls: None,
             expected_shutter: None,
             expected_display_lut: None,

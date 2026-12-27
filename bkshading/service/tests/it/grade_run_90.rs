@@ -1490,3 +1490,59 @@ async fn a_cut_stops_the_correction_in_program_and_the_wait_begins_again() {
     let writes = seconds_with_a_write(&mut rig, 120).await;
     assert!(writes.is_empty(), "{writes:?}");
 }
+
+/// Companion's variable `live`: what it answers, `None` = an error.
+async fn companion(says: Arc<Mutex<Option<&'static str>>>) -> String {
+    use axum::routing::get;
+    let path = "/api/custom-variable/live/value";
+    let answer = move || async move {
+        let says = *says.lock().unwrap();
+        says.ok_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR)
+    };
+    let app = axum::Router::new().route(path, get(answer));
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}{path}", l.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    url
+}
+
+/// The owner, 27.12.2026: a camera that is shown is spared only while the venue is live.
+#[tokio::test]
+async fn with_nobody_watching_it_corrects_in_program_too() {
+    let says = Arc::new(Mutex::new(None));
+    let url = companion(says.clone()).await;
+    let extra = format!("{TALLY}[venue]\nlive_url = \"{url}\"\n");
+    let mut rig = Rig::new(4500, true, &extra, Grader::default()).await;
+    let url = rig.state.config.venue.poll_url().unwrap().to_string();
+    let (venue, power) = (rig.state.grade.venue.clone(), rig.state.agg.power().clone());
+    let often = std::time::Duration::from_millis(10);
+    tokio::spawn(bkshading::grade::venue::follow(venue, url, often, power));
+    let asked = || tokio::time::sleep(std::time::Duration::from_millis(300));
+    rig.in_program(1);
+    rig.set(json!({ "mode": "auto" })).await;
+
+    // No answer yet, live, and a word nobody knows: it holds (in all less than its half minute).
+    for word in [None, Some("1"), Some("undefined")] {
+        *says.lock().unwrap() = word;
+        asked().await;
+        rig.run(9).await;
+        assert_eq!(rig.relay.written(), 0, "{word:?}");
+    }
+    *says.lock().unwrap() = Some("0\n");
+    asked().await;
+    rig.run(12).await;
+    let count = rig.relay.written();
+    assert!(count > 0);
+    let first = rig.relay.writes.lock().unwrap()[0].clone();
+    assert_eq!(first["kelvin"], 4600, "still a small step");
+    // Companion is gone: the last value counts.
+    *says.lock().unwrap() = None;
+    asked().await;
+    rig.run(12).await;
+    let more = rig.relay.written();
+    assert!(more > count);
+    *says.lock().unwrap() = Some("1");
+    asked().await;
+    rig.run(12).await;
+    assert_eq!(rig.relay.written(), more);
+}

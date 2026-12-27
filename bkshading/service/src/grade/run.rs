@@ -29,6 +29,7 @@ use super::control::{aim, Input, Memory};
 use super::look::{valid_name, Look, Offset};
 use super::store::{CameraGrade, GradeStore};
 use super::values::{self, corrector_acts, neutral, Known, Values, KELVIN, TINT};
+use super::venue::Venue;
 use super::white::{Shift, White};
 use super::window::Place;
 use crate::config::CameraConfig;
@@ -136,6 +137,7 @@ impl Live {
 #[derive(Clone, Default)]
 pub struct Grader {
     pub store: GradeStore,
+    pub venue: Venue,
     live: Arc<Mutex<HashMap<String, Live>>>,
     white: Arc<Mutex<White>>,
     /// One write to a camera at a time.
