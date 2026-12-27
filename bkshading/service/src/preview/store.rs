@@ -84,6 +84,8 @@ pub struct PreviewStore {
     suspended: Arc<AtomicBool>,
     /// When the automatic grader last wanted a camera's picture (shading#90), wall-clock ms.
     graded_ms: Arc<Mutex<HashMap<String, u64>>>,
+    /// When the exposure ride last wanted every picture of a camera (shading#130), wall-clock ms.
+    ridden_ms: Arc<Mutex<HashMap<String, u64>>>,
     /// The skin helper's measurements (shading#85), fed by the same workers.
     skin: SkinWatch,
     /// The chart readings (shading#86), fed by the same workers.
@@ -168,6 +170,12 @@ impl PreviewStore {
         graded.insert(cam_id.to_string(), now_ms);
     }
 
+    /// The exposure ride needs every picture of `cam_id` (shading#130): the preview's own rate.
+    pub fn ride_wants(&self, cam_id: &str, now_ms: u64) {
+        let mut ridden = self.ridden_ms.lock().unwrap_or_else(|e| e.into_inner());
+        ridden.insert(cam_id.to_string(), now_ms);
+    }
+
     /// Who wants `cam_id`'s frames at `now_ms`.
     pub fn demand(&self, cam_id: &str, now_ms: u64) -> Demand {
         // For the seconds of a chart reading its camera is watched, panel or not (shading#86).
@@ -175,13 +183,19 @@ impl PreviewStore {
         if read || self.wanted(now_ms) {
             return Demand::Viewer;
         }
-        let mut graded = self.graded_ms.lock().unwrap_or_else(|e| e.into_inner());
-        let wants = graded.get_mut(cam_id).is_some_and(|at| {
-            // A clock that stepped back never stretches the demand.
-            *at = (*at).min(now_ms);
-            now_ms - *at <= GRADE_DEMAND_MS
-        });
-        if wants && !self.suspended() {
+        let wants = |asked: &Mutex<HashMap<String, u64>>| {
+            let mut asked = asked.lock().unwrap_or_else(|e| e.into_inner());
+            asked.get_mut(cam_id).is_some_and(|at| {
+                // A clock that stepped back never stretches the demand.
+                *at = (*at).min(now_ms);
+                now_ms - *at <= GRADE_DEMAND_MS
+            })
+        };
+        if self.suspended() {
+            Demand::Nobody
+        } else if wants(&self.ridden_ms) {
+            Demand::Viewer
+        } else if wants(&self.graded_ms) {
             Demand::Grader
         } else {
             Demand::Nobody

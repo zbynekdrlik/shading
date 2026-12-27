@@ -574,6 +574,41 @@ test("a typed number is written before the control that is touched next, also wh
   gate.assertClean();
 });
 
+for (const [where, size] of [["a phone", { width: 390, height: 844 }], ["a tablet", { width: 768, height: 1024 }], ["a computer", { width: 1600, height: 1000 }]]) {
+  test(`the brightness of a wheel has its own reset, which leaves its colour, on ${where}, console clean (shading#83)`, async ({ page, request }, info) => {
+    const gate = consoleGate(page);
+    await page.setViewportSize(size);
+    const tuned = { red: 0.2, green: -0.1, blue: -0.1, luma: 0.05 };
+    const look = { ...neutral(true), lift: tuned, gain: { red: 1.1, green: 1, blue: 0.9, luma: 1.5 } };
+    await setState(request, "cam4", { color: look });
+    await open(page, "cam4");
+    await expect(role(page, "color-lift-luma-val")).toHaveValue("0,050");
+    // Only now does the page show this look and not the one of the test before.
+    const before = await rgb(page, "lift");
+    await expect(role(page, "color-lift-reset")).toHaveAttribute("title", "Vynulovať celé koliesko");
+    for (const key of ["lift", "gamma", "gain", "offset"]) {
+      const reset = role(page, `color-${key}-luma-reset`);
+      await expect(reset).toHaveAttribute("title", "Vynulovať jas");
+      const box = await reset.boundingBox();
+      expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
+      // The slider beside it stays long enough for a finger.
+      expect((await role(page, `color-${key}-luma`).boundingBox()).width).toBeGreaterThanOrEqual(80);
+    }
+    await role(page, "color-lift-luma-reset").click();
+    await expect.poll(() => last(request, "cam4")).toEqual({ lift: { luma: 0 } });
+    await expect(role(page, "color-lift-luma-val")).toHaveValue("0,000");
+    expect(await rgb(page, "lift")).toBe(before);
+    await role(page, "color-gain-luma-reset").click();
+    await expect.poll(() => last(request, "cam4")).toEqual({ gain: { luma: 1 } });
+    const has = (await (await request.get(`${STUBS.cam4}/api/state`)).json()).color;
+    expect(has.lift).toEqual({ ...tuned, luma: 0 });
+    expect(has.gain).toEqual({ ...look.gain, luma: 1 });
+    await page.screenshot({ path: info.outputPath("luma-reset.png") });
+    expect(await role(page, "colors").evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+    gate.assertClean();
+  });
+}
+
 test("on a phone the wheels fit without sideways scrolling and no notice moves them, console clean (shading#83)", async ({ page, request }, info) => {
   const gate = consoleGate(page);
   await page.setViewportSize({ width: 390, height: 844 });
@@ -621,5 +656,26 @@ test("on a phone the wheels fit without sideways scrolling and no notice moves t
   await setState(request, "cam1", { color: neutral(true) });
   await expect(role(page, "codec-notice")).toHaveText("", { timeout: 10000 });
   expect(await top()).toEqual(start);
+  gate.assertClean();
+});
+
+test("on a tablet no number of the wheels is cut in its field, console clean (shading#83)", async ({ page, request }, info) => {
+  const gate = consoleGate(page);
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await open(page, "cam1");
+  await setState(request, "cam1", {
+    color: { ...neutral(true), lift: { ...wheel(-1.888), luma: -2 }, gamma: wheel(-3.888), gain: wheel(15.888), offset: wheel(-7.888), hue: -0.888 },
+  });
+  await expect(role(page, "color-offset-blue")).toHaveValue("-7,888", { timeout: 10000 });
+  const cut = () =>
+    page.evaluate(() =>
+      [...document.querySelectorAll(".colors .num")].filter((e) => e.scrollWidth > e.clientWidth).map((e) => e.dataset.role),
+    );
+  await page.screenshot({ path: info.outputPath("wheels-tablet.png") });
+  for (const width of [768, 900, 1024, 1100]) {
+    await page.setViewportSize({ width, height: 1024 });
+    expect(await cut(), `${width} px`).toEqual([]);
+  }
+  expect(await role(page, "colors").evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
   gate.assertClean();
 });

@@ -20,6 +20,13 @@ bind = "0.0.0.0:8770"
 # [tally]
 # url = "http://127.0.0.1:9240/state"
 
+# Whether the venue is live (shading#129). Optional: Companion's custom variable `live`, plain text,
+# read once a second and never written. `1` or anything but `0` = live: the automatic grader writes
+# nothing to any camera. `0` = it works on all of them. Without an answer the last value counts,
+# before the first one the venue is live. Without this table it holds cameras in program and preview.
+# [venue]
+# live_url = "http://companion.lan:8000/api/custom-variable/live/value"
+
 # The shutter every camera must run (shading#47), a denominator: 100 = 1/100 s (owner 16.12.2026:
 # 1/100 at both venues). Without it (and without a camera's own `expected_shutter`) the camera is
 # not checked, and `GET /api/status` reports health `warn` naming it (v0.2.30). A camera

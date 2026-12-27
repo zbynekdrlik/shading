@@ -444,6 +444,18 @@ async fn main() -> Result<()> {
         obs,
     };
 
+    // shading#129: while the venue is live the automatic writes nothing by itself.
+    match state.config.venue.poll_url() {
+        Some(url) => {
+            tokio::spawn(bkshading::grade::venue::follow(
+                state.grade.venue.clone(),
+                url.to_string(),
+                bkshading::grade::venue::POLL_INTERVAL,
+                state.agg.power().clone(),
+            ));
+        }
+        None => tracing::info!("venue: no [venue] live_url in the config, the automatic holds cameras in program and preview"),
+    }
     bkshading::grade::run::start(&state);
     bkshading::keep::start(
         state.agg.clone(),

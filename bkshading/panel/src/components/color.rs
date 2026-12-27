@@ -15,8 +15,9 @@ use crate::behave::color::{
     balance_text, codec_notice, drag, in_program, key_move, keyboard, luma_set, luma_span,
     not_taken, number, percent, point_place, range_text, reset_all, switch_refusal, wheel_name,
     wheel_reset, wheel_title, CodecNotice, Draft, Entry, Knob, Part, Undo, LUMA_TITLE, RANGE_MS,
-    RESET_ALL_TEXT, RESET_ALL_TITLE, RESET_TITLE, SWITCH_CONFIRM, SWITCH_IN_PGM, SWITCH_NO,
-    SWITCH_RUNS, SWITCH_TEXT, SWITCH_YES, UNDO_TEXT, UNDO_TITLE,
+    RESET_ALL_TEXT, RESET_ALL_TITLE, RESET_LUMA_TITLE, RESET_TITLE, RESET_WHEEL_TITLE,
+    SWITCH_CONFIRM, SWITCH_IN_PGM, SWITCH_NO, SWITCH_RUNS, SWITCH_TEXT, SWITCH_YES, UNDO_TEXT,
+    UNDO_TITLE,
 };
 use crate::store::{color_io, net, Store};
 
@@ -410,8 +411,8 @@ fn WheelControl(
                 <button
                     type="button"
                     data-role=format!("color-{key}-reset")
-                    title=RESET_TITLE
-                    aria-label=format!("{RESET_TITLE} {}", wheel_name(kind))
+                    title=RESET_WHEEL_TITLE
+                    aria-label=format!("{RESET_WHEEL_TITLE} {}", wheel_name(kind))
                     disabled=dead
                     on:click=move |_| write.run(wheel_reset(kind))
                 >
@@ -474,6 +475,17 @@ fn WheelControl(
                     off=off
                     on_value=Callback::new(move |v| write.run(luma_set(kind, v)))
                 />
+                <button
+                    type="button"
+                    class="back"
+                    data-role=format!("color-{key}-luma-reset")
+                    title=RESET_LUMA_TITLE
+                    aria-label=format!("{RESET_LUMA_TITLE} {}", wheel_name(kind))
+                    disabled=dead
+                    on:click=move |_| write.run(luma_set(kind, kind.neutral()))
+                >
+                    "↺"
+                </button>
             </div>
         </div>
     }

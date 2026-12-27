@@ -34,6 +34,9 @@ let earlier = 0;
 const sentTo = async (request) => (await writes(request, "cam1")).slice(earlier);
 const program = (request, pgm) => request.post(`${STUBS.cam1}/__tally`, { data: { pgm } });
 
+const onAir = (request) =>
+  expect.poll(async () => (await (await request.get(`${SVC}/api/cameras/cam1/grade`)).json()).onAir).toBe(true);
+
 /** Too blue for the portrait beyond doubt: at 3800 K its skin has just the look's strength of colour. */
 const BLUE = 3200;
 
@@ -54,7 +57,7 @@ async function ready(request, { raw = true, kelvin = BLUE } = {}) {
 
 async function reset(request) {
   for (const id of Object.keys(STUBS)) {
-    await request.put(`${SVC}/api/cameras/${id}/grade`, { data: { mode: "off", look: "film-warm", strength: 100 } });
+    await request.put(`${SVC}/api/cameras/${id}/grade`, { data: { mode: "off", look: "film-warm", strength: 100, ride: false } });
   }
   await request.delete(`${SVC}/api/looks/${encodeURIComponent("Kázeň")}`);
 }
@@ -131,7 +134,7 @@ test("a proposal says what it changes and why, one press writes it, undo gives i
   gate.assertClean();
 });
 
-test("automatic goes in small steps in program, also with the panel closed, a hand does not stop it, and one press puts the look back, console clean (shading#90)", async ({ page, request }, info) => {
+test("automatic writes nothing in program and goes in small steps else, also with the panel closed, a hand does not stop it, and one press puts the look back, console clean (shading#90)", async ({ page, request }, info) => {
   const gate = consoleGate(page);
   await page.setViewportSize({ width: 1600, height: 1100 });
   await ready(request, { kelvin: 4100 });
@@ -140,9 +143,12 @@ test("automatic goes in small steps in program, also with the panel closed, a ha
   await open(page, "auto");
   await expect(button(page, "cam1")).toHaveText("Auto");
   const count = async () => (await sentTo(request)).length;
+  await status(page, "locked");
+  await expect(role(page, "grade-headline")).toHaveText("Farby sú zamknuté.");
+  expect(await count()).toBe(0);
+  await program(request, 2);
   await expect.poll(count, { timeout: 60000 }).toBeGreaterThan(0);
-  await expect(role(page, "grade-why")).toContainText("Kamera je v programe, preto idem po malých krokoch");
-  await expect(role(page, "grade-log")).toContainText("(v programe)");
+  await expect(role(page, "grade-why")).toContainText("Idem po malých krokoch");
   await page.screenshot({ path: info.outputPath("grade-auto.png") });
 
   // Nobody watches any more: the preview's viewers time out after 10 seconds.
@@ -156,7 +162,7 @@ test("automatic goes in small steps in program, also with the panel closed, a ha
   }
   const kelvins = [4100, ...sent.map((w) => w.kelvin).filter(Boolean)];
   for (let i = 1; i < kelvins.length; i++) {
-    expect(Math.abs(1e6 / kelvins[i] - 1e6 / kelvins[i - 1])).toBeLessThanOrEqual(3.4);
+    expect(Math.abs(kelvins[i] - kelvins[i - 1])).toBeLessThanOrEqual(100);
   }
 
   // Somebody turns the kelvin on the camera itself.
@@ -172,6 +178,9 @@ test("automatic goes in small steps in program, also with the panel closed, a ha
   await expect(role(page, "grade-log")).toContainText("Niekto zmenil kameru ručne, meriam znova.");
   await expect.poll(count, { timeout: 60000 }).toBeGreaterThan(after);
 
+  // On air the way back to the look asks first.
+  await program(request, 1);
+  await onAir(request);
   await role(page, "grade-stop").click();
   await expect(role(page, "grade-question")).toBeVisible();
   // It is off already, whatever the answer.
@@ -184,6 +193,46 @@ test("automatic goes in small steps in program, also with the panel closed, a ha
   expect(look.contrast.adjust).toBe(1.1);
   expect(look.gamma).toMatchObject({ red: 0.008, blue: -0.008 });
   await expect(button(page, "cam1")).toHaveText("Pleť");
+  gate.assertClean();
+});
+
+test("while the colours are locked one press looks at them anew and one press takes it back, console clean (shading#90)", async ({ page, request }, info) => {
+  const gate = consoleGate(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await ready(request);
+  // At rest it would look like after a power cycle, and the service gives the colours of before back.
+  await request.post(`${STUBS.cam1}/__state`, { data: { color: { ...corrector(true), saturation: 1.05 } } });
+  play(request);
+  await page.goto(`${SVC}/`);
+  await waitForApp(page);
+  await expect(role(page, "reassess")).toBeHidden();
+  await program(request, 1);
+  await onAir(request);
+  await request.put(`${SVC}/api/cameras/cam1/grade`, { data: { mode: "auto" } });
+  await expect(role(page, "reassess")).toBeVisible();
+  await expect(role(page, "reassess-text")).toHaveText("Farby sú počas vysielania zamknuté.");
+  await expect(role(page, "reassess-undo")).toBeDisabled();
+  await page.waitForTimeout(15000);
+  expect(await sentTo(request)).toEqual([]);
+
+  await role(page, "reassess-start").click();
+  const text = role(page, "reassess-text");
+  await expect(text).toHaveAttribute("data-state", "moving", { timeout: 25000 });
+  await expect(role(page, "reassess-start")).toBeDisabled();
+  await page.screenshot({ path: info.outputPath("reassess.png") });
+  await expect(text).toHaveAttribute("data-state", /done|timeout/, { timeout: 70000 });
+  const has = async () => (await relay(request, "cam1")).kelvin;
+  expect(await has()).toBeGreaterThan(BLUE);
+  const sent = (await sentTo(request)).length;
+  await page.waitForTimeout(8000);
+  expect((await sentTo(request)).length).toBe(sent);
+
+  await role(page, "reassess-undo").click();
+  await expect(text).toHaveText("Farby sú vrátené späť.");
+  expect(await has()).toBe(BLUE);
+  await expect(role(page, "reassess-undo")).toBeDisabled();
+  const wide = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  expect(wide).toBeLessThanOrEqual(0);
   gate.assertClean();
 });
 
@@ -271,5 +320,58 @@ test("on a phone it fits without sideways scrolling and no text moves the button
   expect((await place()).sideways).toBe(0);
   await role(page, "grade-log").scrollIntoViewIfNeeded();
   await page.screenshot({ path: info.outputPath("grade-phone-auto.png") });
+  gate.assertClean();
+});
+
+test("the brightness of the face follows by itself also in program, a hand on the wheel ends it and a press starts it again, console clean (shading#130)", async ({ page, request }, info) => {
+  const gate = consoleGate(page);
+  await page.setViewportSize({ width: 1600, height: 1100 });
+  await ready(request, { kelvin: 4500 });
+  // Colours of its own: to a camera without any the service gives back those of the test before.
+  await request.post(`${STUBS.cam1}/__state`, { data: { color: { ...corrector(true), lift: { ...wheel(0), red: 0.01 } } } });
+  await program(request, 1);
+  const light = play(request, { wheel: true });
+  await open(page, "propose");
+  const ride = role(page, "grade-ride");
+  const says = role(page, "grade-ride-says");
+  // Only for the automatic, and off until somebody wants it.
+  await expect(ride).toBeDisabled();
+  await role(page, "grade-mode-auto").click();
+  await expect(ride).toBeEnabled();
+  await expect(ride).toHaveAttribute("aria-pressed", "false");
+  await expect(says).toBeEmpty();
+  await ride.click();
+  await expect(ride).toHaveAttribute("aria-pressed", "true");
+  await expect(says).toHaveText(/^(Jas tváre|Tvár je)/);
+
+  // Into the shadow: the wheel goes up in small steps, and nothing else is written on air.
+  earlier = (await writes(request, "cam1")).length;
+  const wheelNow = async () => (await color(request, "cam1")).gamma.luma;
+  light.cam1 = [0.5, 0.5, 0.5];
+  await expect.poll(wheelNow, { timeout: 20000 }).toBeGreaterThan(0.08);
+  await page.screenshot({ path: info.outputPath("grade-ride.png") });
+  const sent = (await sentTo(request)).map((w) => w.color);
+  let last = sent[0].gamma.luma;
+  for (const c of sent) {
+    expect(Object.keys(c).filter((k) => c[k] != null && !["gamma", "saturation"].includes(k))).toEqual([]);
+    expect(Object.keys(c.gamma).filter((k) => c.gamma[k] != null)).toEqual(["luma"]);
+    expect(Math.abs(c.gamma.luma - last)).toBeLessThanOrEqual(0.0061);
+    last = c.gamma.luma;
+  }
+
+  // Somebody turns the wheel at the camera, when no step is under way: one would write over it.
+  await expect(says).not.toContainText("dolaďujem", { timeout: 20000 });
+  const now = await color(request, "cam1");
+  await request.post(`${STUBS.cam1}/__state`, { data: { color: { ...now, gamma: { ...now.gamma, luma: -0.03 } } } });
+  await expect(says).toContainText("Jas niekto nastavil ručne", { timeout: 15000 });
+  await expect(ride).toHaveAttribute("aria-pressed", "false");
+  await page.waitForTimeout(3000);
+  expect(await wheelNow()).toBe(-0.03);
+  await ride.click();
+  await expect(ride).toHaveAttribute("aria-pressed", "true");
+  await expect.poll(wheelNow, { timeout: 20000 }).toBeGreaterThan(0);
+  await ride.click();
+  await expect(ride).toHaveAttribute("aria-pressed", "false");
+  await expect(says).toBeEmpty();
   gate.assertClean();
 });

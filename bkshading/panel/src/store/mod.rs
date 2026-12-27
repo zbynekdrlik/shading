@@ -23,7 +23,7 @@ pub mod view_window;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use bkshading_proto::grade::GradeBadge;
+use bkshading_proto::grade::{GradeBadge, ReassessView};
 use bkshading_proto::layout::{hidden_count, LayoutDoc};
 use bkshading_proto::preset::{Preset, RecallAnswer};
 use bkshading_proto::settings::VenueSettings;
@@ -75,6 +75,8 @@ pub struct Store {
     pub chart_for: RwSignal<Option<String>>,
     /// The cameras whose automatic grader is on (shading#90).
     pub grades: RwSignal<BTreeMap<String, GradeBadge>>,
+    /// The new look at the locked colours (shading#90).
+    pub reassess: RwSignal<ReassessView>,
     /// How the cards stand (shading#24), remembered per device.
     pub card_layout: RwSignal<CardLayout>,
     /// The colour mode for the room (shading#24), remembered per device.
@@ -130,6 +132,7 @@ impl Store {
             skin_undo: RwSignal::new(BTreeMap::new()),
             chart_for: RwSignal::new(None),
             grades: RwSignal::new(BTreeMap::new()),
+            reassess: RwSignal::new(ReassessView::default()),
             card_layout: RwSignal::new(CardLayout::default()),
             theme_mode: RwSignal::new(ThemeMode::default()),
             tls: RwSignal::new(None),

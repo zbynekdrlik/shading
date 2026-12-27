@@ -109,6 +109,15 @@ button { font: inherit; color: inherit; }
     border-bottom: 1px solid var(--bad-text); font-size: 16px; font-weight: 700; text-align: center;
 }
 
+/* shading#90: the new look at the locked colours, only while they are locked. */
+.reassess { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 16px 0; }
+.reassess button {
+    min-height: 48px; padding: 0 16px; border-radius: 12px; border: 1px solid var(--line);
+    background: var(--btn); color: var(--btn-text); font-size: 16px; font-weight: 600; cursor: pointer;
+}
+.reassess button:disabled { opacity: 0.45; cursor: default; }
+.reassess span { flex: 1 1 200px; min-width: 0; font-size: 15px; font-weight: 600; color: var(--label); }
+
 /* ===== Card sizing (shading#24 version D, Marcel): the ONE place for card widths and in-card sizes.
    A card is never narrower than --card-min (no trimmed or overflowing text) and never wider than
    --card-max (no endless stretch: on a 3840 px (4K) screen all 8 cards fit in one row). Everything
@@ -690,6 +699,18 @@ dialog.settings .pacts button[aria-pressed="true"] { background: var(--accent); 
 .colors .knob input[type=range] { flex: 1; min-width: 0; touch-action: pan-y; }
 .colors .knob .num { flex: 0 0 60px; }
 .colors .back { min-width: 44px; padding: 0; font-size: 20px; line-height: 1; }
+/* A narrow wheel: the slider gets a line of its own under the number and its reset, and a letter
+   stands over its number, which needs the whole width. */
+@media (max-width: 1100px) {
+    .colors .wheelbox { padding: 8px 5px; }
+    .colors .wrgb { gap: 2px; }
+    .colors .part { flex-direction: column; gap: 0; }
+    .colors .letter { font-size: 12px; line-height: 14px; }
+    .colors .num { padding: 0; letter-spacing: -0.4px; }
+    .colors .part .num { flex: none; }
+    .colors .wheelbox .knob { flex-wrap: wrap; justify-content: space-between; gap: 4px; }
+    .colors .wheelbox .knob input[type=range] { order: 1; flex: 1 0 100%; }
+}
 @media (max-width: 760px) {
     .colors .wheels { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .colors .knobs { grid-template-columns: 1fr; gap: 6px; }
@@ -704,9 +725,6 @@ dialog.settings .pacts button[aria-pressed="true"] { background: var(--accent); 
     .colors .codec span { flex: 0 0 100%; }
     .colors .wheels { gap: 8px; }
     .colors .wheelbox { padding: 8px 4px; }
-    .colors .wrgb { gap: 2px; }
-    .colors .part { flex-direction: column; gap: 0; }
-    .colors .letter { font-size: 12px; line-height: 14px; }
     /* 16px: an iPhone zooms the page into a smaller field. */
     .colors .num { flex: none; height: 44px; padding: 0; font-size: 16px; letter-spacing: -0.7px; }
     .colors .knob .num { flex: 0 0 56px; }
@@ -767,6 +785,7 @@ dialog.settings .pacts button[aria-pressed="true"] { background: var(--accent); 
 .skin .glab { color: var(--label); font-size: 15px; font-weight: 600; }
 .skin .seg button { border: 0; border-radius: 0; background: transparent; color: var(--dim); }
 .skin .seg button[aria-pressed="true"] { background: var(--btn); color: var(--text); box-shadow: inset 0 -3px 0 var(--accent); }
+.skin .gride[aria-pressed="true"] { border-color: var(--ok); color: var(--ok); }
 /* Its place is always there: a question moves nothing. */
 .skin .gask {
     flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 4px 12px; border-radius: 12px;
@@ -775,6 +794,10 @@ dialog.settings .pacts button[aria-pressed="true"] { background: var(--accent); 
 .skin .gask.gone { visibility: hidden; }
 .skin .gask span { flex: 1; min-width: 0; }
 .skin .gask .yes { border-color: var(--warn-text); }
+/* With the ride's key beside the modes there is no room for the question in their line. */
+@media (max-width: 1100px) {
+    .skin .gask { position: absolute; z-index: 1; left: 0; right: 0; top: calc(100% + 6px); min-height: 60px; }
+}
 .skin .gsay { height: 200px; overflow-y: auto; }
 .skin .gsay ul { margin: 4px 0 0; padding: 0; list-style: none; font-size: 15px; line-height: 20px; }
 .skin .gmore { display: grid; gap: 8px; }
@@ -810,6 +833,7 @@ dialog.settings .pacts button[aria-pressed="true"] { background: var(--accent); 
     .skin .gmodes { flex: 1; flex-wrap: wrap; gap: 6px; }
     .skin .glab, .skin .gmodes .seg, .skin .glook label { flex: 0 0 100%; }
     .skin .gmodes .seg button { flex: 1; padding: 0 4px; }
+    .skin .gride { flex: 1; }
     .skin .glook select { flex: 1; }
     /* Over the scope: not over the button that was just pressed, so a second tap confirms nothing. */
     .skin .gask { position: absolute; z-index: 1; left: 0; right: 0; top: calc(100% + 6px); height: 112px; flex-wrap: wrap; align-content: center; font-size: 14px; }

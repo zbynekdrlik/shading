@@ -18,7 +18,7 @@ use crate::grade::picture;
 use crate::preview::frame::RawFrame;
 use crate::skin::autofocus::{recent, Choice, Ear, Found, Heard};
 use crate::skin::detector::{Detector, Face, SAME};
-use crate::skin::measure::{median, read_skin};
+use crate::skin::measure::{face_light, median, read_skin};
 
 /// How long after the last question a camera is still measured. The panel asks once a second.
 pub const DEMAND_MS: u64 = 4_000;
@@ -71,6 +71,12 @@ struct Camera {
     source: Option<(u64, FaceSource)>,
     /// Where the face of the last measurement was, and when.
     square: Option<(u64, FaceBox)>,
+    /// How often the followed person was another one.
+    person: u32,
+    /// The exposure ride (shading#130): when it asked last, and the light on the face in each picture
+    /// since, with the person.
+    ridden_ms: Option<u64>,
+    lights: VecDeque<(u64, Option<f64>, u32)>,
 }
 
 /// A measurement that is due.
@@ -249,6 +255,31 @@ impl SkinWatch {
         recent(at, now_ms, SQUARE_MS).then_some(square)
     }
 
+    /// The light on the face in every picture of `cam` since the last question, for the exposure ride.
+    /// The question is the demand, as with [`Self::ask`].
+    pub fn lights(&self, cam: &str, now_ms: u64) -> Vec<(u64, Option<f64>, u32)> {
+        let mut cameras = self.lock();
+        let c = cameras.entry(cam.to_string()).or_default();
+        c.ridden_ms = Some(now_ms);
+        c.lights.drain(..).collect()
+    }
+
+    /// The light on the face in the picture of `now_ms`; dropped when no ride asks.
+    pub fn lit(&self, cam: &str, now_ms: u64, light: impl FnOnce() -> Option<f64>) {
+        let person = self.lock().get_mut(cam).and_then(|c| {
+            // A clock that stepped back never stretches the demand.
+            c.ridden_ms = c.ridden_ms.map(|at| at.min(now_ms));
+            let rides = c.ridden_ms.is_some_and(|at| now_ms - at <= DEMAND_MS);
+            rides.then_some(c.person)
+        });
+        let Some(person) = person else { return };
+        let light = light();
+        tracing::debug!(cam, light, person, "skin: light on the face");
+        if let Some(c) = self.lock().get_mut(cam) {
+            c.lights.push_back((now_ms, light, person));
+        }
+    }
+
     /// Marks `cam` as being measured now, if it is due.
     fn begin(&self, cam: &str, now_ms: u64) -> Option<Due> {
         let mut cameras = self.lock();
@@ -305,6 +336,23 @@ impl SkinWatch {
     /// The preview worker's raw frame of `cam`: measured when somebody asks and it is time, else
     /// nothing happens. Whether it was measured.
     pub fn look(&self, cam: &str, frame: &RawFrame, now_ms: u64) -> bool {
+        let measured = self.read(cam, frame, now_ms);
+        // Around the newest box.
+        self.lit(cam, now_ms, || {
+            let b = self.square(cam, now_ms)?;
+            let (width, height) = (f64::from(frame.width), f64::from(frame.height));
+            let face = Face {
+                x: (b.x + b.width / 2.0) * width,
+                y: (b.y + b.height / 2.0) * height,
+                width: b.width * width,
+                height: b.height * height,
+            };
+            face_light(frame, &face)
+        });
+        measured
+    }
+
+    fn read(&self, cam: &str, frame: &RawFrame, now_ms: u64) -> bool {
         let size = (frame.width, frame.height);
         self.measure(cam, now_ms, Some(size), |due| {
             // the same camera comes in another size from the switcher than over NDI (shading#109)
@@ -374,6 +422,7 @@ impl SkinWatch {
         }
         if let (Some((face, same)), Ok(faces)) = (seen.face, &seen.faces) {
             if !same {
+                c.person += 1;
                 c.restart();
             }
             c.face = Some((face, faces.len()));

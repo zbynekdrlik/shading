@@ -135,6 +135,8 @@ pub fn router(state: AppState) -> Router {
             put(skin::put_reference).delete(skin::delete_reference),
         )
         .route("/api/grade", get(grade::badges))
+        .route("/api/grade/reassess", post(grade::reassess))
+        .route("/api/grade/reassess/undo", post(grade::reassess_undo))
         .route(
             "/api/cameras/{id}/grade",
             get(grade::get_grade).put(grade::put_grade),
@@ -662,6 +664,7 @@ async fn set_params(
     if !crate::grade::run::worth_sending(&state, &id, &req) {
         return Json(serde_json::json!({ "ok": true })).into_response();
     }
+    let _turn = crate::grade::ride_run::hand(&state, &id, &req).await;
     match state.agg.forward_set(cam, &req).await {
         Ok(relay_state) => {
             // issue 1337: push an IMMEDIATE confirmation over the WS if the relay returned its
