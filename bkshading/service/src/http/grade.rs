@@ -1,4 +1,5 @@
 //! The automatic grader's routes (shading#90): `GET /api/grade` (every camera's mode and state),
+//! `POST /api/grade/reassess` and `…/undo` (a new look at the locked colours),
 //! `GET` / `PUT /api/cameras/:id/grade`, `POST …/grade/{apply,undo,stop}`, and the looks. A refusal
 //! is 200 `{error}` (Chromium logs every 4xx as a console error); an unknown camera or press is
 //! 404, a failed file write 500 `{error: "write"}`.
@@ -12,7 +13,7 @@ use bkshading_proto::grade::{GradePress, GradePut, GradeRefusal, LookPut};
 
 use super::{capped_body, post_client, AppState};
 use crate::config::CameraConfig;
-use crate::grade::run;
+use crate::grade::{reassess, run};
 use crate::preview::store::wall_clock_ms;
 
 pub(super) type Peer = ConnectInfo<std::net::SocketAddr>;
@@ -45,7 +46,33 @@ pub(super) async fn body_of<T: serde::de::DeserializeOwned>(
 }
 
 pub(super) async fn badges(State(state): State<AppState>) -> Response {
-    Json(serde_json::json!({ "cameras": state.grade.badges() })).into_response()
+    let view = reassess::view(&state);
+    Json(serde_json::json!({ "cameras": state.grade.badges(), "reassess": view })).into_response()
+}
+
+/// `POST /api/grade/reassess`, without a body: a Companion button sends the same.
+pub(super) async fn reassess(
+    State(state): State<AppState>,
+    ConnectInfo(peer): Peer,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    let client = post_client(peer, &headers);
+    match reassess::press(&state, &client, wall_clock_ms()) {
+        Ok(()) => badges(State(state)).await,
+        Err(why) => refused(why),
+    }
+}
+
+pub(super) async fn reassess_undo(
+    State(state): State<AppState>,
+    ConnectInfo(peer): Peer,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    let client = post_client(peer, &headers);
+    match reassess::undo(&state, &client, wall_clock_ms()).await {
+        Ok(()) => badges(State(state)).await,
+        Err(why) => refused(why),
+    }
 }
 
 pub(super) async fn get_grade(State(state): State<AppState>, Path(id): Path<String>) -> Response {

@@ -1,7 +1,9 @@
 //! shading#90: "Prehodnotiť farby". While live the colours are locked; one press opens the lock for all
 //! cameras together, for at most a minute, and one press takes it back.
 
+use bkshading::grade::look::live;
 use bkshading::grade::run::Grader;
+use bkshading::grade::values::{CONTRAST, GAMMA_LUMA, LIFT_LUMA};
 use bkshading::preview::store::wall_clock_ms;
 use bkshading_proto::skin::SkinReading;
 use serde_json::{json, Value};
@@ -26,14 +28,16 @@ impl Stage {
         let mut rig = Rig::build(&beside, kelvins.0, true, &extra, Grader::default()).await;
         for relay in [&rig.relay, &second] {
             let mut s = relay.state.lock().unwrap();
-            s.color.as_mut().unwrap().saturation = Some(saturation);
+            // What it does not move is at the look's own, but for the tints of the wheels.
+            let (c, look) = (s.color.as_mut().unwrap(), live().corrector);
+            c.saturation = Some(saturation);
+            c.contrast.as_mut().unwrap().adjust = look.get(CONTRAST).unwrap();
+            c.gamma.as_mut().unwrap().luma = look.get(GAMMA_LUMA).unwrap();
+            c.lift.as_mut().unwrap().luma = look.get(LIFT_LUMA).unwrap();
         }
         rig.poll().await;
         rig.on_the_switcher(1, 2);
-        rig.skin = SkinReading {
-            brightness: 0.62,
-            ..skin(124.1, 0.20)
-        };
+        rig.skin = live().skin;
         let other = rig.skin;
         for id in ["cam1", "cam2"] {
             let body = json!({ "mode": "auto", "look": "live" });
@@ -105,7 +109,8 @@ async fn one_press_brings_all_cameras_to_the_common_goal_in_small_steps_and_lock
     for relay in [&stage.rig.relay, &stage.second] {
         let mut before = None;
         for w in relay.writes.lock().unwrap().iter() {
-            for (key, v) in w.as_object().unwrap() {
+            let fields = w.as_object().unwrap().iter();
+            for (key, v) in fields.filter(|(_, v)| !v.is_null()) {
                 match key.as_str() {
                     "kelvin" => {
                         let v = v.as_i64().unwrap();
@@ -115,7 +120,9 @@ async fn one_press_brings_all_cameras_to_the_common_goal_in_small_steps_and_lock
                     "tint" => {}
                     // The exposure, the black and the contrast are no part of it.
                     "color" => {
-                        let keys: Vec<_> = v.as_object().unwrap().keys().collect();
+                        let v = v.as_object().unwrap().iter();
+                        let keys: Vec<_> =
+                            v.filter(|(_, v)| !v.is_null()).map(|(k, _)| k).collect();
                         assert_eq!(keys, ["saturation"], "{w}");
                     }
                     _ => panic!("{w}"),
@@ -163,14 +170,14 @@ async fn in_coloured_light_or_without_a_face_it_changes_nothing_and_says_so() {
 
 #[tokio::test]
 async fn a_coloured_light_in_the_middle_of_it_stops_it() {
-    let mut stage = Stage::open(LIVE, (4000, 9000), 1.0).await;
+    let mut stage = Stage::open(LIVE, (4000, 5200), 1.0).await;
     stage.press(PRESS).await;
     stage.run(12).await;
     let count = stage.written();
     assert!(count > 0);
     stage.other = skin(330.0, 0.6);
-    // A reading of it takes some seconds.
-    stage.run(8).await;
+    // It is read only once the steps of the white are over, which need no reading.
+    stage.run(12).await;
     let state = stage.reassess().await;
     assert_eq!(
         (&state["state"], &state["undo"]),

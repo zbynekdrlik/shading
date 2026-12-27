@@ -150,6 +150,16 @@ const EXPOSURE_OFF: f64 = 0.12;
 /// Less than this part of the expected improvement, and the corrections do not help.
 const HELPS: f64 = 0.25;
 
+/// What a step may move now (shading#90, #129).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    All,
+    /// White, tint and saturation: somebody asked for a new look at the colours.
+    Colours,
+    /// The colours are locked: only measure.
+    Nothing,
+}
+
 /// What the controller sees.
 #[derive(Debug, Clone, Copy)]
 pub struct Input<'a> {
@@ -160,8 +170,7 @@ pub struct Input<'a> {
     /// The corrector acts on the picture.
     pub corrector: bool,
     pub kelvin_range: (i64, i64),
-    /// The colours are locked: only measure (shading#129).
-    pub hold: bool,
+    pub scope: Scope,
     pub target: &'a Target,
     /// The white all cameras on automatic have together, as a shift from the look's own; `None` =
     /// this camera's white follows its own picture.
@@ -516,7 +525,7 @@ impl Memory {
         // A clock that stepped back starts the times again.
         self.last_step = self.last_step.map(|at| at.min(i.now_ms));
         // The common white needs no face: a camera that sees nobody has it too.
-        if let Some(white) = i.white.filter(|_| !i.hold) {
+        if let Some(white) = i.white.filter(|_| i.scope != Scope::Nothing) {
             if let Some(step) = self.common_white(white, i) {
                 return step;
             }
@@ -568,10 +577,16 @@ impl Memory {
             moves.push(self.white_balance(&seen.reading, i));
         }
         if i.corrector {
-            moves.push(self.face(&seen.reading, i));
-            moves.push(self.deep(seen.black, i));
             let most = self.wanted_saturation(i);
-            moves.extend(look_values(i, most, self.reach()));
+            let [saturation, rest @ ..] = look_values(i, most, self.reach());
+            if i.scope != Scope::Colours {
+                moves.push(self.face(&seen.reading, i));
+                moves.push(self.deep(seen.black, i));
+            }
+            moves.push(saturation);
+            if i.scope != Scope::Colours {
+                moves.extend(rest);
+            }
         }
         let limited = moves.iter().any(|m| m.limited);
         let mut changes = Vec::new();
@@ -582,7 +597,7 @@ impl Memory {
         if changes.is_empty() {
             return hold(self.nothing(&reading, i, limited), advice);
         }
-        if i.hold {
+        if i.scope == Scope::Nothing {
             self.credits.clear();
             return hold(GradeStatus::Locked, advice);
         }

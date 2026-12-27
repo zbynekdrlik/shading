@@ -177,6 +177,7 @@ test("automatic writes nothing in program and goes in small steps else, also wit
 
   // On air the way back to the look asks first.
   await program(request, 1);
+  await expect.poll(async () => (await (await request.get(`${SVC}/api/cameras/cam1/grade`)).json()).onAir).toBe(true);
   await role(page, "grade-stop").click();
   await expect(role(page, "grade-question")).toBeVisible();
   // It is off already, whatever the answer.

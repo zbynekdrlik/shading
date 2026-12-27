@@ -3,7 +3,7 @@
 //! from it. The readings go through the real [`SkinWatch`]; only the face detector is replaced.
 
 use bkshading::grade::control::{
-    aim, Decision, Input, Memory, GAMMA_LIMIT, LIFT_LIMIT, MIRED_LIMIT, TINT_LIMIT,
+    aim, Decision, Input, Memory, Scope, GAMMA_LIMIT, LIFT_LIMIT, MIRED_LIMIT, TINT_LIMIT,
 };
 use bkshading::grade::look::{film_warm, live, natural, Look, Offset, Target};
 use bkshading::grade::picture;
@@ -262,7 +262,7 @@ impl Sim {
             corrector: values.get(CODEC) == Some(1.0),
             values: &values,
             kelvin_range: (2500, 10_000),
-            hold: false,
+            scope: Scope::All,
             target: &target,
             white: None,
         });
@@ -299,7 +299,7 @@ impl Sim {
             values: v,
             corrector: raw,
             kelvin_range: (2500, 10_000),
-            hold: false,
+            scope: Scope::All,
             target: &self.target,
             white: None,
         };
@@ -1067,7 +1067,7 @@ impl Told {
                 values: &self.values,
                 corrector: true,
                 kelvin_range: (2500, 10_000),
-                hold,
+                scope: if hold { Scope::Nothing } else { Scope::All },
                 target: &self.target,
                 white: self.white,
             });

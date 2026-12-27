@@ -1,0 +1,241 @@
+//! "Prehodnotiť farby" (shading#90): while the colours are locked a person can open the lock with one
+//! press, for all cameras on automatic together. They are measured for some seconds, go in small steps
+//! to their common goal (white, tint and saturation only), and are locked again there or after
+//! [`MOST_MS`]. In coloured light, or when no camera is sure of a face, nothing changes. One press takes
+//! it back.
+//!
+//! [`Course`] is pure; the automatic's own tick feeds it. All of it lives in memory: a restart locks.
+
+use std::collections::{BTreeMap, HashMap};
+
+use bkshading_proto::grade::{GradeEvent, GradeRefusal, GradeStatus, ReassessState, ReassessView};
+
+use super::run::{air_now, locked, relay_state, write};
+use super::values::{Values, KELVIN, SATURATION, TINT};
+use crate::http::AppState;
+
+/// So long it only measures.
+const MEASURE_MS: u64 = 5_000;
+/// So long it waits for a sure face.
+const FACE_MS: u64 = 15_000;
+/// Counted from the press.
+const MOST_MS: u64 = 60_000;
+/// Every camera must have had nothing to do for so long: one may move the common white again.
+const SETTLED_MS: u64 = 3_000;
+
+/// What a camera said last, and since when it has nothing to do.
+struct Seen {
+    status: GradeStatus,
+    quiet: Option<u64>,
+}
+
+struct Run {
+    began: u64,
+    moving: bool,
+    seen: HashMap<String, Seen>,
+}
+
+#[derive(Default)]
+pub struct Course {
+    run: Option<Run>,
+    ended: Option<ReassessState>,
+    /// The three values of each camera from before the last one that moved something.
+    before: BTreeMap<String, Values>,
+}
+
+/// The colours a reassessment moves.
+fn colours(values: &Values) -> Values {
+    let mut out = Values::default();
+    for key in [KELVIN, TINT, SATURATION] {
+        if let Some(v) = values.get(key) {
+            out.set(key, v);
+        }
+    }
+    out
+}
+
+/// Whether it stands on a calm, readable face in an honest light.
+fn sure(status: GradeStatus) -> bool {
+    use GradeStatus as S;
+    matches!(
+        status,
+        S::InLook | S::Locked | S::AtLimit | S::NotHelping | S::Correcting
+    )
+}
+
+/// Whether more may come of it by itself in a moment.
+fn under_way(status: GradeStatus) -> bool {
+    use GradeStatus as S;
+    matches!(
+        status,
+        S::Correcting | S::Measuring | S::Changing | S::WriteFailed
+    )
+}
+
+impl Course {
+    /// Whether the lock is open at `now`.
+    pub fn moves(&self, now: u64) -> bool {
+        let run = self.run.as_ref().filter(|r| r.moving);
+        run.is_some_and(|r| now.saturating_sub(r.began) < MOST_MS)
+    }
+
+    fn begin(&mut self, now: u64) {
+        if self.run.is_none() {
+            self.run = Some(Run {
+                began: now,
+                moving: false,
+                seen: HashMap::new(),
+            });
+        }
+    }
+
+    fn end(&mut self, how: ReassessState) {
+        self.run = None;
+        self.ended = Some(how);
+        tracing::info!(?how, "grader: the colours are locked again");
+    }
+
+    /// Camera `id` said `status` at `now`. `group` = all cameras on automatic with their values.
+    pub fn saw(&mut self, id: &str, status: GradeStatus, now: u64, group: &[(String, Values)]) {
+        let Some(run) = &mut self.run else { return };
+        run.began = run.began.min(now);
+        let since = run.seen.get(id).and_then(|s| s.quiet).unwrap_or(now);
+        let quiet = (!under_way(status)).then_some(since.min(now));
+        run.seen.insert(id.to_string(), Seen { status, quiet });
+        let time = now - run.began;
+        let seen: Vec<Option<&Seen>> = group.iter().map(|(id, _)| run.seen.get(id)).collect();
+        let any = |f: fn(GradeStatus) -> bool| seen.iter().flatten().any(|s| f(s.status));
+        let coloured = any(|s| s == GradeStatus::ColouredLight);
+        if run.moving {
+            let settled = |s: &Option<&Seen>| {
+                let quiet = s.and_then(|s| s.quiet);
+                quiet.is_some_and(|at| now.saturating_sub(at) >= SETTLED_MS)
+            };
+            if coloured {
+                self.end(ReassessState::ColouredLight);
+            } else if seen.iter().all(settled) {
+                self.end(ReassessState::Done);
+            } else if time >= MOST_MS {
+                self.end(ReassessState::Timeout);
+            }
+        } else if time < MEASURE_MS {
+        } else if coloured {
+            self.end(ReassessState::ColouredLight);
+        } else if any(sure) {
+            run.moving = true;
+            run.seen.clear();
+            self.before = group
+                .iter()
+                .map(|(id, values)| (id.clone(), colours(values)))
+                .collect();
+            tracing::info!(before = ?self.before, "grader: the lock of the colours is open");
+        } else if time >= FACE_MS {
+            self.end(ReassessState::NoFace);
+        }
+    }
+
+    fn state(&self) -> ReassessState {
+        match &self.run {
+            Some(run) if run.moving => ReassessState::Moving,
+            Some(_) => ReassessState::Measuring,
+            None => self.ended.unwrap_or_default(),
+        }
+    }
+}
+
+/// The cameras on automatic, with the values they report.
+fn group(state: &AppState) -> Vec<(String, Values)> {
+    let doc = state.grade.store.doc();
+    let cameras = state.config.cameras.iter();
+    cameras
+        .filter(|c| c.ndi_preview.is_some())
+        .filter(|c| doc.cameras.get(&c.id).is_some_and(|g| g.runs()))
+        .filter_map(|c| Some((c.id.clone(), Values::of(&relay_state(state, &c.id)?))))
+        .collect()
+}
+
+/// What the look at camera `id` said, for a reassessment under way.
+pub(super) fn saw(state: &AppState, id: &str, status: GradeStatus, now: u64) {
+    if state.grade.course().run.is_some() {
+        let group = group(state);
+        state.grade.course().saw(id, status, now, &group);
+    }
+}
+
+pub fn view(state: &AppState) -> ReassessView {
+    let possible = group(state).iter().any(|(id, _)| locked(state, id));
+    let course = state.grade.course();
+    ReassessView {
+        state: course.state(),
+        possible,
+        undo: possible && !course.before.is_empty(),
+    }
+}
+
+/// `POST /api/grade/reassess`. One that is under way goes on.
+pub fn press(state: &AppState, by: &str, now: u64) -> Result<(), GradeRefusal> {
+    if !group(state).iter().any(|(id, _)| locked(state, id)) {
+        return Err(GradeRefusal::NothingToDo);
+    }
+    tracing::info!(by, "grader: the colours are looked at anew");
+    state.grade.course().begin(now);
+    Ok(())
+}
+
+/// `POST /api/grade/reassess/undo`: ends one that is under way and writes the values from before, each
+/// camera's in one write. What a camera did not take can be asked again.
+pub async fn undo(state: &AppState, by: &str, now: u64) -> Result<(), GradeRefusal> {
+    let before = {
+        let mut course = state.grade.course();
+        let before = std::mem::take(&mut course.before);
+        if before.is_empty() {
+            return Err(GradeRefusal::NothingToDo);
+        }
+        course.end(ReassessState::Undone);
+        before
+    };
+    tracing::info!(by, ?before, "grader: the colours from before go back");
+    let mut writes = tokio::task::JoinSet::new();
+    for (id, values) in before {
+        let state = state.clone();
+        writes.spawn(async move {
+            let done = give_back(&state, &id, &values, now).await;
+            (id, values, done)
+        });
+    }
+    let mut answer = Ok(());
+    while let Some(done) = writes.join_next().await {
+        // A task that panicked has logged it.
+        let Ok((id, values, done)) = done else {
+            answer = Err(GradeRefusal::NotWritten);
+            continue;
+        };
+        if done == Err(GradeRefusal::NotWritten) {
+            state.grade.course().before.insert(id, values);
+            answer = done;
+        }
+    }
+    answer
+}
+
+async fn give_back(
+    state: &AppState,
+    id: &str,
+    values: &Values,
+    now: u64,
+) -> Result<(), GradeRefusal> {
+    let cam = state.config.cameras.iter().find(|c| c.id == id);
+    let cam = cam.ok_or(GradeRefusal::UnknownCamera)?;
+    // A step that was under way finishes first.
+    let turn = state.grade.write_turn(id);
+    let _turn = turn.lock().await;
+    let has = relay_state(state, id).ok_or(GradeRefusal::NotWritten)?;
+    let changes = Values::of(&has).whole_to(values);
+    // An automatic that is not locked would only undo it.
+    let go = || {
+        let may = locked(state, id);
+        may.then(|| air_now(state, id))
+            .ok_or(GradeRefusal::NothingToDo)
+    };
+    write(state, cam, changes, GradeEvent::Undone, now, go).await
+}

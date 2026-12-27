@@ -24,8 +24,9 @@ use bkshading_proto::preset::{has_tally_number, not_applied_of, TallyKnowledge};
 use bkshading_proto::skin::SkinReading;
 use bkshading_proto::wire::{RelayState, SetRequest};
 
-use super::control::{aim, Input, Memory};
+use super::control::{aim, Input, Memory, Scope};
 use super::look::{valid_name, Look, Offset};
+use super::reassess::{self, Course};
 use super::store::{CameraGrade, GradeStore};
 use super::values::{self, corrector_acts, neutral, Known, Values, KELVIN, SATURATION, TINT};
 use super::venue::Venue;
@@ -86,12 +87,23 @@ pub(crate) fn air_now(state: &AppState, id: &str) -> Air {
 /// Whether the automatic may write nothing to camera `id` now (owner, 27.12.2026: every write is seen
 /// as a flicker). While the venue is live that is so for all cameras. Without `[venue]` in the
 /// configuration nobody says that, and it is so for a camera that is, or may be, in program or preview.
-fn locked(state: &AppState, id: &str) -> bool {
+pub(super) fn locked(state: &AppState, id: &str) -> bool {
     if state.config.venue.poll_url().is_some() {
         return state.grade.venue.is_live();
     }
     let next = state.agg.tally().map(|t| t.pvw).filter(|n| *n != 0);
     air_now(state, id) != Air::Off || next.is_some() && next == tally_number(id)
+}
+
+/// What the automatic may move on camera `id` at `now`.
+fn scope(state: &AppState, id: &str, now: u64) -> Scope {
+    if !locked(state, id) {
+        Scope::All
+    } else if state.grade.course().moves(now) {
+        Scope::Colours
+    } else {
+        Scope::Nothing
+    }
 }
 
 /// A person's press on a camera: on air only when they said that they know it.
@@ -134,6 +146,7 @@ pub struct Grader {
     pub venue: Venue,
     live: Arc<Mutex<HashMap<String, Live>>>,
     white: Arc<Mutex<White>>,
+    course: Arc<Mutex<Course>>,
     /// One write to a camera at a time.
     writes: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
 }
@@ -161,6 +174,10 @@ impl Grader {
 
     fn white(&self) -> MutexGuard<'_, White> {
         self.white.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(super) fn course(&self) -> MutexGuard<'_, Course> {
+        self.course.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// What camera `id` steers to is another now.
@@ -295,6 +312,7 @@ pub async fn tick(state: &AppState, cam: &CameraConfig, now: u64) {
         if before != Some(status) {
             tracing::info!(camera = id, ?status, "grader: waits");
         }
+        reassess::saw(state, id, status, now);
     };
     if !state.agg.power().is_on() {
         return wait(GradeStatus::ServiceOff);
@@ -356,7 +374,11 @@ pub async fn tick(state: &AppState, cam: &CameraConfig, now: u64) {
         corrector: corrector_acts(&values) == Some(true),
         kelvin_range: balance.kelvin_range,
         // A proposal is made for a press, which asks for a confirmation on air.
-        hold: auto && locked(state, id),
+        scope: if auto {
+            scope(state, id, now)
+        } else {
+            Scope::All
+        },
         target: &target,
         white,
     };
@@ -391,7 +413,7 @@ pub async fn tick(state: &AppState, cam: &CameraConfig, now: u64) {
             d.changes.clear();
         }
         if l.status != Some(d.status) {
-            tracing::info!(camera = id, status = ?d.status, locked = input.hold, reading = ?l.reading, "grader: state");
+            tracing::info!(camera = id, status = ?d.status, scope = ?input.scope, reading = ?l.reading, "grader: state");
         }
         l.status = Some(d.status);
         d
@@ -399,8 +421,11 @@ pub async fn tick(state: &AppState, cam: &CameraConfig, now: u64) {
     if let Some(wish) = grader.live(id, |l| l.memory.wish()) {
         grader.white().wish(id, wish, now);
     }
+    if auto {
+        reassess::saw(state, id, decision.status, now);
+    }
     if auto && !decision.changes.is_empty() {
-        automatic_step(state, cam, decision.changes, now).await;
+        automatic_step(state, cam, decision.changes, input.scope, now).await;
     }
 }
 
@@ -438,13 +463,20 @@ fn common_white(state: &AppState, now: u64) -> Option<Shift> {
     state.grade.white().common(&group, now)
 }
 
-/// The automatic mode's own step, the only write without a person's press.
-async fn automatic_step(state: &AppState, cam: &CameraConfig, changes: Vec<GradeChange>, now: u64) {
+/// The automatic mode's own step, the only write without a person's press. `decided` = what it
+/// was allowed to move when it was made.
+async fn automatic_step(
+    state: &AppState,
+    cam: &CameraConfig,
+    changes: Vec<GradeChange>,
+    decided: Scope,
+    now: u64,
+) {
     let turn = state.grade.write_turn(&cam.id);
     let _turn = turn.lock().await;
     let go = || {
         // Live may have begun, or the operator cut to this camera, since the decision.
-        let may = !locked(state, &cam.id) && state.grade.store.camera(&cam.id).runs();
+        let may = scope(state, &cam.id, now) == decided && state.grade.store.camera(&cam.id).runs();
         may.then(|| air_now(state, &cam.id))
             .ok_or(GradeRefusal::NothingToDo)
     };
