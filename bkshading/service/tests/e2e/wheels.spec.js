@@ -574,6 +574,40 @@ test("a typed number is written before the control that is touched next, also wh
   gate.assertClean();
 });
 
+for (const [where, size] of [["a phone", { width: 390, height: 844 }], ["a tablet", { width: 768, height: 1024 }], ["a computer", { width: 1600, height: 1000 }]]) {
+  test(`the brightness of a wheel has its own reset, which leaves its colour, on ${where}, console clean (shading#83)`, async ({ page, request }, info) => {
+    const gate = consoleGate(page);
+    await page.setViewportSize(size);
+    const tuned = { red: 0.2, green: -0.1, blue: -0.1, luma: 0.05 };
+    const look = { ...neutral(true), lift: tuned, gain: { red: 1.1, green: 1, blue: 0.9, luma: 1.5 } };
+    await setState(request, "cam4", { color: look });
+    await open(page, "cam4");
+    const before = await rgb(page, "lift");
+    await expect(role(page, "color-lift-luma-val")).toHaveValue("0,050");
+    await expect(role(page, "color-lift-reset")).toHaveAttribute("title", "Vynulovať celé koliesko");
+    for (const key of ["lift", "gamma", "gain", "offset"]) {
+      const reset = role(page, `color-${key}-luma-reset`);
+      await expect(reset).toHaveAttribute("title", "Vynulovať jas");
+      const box = await reset.boundingBox();
+      expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
+      // The slider beside it stays long enough for a finger.
+      expect((await role(page, `color-${key}-luma`).boundingBox()).width).toBeGreaterThanOrEqual(80);
+    }
+    await role(page, "color-lift-luma-reset").click();
+    await expect.poll(() => last(request, "cam4")).toEqual({ lift: { luma: 0 } });
+    await expect(role(page, "color-lift-luma-val")).toHaveValue("0,000");
+    expect(await rgb(page, "lift")).toBe(before);
+    await role(page, "color-gain-luma-reset").click();
+    await expect.poll(() => last(request, "cam4")).toEqual({ gain: { luma: 1 } });
+    const has = (await (await request.get(`${STUBS.cam4}/api/state`)).json()).color;
+    expect(has.lift).toEqual({ ...tuned, luma: 0 });
+    expect(has.gain).toEqual({ ...look.gain, luma: 1 });
+    await page.screenshot({ path: info.outputPath("luma-reset.png") });
+    expect(await role(page, "colors").evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+    gate.assertClean();
+  });
+}
+
 test("on a phone the wheels fit without sideways scrolling and no notice moves them, console clean (shading#83)", async ({ page, request }, info) => {
   const gate = consoleGate(page);
   await page.setViewportSize({ width: 390, height: 844 });

@@ -109,6 +109,15 @@ button { font: inherit; color: inherit; }
     border-bottom: 1px solid var(--bad-text); font-size: 16px; font-weight: 700; text-align: center;
 }
 
+/* shading#90: the new look at the locked colours, only while they are locked. */
+.reassess { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 16px 0; }
+.reassess button {
+    min-height: 48px; padding: 0 16px; border-radius: 12px; border: 1px solid var(--line);
+    background: var(--btn); color: var(--btn-text); font-size: 16px; font-weight: 600; cursor: pointer;
+}
+.reassess button:disabled { opacity: 0.45; cursor: default; }
+.reassess span { flex: 1 1 200px; min-width: 0; font-size: 15px; font-weight: 600; color: var(--label); }
+
 /* ===== Card sizing (shading#24 version D, Marcel): the ONE place for card widths and in-card sizes.
    A card is never narrower than --card-min (no trimmed or overflowing text) and never wider than
    --card-max (no endless stretch: on a 3840 px (4K) screen all 8 cards fit in one row). Everything
@@ -690,6 +699,11 @@ dialog.settings .pacts button[aria-pressed="true"] { background: var(--accent); 
 .colors .knob input[type=range] { flex: 1; min-width: 0; touch-action: pan-y; }
 .colors .knob .num { flex: 0 0 60px; }
 .colors .back { min-width: 44px; padding: 0; font-size: 20px; line-height: 1; }
+/* A narrow wheel: the slider gets a line of its own under the number and its reset. */
+@media (max-width: 1100px) {
+    .colors .wheelbox .knob { flex-wrap: wrap; justify-content: space-between; gap: 4px; }
+    .colors .wheelbox .knob input[type=range] { order: 1; flex: 1 0 100%; }
+}
 @media (max-width: 760px) {
     .colors .wheels { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .colors .knobs { grid-template-columns: 1fr; gap: 6px; }

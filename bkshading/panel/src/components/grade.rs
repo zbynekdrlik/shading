@@ -3,7 +3,7 @@
 //! skin helper's. The rules are `behave::grade`, the IO `store::grade_io`.
 
 use bkshading_proto::grade::{
-    GradeMode, GradePress, GradePut, GradeReport, LookView, MAX_LOOK_NAME,
+    GradeMode, GradePress, GradePut, GradeReport, LookView, ReassessState, MAX_LOOK_NAME,
 };
 use bkshading_proto::skin::FaceBox;
 use leptos::prelude::*;
@@ -11,15 +11,16 @@ use leptos::task::spawn_local;
 
 use crate::behave::alerts::clock_text;
 use crate::behave::grade::{
-    change_lines, explanation, headline, log_text, look_text, note, question, refusal_text,
-    ride_runs, ride_text, APPLY_TEXT, CANCEL_TEXT, CONFIRM_TEXT, DELETE_TEXT, DELETE_TITLE,
-    EMPTY_LOG, MODES, MODE_LABEL, NAME_HINT, RIDE_TEXT, RIDE_TITLE, SAVE_TEXT, SAVE_TITLE,
-    STOP_TEXT, UNDO_TEXT,
+    change_lines, explanation, headline, log_text, look_text, note, question, reassess_refusal,
+    reassess_text, refusal_text, ride_runs, ride_text, APPLY_TEXT, CANCEL_TEXT, CONFIRM_TEXT,
+    DELETE_TEXT, DELETE_TITLE, EMPTY_LOG, MODES, MODE_LABEL, NAME_HINT, REASSESS_TEXT,
+    REASSESS_TITLE, REASSESS_UNDO_TEXT, RIDE_TEXT, RIDE_TITLE, SAVE_TEXT, SAVE_TITLE, STOP_TEXT,
+    UNDO_TEXT,
 };
 use crate::behave::skin::NO_ANSWER;
 use crate::components::color::focus;
 use crate::store::grade_io::{self, Failure};
-use crate::store::net;
+use crate::store::{net, Store};
 
 /// The sheet's grading state. Cheap to copy (signals).
 #[derive(Clone, Copy)]
@@ -172,6 +173,54 @@ impl Grading {
                 None => self.ask(),
             }
         });
+    }
+}
+
+/// Under the header while the colours of a camera on automatic are locked (shading#90).
+#[component]
+pub fn Reassess() -> impl IntoView {
+    let store = expect_context::<Store>();
+    let busy = RwSignal::new(false);
+    let failure = RwSignal::new(None::<&'static str>);
+    let state = move || store.reassess.with(|r| r.state);
+    // What came of it since, here or on another panel, counts more than an old refusal.
+    Effect::new(move |_| {
+        store.reassess.track();
+        failure.set(None);
+    });
+    let running = move || matches!(state(), ReassessState::Measuring | ReassessState::Moving);
+    let press = move |tail: &'static str| {
+        busy.set(true);
+        failure.set(None);
+        spawn_local(async move {
+            let got = grade_io::reassess(store, tail).await;
+            busy.set(false);
+            failure.set(got.err().map(|why| why.map_or(NO_ANSWER, reassess_refusal)));
+        });
+    };
+    view! {
+        <div class="reassess" data-role="reassess" hidden=move || !store.reassess.with(|r| r.possible)>
+            <button
+                type="button"
+                data-role="reassess-start"
+                title=REASSESS_TITLE
+                disabled=move || busy.get() || running()
+                on:click=move |_| press("")
+            >
+                {REASSESS_TEXT}
+            </button>
+            <button
+                type="button"
+                data-role="reassess-undo"
+                disabled=move || busy.get() || !store.reassess.with(|r| r.undo)
+                on:click=move |_| press("/undo")
+            >
+                {REASSESS_UNDO_TEXT}
+            </button>
+            <span role="status" data-role="reassess-text" data-state=move || super::word(&state())>
+                {move || failure.get().unwrap_or_else(|| reassess_text(state()))}
+            </span>
+        </div>
     }
 }
 

@@ -105,6 +105,8 @@ pub struct Ride {
     /// Where the wheel is, finer than the camera's steps, and how fast it moves in a second.
     gamma: f64,
     speed: f64,
+    /// The look's own gamma.
+    own: f64,
     /// The saturation at the look's own gamma or above; `None` = the camera reports none, or it is a
     /// hand's.
     saturation: Option<f64>,
@@ -147,11 +149,11 @@ impl Ride {
     }
 
     /// The grader itself set the saturation: with the wheel where it is that is the right one.
-    pub fn regraded(&mut self, now_ms: u64, saturation: f64, target: &Target) {
-        let (Some(last), Some(own)) = (self.trail.back(), target.corrector.get(GAMMA_LUMA)) else {
+    pub fn regraded(&mut self, now_ms: u64, saturation: f64) {
+        let Some(last) = self.trail.back() else {
             return;
         };
-        self.saturation = Some(saturation * stronger(last.gamma, own));
+        self.saturation = Some(saturation * stronger(last.gamma, self.own));
         self.trail.push_back(Had {
             at_ms: now_ms,
             saturation: Some(saturation),
@@ -188,14 +190,15 @@ impl Ride {
         if self.exposed_anew(i) {
             self.readings.clear();
         }
-        self.take_over(i, now, own);
+        self.own = own;
+        self.take_over(i, now);
         if self.stopped {
             self.halt();
             return state(State::Stopped);
         }
         let way = self.way(i);
         self.steer(way, seconds);
-        let step = self.step(own, seconds);
+        let step = self.step(seconds);
         let state = match way {
             _ if self.speed != 0.0 => State::Moving,
             None => State::Holding,
@@ -234,11 +237,11 @@ impl Ride {
     }
 
     /// Begins with what the camera has; later on, sees whether somebody else changed it.
-    fn take_over(&mut self, i: &Input, gamma: f64, own: f64) {
+    fn take_over(&mut self, i: &Input, gamma: f64) {
         let saturation = i.values.get(SATURATION);
         if self.trail.is_empty() {
             self.gamma = gamma;
-            self.saturation = saturation.map(|s| s * stronger(gamma, own));
+            self.saturation = saturation.map(|s| s * stronger(gamma, self.own));
             self.trail.push_back(Had {
                 at_ms: i.now_ms,
                 gamma,
@@ -293,14 +296,14 @@ impl Ride {
     }
 
     /// Where the speed takes the wheel; `None` while that is less than the camera's precision.
-    fn step(&mut self, own: f64, seconds: f64) -> Option<Step> {
+    fn step(&mut self, seconds: f64) -> Option<Step> {
         let to = self.gamma + self.speed * seconds;
         if rounded(to) == rounded(self.gamma) {
             self.gamma = to;
             return None;
         }
         self.given = Some(to);
-        let saturation = self.saturation.map(|s| rounded(s / stronger(to, own)));
+        let saturation = self.saturation.map(|s| rounded(s / stronger(to, self.own)));
         Some(Step {
             gamma: rounded(to),
             saturation,

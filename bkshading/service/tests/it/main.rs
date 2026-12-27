@@ -20,6 +20,7 @@ mod fake_vswitcher;
 mod fresh_view_27;
 mod grade_90;
 mod grade_live_129;
+mod grade_reassess_90;
 mod grade_ride_130;
 mod grade_ride_run_130;
 mod grade_run_90;

@@ -1062,6 +1062,9 @@ goes onto one camera, all, or the cameras selected on the cards, each camera get
   answer = the last value, none yet = live. Without `[venue]` a camera is held in program, in preview,
   without a tally and at program 0. Do not bring back corrections of the colour while live, not for a red
   face in the shadow either (shading#129): that is the exposure's work (shading#130).
+- "Prehodnotiť farby" (`grade/reassess.rs`) opens that lock for all cameras together for at most a minute, and
+  only for white, tint and saturation. A coloured light that begins while the white steps go is seen only
+  once they pause: every write starts the readings again.
 - The steps are small (`STEP`: 100 K, gamma 0.02, saturation 0.015): the camera can be cut to a second later.
   Only a proposal, written by a person's press, goes the whole way at once.
 - A raised gamma is not made up for by saturation (`wanted_saturation`): that put the knob at 1.359 for a look

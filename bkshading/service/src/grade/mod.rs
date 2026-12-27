@@ -8,6 +8,7 @@
 //! - [`white`]: the one white all cameras on automatic have, pure;
 //! - [`ride`]: the exposure follows the face of a speaker who walks, pure;
 //! - [`ride_run`]: its IO, the only writes while live;
+//! - [`reassess`]: one press opens the lock for all cameras for a moment;
 //! - [`venue`]: whether the venue is live, asked of Companion;
 //! - [`store`]: mode, look, strength and the last known values per camera, kept over a restart;
 //! - [`run`]: the IO of the grader itself: demand for pictures and writes.
@@ -17,6 +18,7 @@
 pub mod control;
 pub mod look;
 pub mod picture;
+pub mod reassess;
 pub mod ride;
 pub mod ride_run;
 pub mod run;

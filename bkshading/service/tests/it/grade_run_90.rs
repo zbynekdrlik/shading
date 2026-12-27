@@ -57,7 +57,7 @@ pub struct Relay {
     pub during: Arc<Mutex<Option<During>>>,
 }
 
-fn camera(kelvin: i64, raw: bool) -> RelayState {
+pub fn camera(kelvin: i64, raw: bool) -> RelayState {
     let mut s = RelayState::offline("0.2.46");
     s.online = true;
     s.params.kelvin = Some(kelvin);
@@ -184,7 +184,7 @@ impl Relay {
 }
 
 pub struct Rig {
-    addr: SocketAddr,
+    pub addr: SocketAddr,
     pub state: AppState,
     pub cam: CameraConfig,
     pub relay: Relay,
@@ -540,7 +540,18 @@ async fn colours_that_could_not_be_given_back_are_no_hand_on_the_saturation() {
         rig.run(1).await;
         keep(&rig).await;
     }
+    // Back from another power cycle it takes them.
     *rig.relay.broken.lock().unwrap() = false;
+    rig.relay.state.lock().unwrap().online = false;
+    rig.poll().await;
+    keep(&rig).await;
+    rig.run(3).await;
+    rig.relay.state.lock().unwrap().online = true;
+    rig.poll().await;
+    for _ in 0..10 {
+        rig.run(1).await;
+        keep(&rig).await;
+    }
     rig.run(400).await;
     assert_eq!(rig.state.grade.store.camera("cam1").saturation, None);
     assert!(knob(&rig) > 1.1, "{}", knob(&rig));

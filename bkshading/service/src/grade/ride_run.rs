@@ -14,9 +14,8 @@ use bkshading_proto::grade::RideState;
 use bkshading_proto::preset::not_applied_of;
 use bkshading_proto::wire::SetRequest;
 
-use super::look::Target;
 use super::ride::{Input, Ride, Step, TICK_MS};
-use super::run::{air_now, by_hand, in_preview, relay_state, Air};
+use super::run::{air_now, by_hand, in_preview, its_own, relay_state, Air};
 use super::values::{self, change, same, Values, GAMMA_LUMA, SATURATION};
 use crate::config::CameraConfig;
 use crate::http::AppState;
@@ -72,9 +71,9 @@ impl Rides {
     }
 
     /// The grader wrote a saturation of its own.
-    pub(super) fn regraded(&self, id: &str, now: u64, saturation: f64, target: &Target) {
+    pub(super) fn regraded(&self, id: &str, now: u64, saturation: f64) {
         if let Some(r) = self.lock().get_mut(id) {
-            r.ride.regraded(now, saturation, target);
+            r.ride.regraded(now, saturation);
         }
     }
 
@@ -251,9 +250,8 @@ async fn write(state: &AppState, cam: &CameraConfig, has: &Values, step: Step, n
         Ok(None) => true,
         Ok(Some(rs)) => {
             let kept = !not_applied_of(&request, &rs.not_applied).is_empty();
-            let mut foreign = grader
-                .store
-                .update(id, |c| c.takes(&Values::of(&rs), !kept));
+            let reported = its_own(state, id, &rs, &changes);
+            let mut foreign = grader.store.update(id, |c| c.takes(&reported, !kept));
             // A value the camera kept against the step is no hand's.
             foreign.retain(|f| !kept || !changes.iter().any(|c| c.key == f.key));
             if !foreign.is_empty() {

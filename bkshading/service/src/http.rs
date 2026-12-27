@@ -135,6 +135,8 @@ pub fn router(state: AppState) -> Router {
             put(skin::put_reference).delete(skin::delete_reference),
         )
         .route("/api/grade", get(grade::badges))
+        .route("/api/grade/reassess", post(grade::reassess))
+        .route("/api/grade/reassess/undo", post(grade::reassess_undo))
         .route(
             "/api/cameras/{id}/grade",
             get(grade::get_grade).put(grade::put_grade),

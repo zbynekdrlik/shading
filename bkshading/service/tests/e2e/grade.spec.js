@@ -34,6 +34,9 @@ let earlier = 0;
 const sentTo = async (request) => (await writes(request, "cam1")).slice(earlier);
 const program = (request, pgm) => request.post(`${STUBS.cam1}/__tally`, { data: { pgm } });
 
+const onAir = (request) =>
+  expect.poll(async () => (await (await request.get(`${SVC}/api/cameras/cam1/grade`)).json()).onAir).toBe(true);
+
 /** Too blue for the portrait beyond doubt: at 3800 K its skin has just the look's strength of colour. */
 const BLUE = 3200;
 
@@ -177,9 +180,7 @@ test("automatic writes nothing in program and goes in small steps else, also wit
 
   // On air the way back to the look asks first.
   await program(request, 1);
-  // The service asks the tally only every 300 ms.
-  const onAir = async () => (await (await request.get(`${SVC}/api/cameras/cam1/grade`)).json()).onAir;
-  await expect.poll(onAir).toBe(true);
+  await onAir(request);
   await role(page, "grade-stop").click();
   await expect(role(page, "grade-question")).toBeVisible();
   // It is off already, whatever the answer.
@@ -192,6 +193,46 @@ test("automatic writes nothing in program and goes in small steps else, also wit
   expect(look.contrast.adjust).toBe(1.1);
   expect(look.gamma).toMatchObject({ red: 0.008, blue: -0.008 });
   await expect(button(page, "cam1")).toHaveText("Pleť");
+  gate.assertClean();
+});
+
+test("while the colours are locked one press looks at them anew and one press takes it back, console clean (shading#90)", async ({ page, request }, info) => {
+  const gate = consoleGate(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await ready(request);
+  // At rest it would look like after a power cycle, and the service gives the colours of before back.
+  await request.post(`${STUBS.cam1}/__state`, { data: { color: { ...corrector(true), saturation: 1.05 } } });
+  play(request);
+  await page.goto(`${SVC}/`);
+  await waitForApp(page);
+  await expect(role(page, "reassess")).toBeHidden();
+  await program(request, 1);
+  await onAir(request);
+  await request.put(`${SVC}/api/cameras/cam1/grade`, { data: { mode: "auto" } });
+  await expect(role(page, "reassess")).toBeVisible();
+  await expect(role(page, "reassess-text")).toHaveText("Farby sú počas vysielania zamknuté.");
+  await expect(role(page, "reassess-undo")).toBeDisabled();
+  await page.waitForTimeout(15000);
+  expect(await sentTo(request)).toEqual([]);
+
+  await role(page, "reassess-start").click();
+  const text = role(page, "reassess-text");
+  await expect(text).toHaveAttribute("data-state", "moving", { timeout: 25000 });
+  await expect(role(page, "reassess-start")).toBeDisabled();
+  await page.screenshot({ path: info.outputPath("reassess.png") });
+  await expect(text).toHaveAttribute("data-state", /done|timeout/, { timeout: 70000 });
+  const has = async () => (await relay(request, "cam1")).kelvin;
+  expect(await has()).toBeGreaterThan(BLUE);
+  const sent = (await sentTo(request)).length;
+  await page.waitForTimeout(8000);
+  expect((await sentTo(request)).length).toBe(sent);
+
+  await role(page, "reassess-undo").click();
+  await expect(text).toHaveText("Farby sú vrátené späť.");
+  expect(await has()).toBe(BLUE);
+  await expect(role(page, "reassess-undo")).toBeDisabled();
+  const wide = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  expect(wide).toBeLessThanOrEqual(0);
   gate.assertClean();
 });
 

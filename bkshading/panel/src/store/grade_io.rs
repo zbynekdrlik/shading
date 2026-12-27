@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use bkshading_proto::grade::{
-    GradeBadge, GradePress, GradePut, GradeRefusal, GradeReport, LookPut, LookView,
+    GradeBadge, GradePress, GradePut, GradeRefusal, GradeReport, LookPut, LookView, ReassessView,
 };
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -24,6 +24,23 @@ struct Refused {
 #[derive(Deserialize)]
 struct Badges {
     cameras: BTreeMap<String, GradeBadge>,
+    reassess: ReassessView,
+}
+
+fn show(store: Store, b: Badges) {
+    if store.grades.with_untracked(|g| *g != b.cameras) {
+        store.grades.set(b.cameras);
+    }
+    if store.reassess.get_untracked() != b.reassess {
+        store.reassess.set(b.reassess);
+    }
+}
+
+/// A press of "Prehodnotiť farby", or of its way back (`"/undo"`).
+pub async fn reassess(store: Store, tail: &str) -> Result<(), Failure> {
+    let url = format!("/api/grade/reassess{tail}");
+    show(store, call::<Badges>("POST", &url, None).await?);
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -111,9 +128,7 @@ pub fn start(store: Store) {
         }
         spawn_local(async move {
             if let Ok(b) = call::<Badges>("GET", "/api/grade", None).await {
-                if store.grades.with_untracked(|g| *g != b.cameras) {
-                    store.grades.set(b.cameras);
-                }
+                show(store, b);
             }
         });
     };

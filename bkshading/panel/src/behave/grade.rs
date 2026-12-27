@@ -3,7 +3,7 @@
 
 use bkshading_proto::grade::{
     GradeAdvice, GradeBadge, GradeChange, GradeEvent, GradeLogLine, GradeMode, GradeRefusal,
-    GradeReport, GradeStatus, RideState, FILM_WARM, LIVE, NATURAL,
+    GradeReport, GradeStatus, ReassessState, RideState, FILM_WARM, LIVE, NATURAL,
 };
 
 use super::steppers::tint_text;
@@ -30,6 +30,38 @@ pub const DELETE_TEXT: &str = "Zmazať vzhľad";
 pub const DELETE_TITLE: &str = "Zmaže vlastný vzhľad; táto kamera prejde na Filmový teplý";
 pub const NAME_HINT: &str = "Názov nového vzhľadu";
 pub const EMPTY_LOG: &str = "Zatiaľ nič nezmenil.";
+
+pub const REASSESS_TEXT: &str = "Prehodnotiť farby";
+pub const REASSESS_TITLE: &str =
+    "Odmeria všetky kamery na automatike a po malých krokoch ich zladí. \
+                                  Trvá to najviac minútu, potom farby znova zamkne.";
+pub const REASSESS_UNDO_TEXT: &str = "Vrátiť farby späť";
+
+/// Beside the button: where the new look at the colours is, or how the last one ended.
+pub fn reassess_text(state: ReassessState) -> &'static str {
+    use ReassessState as S;
+    match state {
+        S::Idle => "Farby sú počas vysielania zamknuté.",
+        S::Measuring => "Meriam všetky kamery…",
+        S::Moving => "Dolaďujem farby po malých krokoch…",
+        S::Done => "Farby sú zladené a znova zamknuté.",
+        S::Timeout => "Minúta uplynula, farby sú znova zamknuté.",
+        S::ColouredLight => "Na tvár svieti farebné svetlo, farby ďalej nemením.",
+        S::NoFace => "Nevidím dobre žiadnu tvár, nič som nezmenil.",
+        S::Undone => "Farby sú vrátené späť.",
+        S::NotUndone => "Niektorá kamera zmenu neprijala, skús to znova.",
+        S::Unknown => "Panel je starší ako služba, obnov stránku.",
+    }
+}
+
+/// Why a press on them did nothing.
+pub fn reassess_refusal(why: GradeRefusal) -> &'static str {
+    match why {
+        GradeRefusal::NothingToDo => "Teraz nie je čo zmeniť ani vrátiť.",
+        GradeRefusal::NotWritten => reassess_text(ReassessState::NotUndone),
+        other => refusal_text(other),
+    }
+}
 
 /// How often the cards ask which cameras are graded.
 pub const BADGES_MS: u64 = 2_000;
@@ -415,5 +447,26 @@ mod tests {
         assert!(question(GradeRefusal::MaybeOnAir).is_some());
         assert_eq!(question(GradeRefusal::NothingToDo), None);
         assert_eq!(look_text("Večer"), "Večer");
+    }
+
+    #[test]
+    fn every_state_of_a_new_look_at_the_colours_has_its_own_line() {
+        use ReassessState as S;
+        let all = [
+            S::Idle,
+            S::Measuring,
+            S::Moving,
+            S::Done,
+            S::Timeout,
+            S::ColouredLight,
+            S::NoFace,
+            S::Undone,
+            S::NotUndone,
+            S::Unknown,
+        ];
+        let lines: std::collections::BTreeSet<_> = all.map(reassess_text).into_iter().collect();
+        assert_eq!(lines.len(), all.len());
+        assert!(reassess_refusal(GradeRefusal::NothingToDo).contains("vrátiť"));
+        assert!(reassess_refusal(GradeRefusal::NotWritten).contains("znova"));
     }
 }

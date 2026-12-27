@@ -8,6 +8,7 @@ use crate::components::camera_block::CameraBlock;
 use crate::components::chart::ChartMatcher;
 use crate::components::color::ColorWheels;
 use crate::components::control_info::ControlInfo;
+use crate::components::grade::Reassess;
 use crate::components::header::Header;
 use crate::components::presets::Presets;
 use crate::components::settings::Settings;
@@ -65,6 +66,7 @@ pub fn App() -> impl IntoView {
             >
                 {move || banner().unwrap_or_default()}
             </div>
+            <Reassess />
             <main id="camera-grid" class="grid" aria-live="polite">
                 <For each=ids key=|id: &String| id.clone() let:id>
                     <CameraBlock id=id />
