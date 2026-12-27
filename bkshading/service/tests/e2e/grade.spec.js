@@ -177,6 +177,9 @@ test("automatic writes nothing in program and goes in small steps else, also wit
 
   // On air the way back to the look asks first.
   await program(request, 1);
+  // The service asks the tally only every 300 ms.
+  const onAir = async () => (await (await request.get(`${SVC}/api/cameras/cam1/grade`)).json()).onAir;
+  await expect.poll(onAir).toBe(true);
   await role(page, "grade-stop").click();
   await expect(role(page, "grade-question")).toBeVisible();
   // It is off already, whatever the answer.
@@ -299,6 +302,8 @@ test("the brightness of the face follows by itself also in program, a hand on th
   await expect(says).toHaveText(/^(Jas tváre|Tvár je)/);
 
   // Into the shadow: the wheel goes up in small steps, and nothing else is written on air.
+  // Not counting what the service gave back of the earlier tests' colours.
+  earlier = (await writes(request, "cam1")).length;
   const wheelNow = async () => (await color(request, "cam1")).gamma.luma;
   light.cam1 = [0.5, 0.5, 0.5];
   await expect.poll(wheelNow, { timeout: 20000 }).toBeGreaterThan(0.08);
