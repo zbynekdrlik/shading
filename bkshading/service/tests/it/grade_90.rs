@@ -5,7 +5,7 @@
 use bkshading::grade::control::{
     aim, Decision, Input, Memory, GAMMA_LIMIT, LIFT_LIMIT, MIRED_LIMIT, ON_AIR, PACE_MS, TINT_LIMIT,
 };
-use bkshading::grade::look::{film_warm, natural, Look, Offset, Target};
+use bkshading::grade::look::{film_warm, live, natural, Look, Offset, Target};
 use bkshading::grade::picture;
 use bkshading::grade::run::{air, restore, Air};
 use bkshading::grade::store::{GradeDoc, GradeStore, LOG_LINES};
@@ -13,6 +13,7 @@ use bkshading::grade::values::{
     change, neutral, request, same, Known, Values, APERTURE, CODEC, CONTRAST, GAMMA_LUMA, ISO,
     KELVIN, LIFT_LUMA, SATURATION, SHUTTER, TINT,
 };
+use bkshading::grade::white::Shift;
 use bkshading::preview::frame::RawFrame;
 use bkshading::skin::detector::Face;
 use bkshading::skin::propose::{PER_MIRED, PER_TINT};
@@ -1158,4 +1159,177 @@ fn a_camera_is_off_air_only_when_the_tally_says_another_one_is_on() {
         obs_connected: false,
     };
     assert_eq!(air("cam1", known, Some(&lost)), Air::Unknown);
+}
+
+// --- too strong a skin (shading#129) ---
+
+/// The controller with the readings given, on "live" as cam5 had it on 27.12.2026: saturation 1.359.
+struct Told {
+    memory: Memory,
+    target: Target,
+    values: Values,
+    now: u64,
+    wrote: Option<u64>,
+    white: Option<Shift>,
+    /// The saturation after each step, and the step.
+    steps: Vec<(f64, Vec<GradeChange>)>,
+}
+
+impl Told {
+    fn new() -> Self {
+        let target = live().at(100);
+        let mut values = camera_values(target.balance.kelvin as f64, true);
+        target.corrector.iter().for_each(|(k, v)| values.set(k, v));
+        values.set(SATURATION, 1.359);
+        Told {
+            memory: Memory::default(),
+            target,
+            values,
+            now: T0,
+            wrote: None,
+            white: None,
+            steps: Vec::new(),
+        }
+    }
+
+    fn knob(&self) -> f64 {
+        self.values.get(SATURATION).unwrap()
+    }
+
+    /// `seconds` in which the camera shows `view`; after every write the readings start again.
+    fn run(&mut self, view: View, on_air: bool, seconds: u64) {
+        for _ in 0..seconds {
+            let again = self.wrote.is_some_and(|at| self.now - at < 4_000);
+            let decision = self.memory.decide(&Input {
+                now_ms: self.now,
+                view: if again {
+                    View::Not(SkinStatus::Measuring)
+                } else {
+                    view
+                },
+                picture: None,
+                values: &self.values,
+                corrector: true,
+                kelvin_range: (2500, 10_000),
+                on_air,
+                target: &self.target,
+                white: self.white,
+            });
+            if !decision.changes.is_empty() {
+                self.values = self.values.with(&decision.changes);
+                self.memory.wrote(self.now);
+                self.wrote = Some(self.now);
+                self.steps.push((self.knob(), decision.changes));
+            }
+            self.now += 1_000;
+        }
+    }
+}
+
+fn reads(hue: f64, saturation: f64, brightness: f64) -> View {
+    View::Steady(SkinReading {
+        color: SkinColor { hue, saturation },
+        brightness,
+    })
+}
+
+/// The pastor in the shadow before the stage was red on air: the face was too dark for a reading that
+/// counts, or so strong that it passed for a coloured light, and nothing took the colour back.
+#[test]
+fn a_much_too_strong_skin_gets_less_saturation_in_small_steps_also_in_the_dark() {
+    for (hue, saturation, brightness) in [
+        (112.0, 0.44, 0.18),
+        (119.0, 0.44, 0.18),
+        (127.0, 0.44, 0.18),
+        (119.0, 0.67, 0.18),
+        (119.0, 0.67, 0.45),
+    ] {
+        let what = format!("{hue} {saturation} {brightness}");
+        let mut told = Told::new();
+        let view = reads(hue, saturation, brightness);
+        told.run(view, false, 3);
+        assert!(told.steps.is_empty(), "{what}: not at the first look");
+        told.run(view, false, 29);
+        let soon = told.knob();
+        assert!((0.85..=1.01).contains(&soon), "{what}: {soon}");
+        told.run(view, false, 300);
+        let late = told.knob();
+        assert!((0.85..=1.0).contains(&late), "{what}: {late}");
+        let mut before = 1.359;
+        for (knob, _) in &told.steps {
+            assert!(before - knob <= 0.015 + 1e-9 && *knob <= before);
+            before = *knob;
+        }
+    }
+}
+
+#[test]
+fn one_strong_reading_changes_nothing() {
+    let mut told = Told::new();
+    told.values.set(SATURATION, 1.14);
+    let good = View::Steady(live().skin);
+    told.run(good, false, 60);
+    let count = told.steps.len();
+    told.run(reads(119.0, 0.44, 0.18), false, 1);
+    told.run(good, false, 120);
+    assert_eq!((told.steps.len(), told.knob()), (count, 1.14));
+}
+
+#[test]
+fn a_raised_gamma_does_not_put_the_saturation_above_the_looks_own() {
+    let mut told = Told::new();
+    let own = told.target.corrector.get(SATURATION).unwrap();
+    told.values.set(SATURATION, 1.0);
+    told.values.set(GAMMA_LUMA, 0.145);
+    told.run(reads(124.1, 0.17, 0.6), false, 600);
+    let knob = told.knob();
+    assert!(knob <= own + 1e-9 && knob > own - 0.02, "{knob}");
+}
+
+/// The owner, 27.12.2026: every write to the camera in program is seen as a flicker.
+#[test]
+fn a_camera_in_program_is_measured_and_never_written_to() {
+    for view in [
+        reads(119.0, 0.44, 0.18),
+        reads(119.0, 0.44, 0.40),
+        reads(140.0, 0.15, 0.40),
+        View::Not(SkinStatus::TooDark),
+        View::Not(SkinStatus::NoFace),
+    ] {
+        for white in [None, Some(Shift::default())] {
+            let mut told = Told::new();
+            told.white = white;
+            told.values.set(KELVIN, 5600.0);
+            told.values.set(GAMMA_LUMA, 0.2);
+            told.run(view, true, 600);
+            assert!(told.steps.is_empty(), "{view:?} {white:?}");
+        }
+    }
+}
+
+/// A camera off program can be in program a second later.
+#[test]
+fn no_step_of_the_automatic_is_a_large_one() {
+    for white in [None, Some(Shift::default())] {
+        let mut told = Told::new();
+        told.white = white;
+        told.values.set(KELVIN, 6500.0);
+        told.values.set(TINT, 9.0);
+        for (key, v) in [(GAMMA_LUMA, -0.2), (CONTRAST, 1.0), (SATURATION, 0.8)] {
+            told.values.set(key, v);
+        }
+        told.run(reads(124.1, 0.24, 0.40), false, 600);
+        assert!(told.steps.len() > 10);
+        for c in told.steps.iter().flat_map(|s| &s.1) {
+            let most = match c.key.as_str() {
+                KELVIN => 100.0,
+                TINT => 2.0,
+                GAMMA_LUMA => 0.02,
+                SATURATION => 0.015,
+                CONTRAST => 0.01,
+                _ => 0.05,
+            };
+            assert!((c.to - c.from).abs() <= most + 1e-9, "{c:?}");
+        }
+    }
 }

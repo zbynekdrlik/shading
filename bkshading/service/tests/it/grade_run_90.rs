@@ -1300,3 +1300,95 @@ async fn the_proposal_a_panel_sends_back_is_known_at_every_strength() {
         assert_eq!(rig.relay.written(), 1);
     }
 }
+
+/// The saturation the camera has.
+fn knob(rig: &Rig) -> f64 {
+    let color = rig.relay.state.lock().unwrap().color;
+    color.unwrap().saturation.unwrap()
+}
+
+/// Somebody turns the saturation at the camera.
+async fn turn_knob(rig: &Rig, to: f64) {
+    if let Some(c) = rig.relay.state.lock().unwrap().color.as_mut() {
+        c.saturation = Some(to);
+    }
+    rig.poll().await;
+}
+
+/// shading#129: the steps against a much too strong skin come one a second, and none of them is
+/// taken for a hand's.
+#[tokio::test]
+async fn it_takes_a_strong_colour_back_each_second_and_only_off_program() {
+    let mut rig = Rig::new(4800, true, TALLY, Grader::default()).await;
+    turn_knob(&rig, 1.359).await;
+    rig.set(json!({ "mode": "auto" })).await;
+    rig.skin = SkinReading {
+        brightness: 0.18,
+        ..skin(119.0, 0.44)
+    };
+    // Program 0 is a scene that is not one camera: this one may be in it.
+    for program in [1, 0] {
+        rig.in_program(program);
+        rig.run(600).await;
+        assert_eq!(rig.relay.written(), 0, "program {program}");
+    }
+    rig.in_program(2);
+    for _ in 0..34 {
+        rig.run(1).await;
+        rig.poll().await;
+    }
+    let low = knob(&rig);
+    assert!((0.85..=1.0).contains(&low), "{low}");
+    assert!(rig.relay.written() >= 24);
+    assert_eq!(rig.hands().await, 0);
+}
+
+/// 1.0 set by hand on cam5 went back to 1.395 in one step (27.12.2026, 11:05).
+#[tokio::test]
+async fn a_saturation_set_by_hand_is_the_most_there_is_until_a_look_is_chosen() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("grade.json");
+    let grader = Grader::new(GradeStore::open(Some(path.clone())));
+    let mut rig = Rig::new(4700, true, TALLY, grader).await;
+    rig.in_program(2);
+    if let Some(gamma) = &mut rig
+        .relay
+        .state
+        .lock()
+        .unwrap()
+        .color
+        .as_mut()
+        .unwrap()
+        .gamma
+    {
+        gamma.luma = 0.145;
+    }
+    turn_knob(&rig, 1.13).await;
+    rig.skin = SkinReading {
+        brightness: 0.62,
+        ..skin(124.1, 0.18)
+    };
+    rig.set(json!({ "mode": "auto", "look": "live" })).await;
+    rig.run(30).await;
+    turn_knob(&rig, 1.0).await;
+    rig.run(300).await;
+    assert_eq!((knob(&rig), rig.hands().await), (1.0, 1));
+    // Another value by hand, somebody walking away and a restart change nothing about it.
+    rig.relay.turn_kelvin(4750);
+    rig.poll().await;
+    rig.run(100).await;
+    rig.now += 60_000;
+    rig.run(100).await;
+    assert_eq!((knob(&rig), rig.hands().await), (1.0, 2));
+    rig.state.grade = Grader::new(GradeStore::open(Some(path)));
+    rig.run(100).await;
+    assert_eq!(knob(&rig), 1.0);
+    // The look chosen again counts whole.
+    let put = serde_json::from_value(json!({ "look": "live" })).unwrap();
+    bkshading::grade::run::set(&rig.state, &rig.cam, put, "test", rig.now)
+        .await
+        .unwrap();
+    rig.run(300).await;
+    let own = knob(&rig);
+    assert!((own - 1.14).abs() < 0.002, "{own}");
+}
