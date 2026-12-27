@@ -270,6 +270,10 @@ impl Known {
             let ours = self.sent.get(key).is_some_and(|s| landed(key, s, v));
             if let Some(from) = known.filter(|_| !learning && !ours) {
                 foreign.push(change(key, from, v));
+                // Back to the grader's own value is a hand's again.
+                if self.sent.get(key).is_some() {
+                    self.sent.set(key, v);
+                }
             }
             self.now.set(key, v);
         }

@@ -3,13 +3,12 @@
 //!
 //! **Who may write to a camera on air.** Only a person: every press goes through [`allowed`] first and
 //! needs a confirmation when the camera is, or may be, on air. The automatic mode's own steps go out
-//! through [`automatic_step`]; to a camera in program or preview only the few that [`super::window`]
-//! allows in a long shot, because each write is seen as a flicker (owner, 27.12.2026).
+//! through [`automatic_step`], and only while the colours are not locked, see [`locked`].
 //!
 //! **A hand's change** shows as a value that neither the last reading nor the grader's last write
 //! explains ([`Known::foreign`]). It does not stop the automatic mode (owner, 26.12.2026: on auto it
 //! stays on auto): the grader measures afresh and goes on. Only the switch turns it off. A saturation
-//! set by hand is from then on the most the grader sets, see [`CameraGrade::by_hand`].
+//! set by hand is from then on the most the grader sets, see [`CameraGrade::takes`].
 //!
 //! **One white.** The cameras on automatic share it ([`super::white`]).
 
@@ -28,10 +27,9 @@ use bkshading_proto::wire::{RelayState, SetRequest};
 use super::control::{aim, Input, Memory};
 use super::look::{valid_name, Look, Offset};
 use super::store::{CameraGrade, GradeStore};
-use super::values::{self, corrector_acts, neutral, Known, Values, KELVIN, TINT};
+use super::values::{self, corrector_acts, neutral, Known, Values, KELVIN, SATURATION, TINT};
 use super::venue::Venue;
 use super::white::{Shift, White};
-use super::window::Place;
 use crate::config::CameraConfig;
 use crate::http::{tally_knowledge, AppState};
 use crate::preview::store::wall_clock_ms;
@@ -85,23 +83,15 @@ pub(crate) fn air_now(state: &AppState, id: &str) -> Air {
     air(id, tally_knowledge(state), state.agg.tally().as_ref())
 }
 
-/// Where camera `id` is for the automatic.
-pub fn place(id: &str, knowledge: TallyKnowledge, tally: Option<&TallyState>) -> Place {
-    let next = tally.map(|t| t.pvw).filter(|n| *n != 0);
-    match air(id, knowledge, tally) {
-        Air::On => Place::Program,
-        Air::Unknown => Place::Unknown,
-        Air::Off if next.is_some() && next == tally_number(id) => Place::Preview,
-        Air::Off => Place::Off,
+/// Whether the automatic may write nothing to camera `id` now (owner, 27.12.2026: every write is seen
+/// as a flicker). While the venue is live that is so for all cameras. Without `[venue]` in the
+/// configuration nobody says that, and it is so for a camera that is, or may be, in program or preview.
+fn locked(state: &AppState, id: &str) -> bool {
+    if state.config.venue.poll_url().is_some() {
+        return state.grade.venue.is_live();
     }
-}
-
-/// The same now; with nobody watching no camera is shown.
-fn place_now(state: &AppState, id: &str) -> Place {
-    if !state.grade.venue.is_live() {
-        return Place::Off;
-    }
-    place(id, tally_knowledge(state), state.agg.tally().as_ref())
+    let next = state.agg.tally().map(|t| t.pvw).filter(|n| *n != 0);
+    air_now(state, id) != Air::Off || next.is_some() && next == tally_number(id)
 }
 
 /// A person's press on a camera: on air only when they said that they know it.
@@ -323,27 +313,18 @@ pub async fn tick(state: &AppState, cam: &CameraConfig, now: u64) {
         // The camera's state may be older than a write under way: then it is asked the next time.
         let turn = grader.write_turn(id);
         let Ok(_turn) = turn.try_lock() else { return };
+        let lost = state.agg.keep().lost(id, &relay);
         let (foreign, moved) = grader.store.update(id, |c| {
             let before = c.known.now.clone();
             let foreign = if c.runs() {
-                c.known.foreign(&values)
+                c.takes(&values, !lost)
             } else {
                 Vec::new()
             };
-            c.by_hand(&foreign);
             (foreign, before != c.known.now)
         });
         if !foreign.is_empty() {
-            tracing::info!(
-                camera = id,
-                ?foreign,
-                "grader: changed by hand, measures afresh"
-            );
-            // It may lead anywhere, like a press.
-            grader.live(id, |l| l.memory.by_hand(&foreign));
-            grader
-                .store
-                .update(id, |c| c.note(now, GradeEvent::Hand, None, foreign));
+            by_hand(grader, id, foreign, now);
         }
         if moved {
             grader.save().await;
@@ -375,11 +356,7 @@ pub async fn tick(state: &AppState, cam: &CameraConfig, now: u64) {
         corrector: corrector_acts(&values) == Some(true),
         kelvin_range: balance.kelvin_range,
         // A proposal is made for a press, which asks for a confirmation on air.
-        place: if auto {
-            place_now(state, id)
-        } else {
-            Place::Off
-        },
+        hold: auto && locked(state, id),
         target: &target,
         white,
     };
@@ -389,12 +366,7 @@ pub async fn tick(state: &AppState, cam: &CameraConfig, now: u64) {
     });
     let decision = grader.live(id, |l| {
         l.memory.follow(auto, settings.saturation);
-        let before = l.memory.limit();
         let mut d = l.memory.decide(&input);
-        let limit = l.memory.limit();
-        if limit != before {
-            tracing::info!(camera = id, ?before, ?limit, hand = ?settings.saturation, reading = ?skin.reading(id, now), "grader: the limit of the saturation");
-        }
         l.reading = skin.reading(id, now);
         l.target = Some(SkinReading {
             color: aim(&input),
@@ -419,7 +391,7 @@ pub async fn tick(state: &AppState, cam: &CameraConfig, now: u64) {
             d.changes.clear();
         }
         if l.status != Some(d.status) {
-            tracing::info!(camera = id, status = ?d.status, place = ?input.place, reading = ?l.reading, "grader: state");
+            tracing::info!(camera = id, status = ?d.status, locked = input.hold, reading = ?l.reading, "grader: state");
         }
         l.status = Some(d.status);
         d
@@ -428,8 +400,21 @@ pub async fn tick(state: &AppState, cam: &CameraConfig, now: u64) {
         grader.white().wish(id, wish, now);
     }
     if auto && !decision.changes.is_empty() {
-        automatic_step(state, cam, decision.changes, input.place, now).await;
+        automatic_step(state, cam, decision.changes, now).await;
     }
+}
+
+/// Somebody made the `changes` at camera `id`. They may lead anywhere, like a press.
+fn by_hand(grader: &Grader, id: &str, changes: Vec<GradeChange>, now: u64) {
+    tracing::info!(
+        camera = id,
+        ?changes,
+        "grader: changed by hand, measures afresh"
+    );
+    grader.live(id, |l| l.memory = Memory::default());
+    grader
+        .store
+        .update(id, |c| c.note(now, GradeEvent::Hand, None, changes));
 }
 
 /// The white all cameras on automatic have now, as a shift from their looks' own.
@@ -453,21 +438,13 @@ fn common_white(state: &AppState, now: u64) -> Option<Shift> {
     state.grade.white().common(&group, now)
 }
 
-/// The automatic mode's own step, the only write without a person's press. It was made for a camera
-/// `decided_at` some place, so it goes out only while the camera is still there.
-async fn automatic_step(
-    state: &AppState,
-    cam: &CameraConfig,
-    changes: Vec<GradeChange>,
-    decided_at: Place,
-    now: u64,
-) {
+/// The automatic mode's own step, the only write without a person's press.
+async fn automatic_step(state: &AppState, cam: &CameraConfig, changes: Vec<GradeChange>, now: u64) {
     let turn = state.grade.write_turn(&cam.id);
     let _turn = turn.lock().await;
     let go = || {
-        // The operator may have cut to this camera, or taken it over, since the decision.
-        let stays = place_now(state, &cam.id) == decided_at;
-        let may = stays && state.grade.store.camera(&cam.id).runs();
+        // Live may have begun, or the operator cut to this camera, since the decision.
+        let may = !locked(state, &cam.id) && state.grade.store.camera(&cam.id).runs();
         may.then(|| air_now(state, &cam.id))
             .ok_or(GradeRefusal::NothingToDo)
     };
@@ -520,10 +497,21 @@ pub(crate) async fn write(
         // The relay names what its reading after the write shows otherwise. The values alone do not
         // tell: a newer press of somebody else can be in them already.
         let kept = !not_applied_of(&request, &rs.not_applied).is_empty();
-        grader.store.update(id, |c| {
-            let foreign = c.known.foreign(&has);
-            c.by_hand(&foreign);
+        // A value the camera kept against the step is no hand's.
+        let own = |key: &str| kept && changes.iter().any(|c| c.key == key);
+        let mut foreign = grader.store.update(id, |c| {
+            if event == GradeEvent::Step {
+                c.takes(&has, !own(SATURATION))
+            } else {
+                // A press is the last word itself.
+                c.known.foreign(&has);
+                Vec::new()
+            }
         });
+        foreign.retain(|f| !own(&f.key));
+        if !foreign.is_empty() {
+            by_hand(grader, id, foreign, now);
+        }
         state.agg.publish_update(&state.live_tx, cam, rs);
         if !kept {
             break true;

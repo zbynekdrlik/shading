@@ -641,11 +641,14 @@ UseDomains=no
   A poll error or `obs_connected: false` clears the tally (logged once per transition).
   camera-box: the strih seed (`strih_bkshading_config_text`) adds this table on boxes that run
   `strih-tally.service`. `--check-config` loads it like any other table.
-- **Service config `[venue] live_url` (v1.3.2, shading#129, optional).** The address of Companion's
+- **Service config `[venue] live_url` (v1.4.0, shading#129, optional).** The address of Companion's
   custom variable `live`, answered as plain text
   (`http://companion.lan:8000/api/custom-variable/live/value`), asked once a second with `GET` and never
-  written. `0` = nobody watches: the automatic grader corrects shown cameras as any other. Anything else =
-  live. Without an answer the last value counts, before the first one it is live; without the table always.
+  written. Anything but `0` = live: the automatic grader writes nothing to any camera. `0` = it works on
+  all of them, also in program. Without an answer the last value counts, before the first one it is
+  live. Without the table it holds cameras that are, or may be, in program or preview.
+  **For camera-box:** the strih seed must add this table, else the automatic writes to cameras that are
+  not shown also during a service. At the start the log says `venue: asking Companion whether it is live`.
   Any other key in `[venue]` is refused, also by `--check-config`. An older service ignores the table.
 
 - **The service's own HTTPS, config `[tls]` (v0.2.18, shading#41, optional, additive).** Without
@@ -957,15 +960,15 @@ UseDomains=no
 - **Automatic grader (since v0.2.46, shading#90, additive).** Service<->panel only; NEW routes, every
   existing route keeps its shape. **New behaviour for camera-box:** with a camera on `auto` the
   service itself writes `kelvin`, `tint` and `color` through the relay's `PUT /api/params`, with no panel
-  open. **Since v1.3.2 (shading#129)** a camera in program or preview gets at most one short correction
-  each half minute, none while the tally does not know, and small steps elsewhere. It never writes `apertureNorm`, `apertureStep`, `iso`, `shutter`,
+  open. **Since v1.4.0 (shading#129)** it writes nothing while the venue is live (`[venue]`; without that
+  table: to no camera in program or preview), and only small steps else. It never writes `apertureNorm`, `apertureStep`, `iso`, `shutter`,
   `fps`, `autoWb` or the codec. Every camera is `off` until somebody switches it on.
   - `GET /api/cameras/<id>/grade` -> `{mode: "off"|"propose"|"auto", look, strength: 0..100, status,
     onAir: true|false|null, corrector: true|false|null, advice?: "more-light"|"less-light"|"clipped", reading?,
     target?: {hue, saturation, brightness}, picture?, proposal?: [{key, from, to}], undo?: [...],
     log: [{atMs, event, onAir, changes?}], faces?: "autofocus"|"own", face?}`. `faces` and `face`
     as with the skin helper (since v0.2.49). `status`: `off`, `in-look`,
-    `correcting`, `proposal`, `at-limit`, `not-helping`, `measuring`, `changing`,
+    `correcting`, `locked` (since v1.4.0: it would change something, but not while live), `proposal`, `at-limit`, `not-helping`, `measuring`, `changing`,
     `no-picture`, `no-face`, `face-too-small`, `too-dark`, `overexposed`, `coloured-light`,
     `camera-offline`, `no-white-balance`, `write-failed`, `service-off`, `no-look`, `failed`. `key`:
     `kelvin`, `tint`, `contrast.adjust`, `contrast.pivot`, `hue`, `saturation`, `lumaMix`,
@@ -992,7 +995,10 @@ UseDomains=no
     the address is 404, a failed file write 500 `{"error": "write"}`.
   - **Changed in v1.3.0:** nothing pauses `auto` any more (gone: status `paused`, `pausedBy`, `resume`, events
     `paused` and `resumed`). After a change of `kelvin`, `tint`, `color` or the codec from anywhere else it logs
-    `hand`, measures afresh and goes on, so such a value does not last on a camera on `auto`; aperture, ISO and
+    `hand`, measures afresh and goes on, so such a value does not last on a camera on `auto` (since v1.4.0 a saturation does, as the
+    most the grader sets, until another one by hand, a look chosen or saved, another strength or `stop`; field
+    `saturation` of the camera in `bkshading-grade.json`; one set while the mode is not `auto` is only where the grader
+    begins); aperture, ISO and
     shutter are never touched. Only `mode` or `stop` switches it off. As before, a `PUT .../params` that only
     repeats the camera's `kelvin`, `tint`, `iso` or `shutter` is answered `{"ok": true}` and not sent to the relay
     while `auto` runs.

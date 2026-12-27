@@ -421,6 +421,14 @@ impl ColorKeep {
         })
     }
 
+    /// Whether camera `id` shows the colours of a camera that lost its own, also when it does not take
+    /// them back.
+    pub fn lost(&self, id: &str, state: &RelayState) -> bool {
+        let cameras = lock(&self.cameras);
+        let k = cameras.get(id);
+        k.is_some_and(|k| matches!(k.seen(state), Seen::Lost(_)))
+    }
+
     /// `set` goes out to camera `id`; [`ColorKeep::done`] takes the answer to the number returned.
     pub(crate) fn asked(&self, id: &str, set: &ColorSet, now: u64) -> u64 {
         let mut cameras = lock(&self.cameras);

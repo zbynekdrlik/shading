@@ -14,7 +14,6 @@ use bkshading::grade::values::{
     KELVIN, LIFT_LUMA, SATURATION, SHUTTER, TINT,
 };
 use bkshading::grade::white::Shift;
-use bkshading::grade::window::Place;
 use bkshading::preview::frame::RawFrame;
 use bkshading::skin::detector::Face;
 use bkshading::skin::propose::{PER_MIRED, PER_TINT};
@@ -263,7 +262,7 @@ impl Sim {
             corrector: values.get(CODEC) == Some(1.0),
             values: &values,
             kelvin_range: (2500, 10_000),
-            place: Place::Off,
+            hold: false,
             target: &target,
             white: None,
         });
@@ -300,7 +299,7 @@ impl Sim {
             values: v,
             corrector: raw,
             kelvin_range: (2500, 10_000),
-            place: Place::Off,
+            hold: false,
             target: &self.target,
             white: None,
         };
@@ -589,14 +588,7 @@ fn two_people_taking_turns_do_not_make_it_go_to_and_fro() {
     let mut sim = Sim::new(&warm(), 4500.0);
     let one = Scene::usual();
     sim.run(&one, 900);
-    // Saturation a strong skin takes back, and a black that is wrong for all, go one way only.
-    let for_people = |sim: &Sim| {
-        let keys = [KELVIN, TINT, GAMMA_LUMA];
-        let rest = |s: &&Step| s.changes.iter().any(|c| keys.contains(&c.key.as_str()));
-        assert!(sim.turns(SATURATION) <= 1 && sim.turns(LIFT_LUMA) <= 1);
-        sim.steps.iter().filter(rest).count()
-    };
-    let count = for_people(&sim);
+    let count = sim.steps.len();
     let mut other = one;
     other.skin = SkinColor {
         hue: 113.0,
@@ -607,25 +599,25 @@ fn two_people_taking_turns_do_not_make_it_go_to_and_fro() {
         sim.run(&other, 12);
         sim.run(&one, 12);
     }
-    assert_eq!(for_people(&sim), count, "nobody stayed long enough");
+    assert_eq!(sim.steps.len(), count, "nobody stayed long enough");
     assert!(sim.seen.contains(&GradeStatus::Changing));
     // Longer turns: nobody is graded after the other.
     for turn in [30, 45, 60, 90] {
         let mut sim = Sim::new(&warm(), 4500.0);
         sim.run(&one, 900);
         // The first change of people cannot be told from a new light; then what they share is
-        // corrected, and that is all.
-        for _ in 0..8 {
-            sim.run(&other, turn);
-            sim.run(&one, turn);
-        }
-        assert!(sim.turns(KELVIN) <= 3, "{turn} s");
-        let count = for_people(&sim);
+        // corrected in small steps, and that is all.
         for _ in 0..30 {
             sim.run(&other, turn);
             sim.run(&one, turn);
         }
-        assert_eq!(for_people(&sim), count, "{turn} s");
+        assert!(sim.turns(KELVIN) <= 3, "{turn} s");
+        let count = sim.steps.len();
+        for _ in 0..30 {
+            sim.run(&other, turn);
+            sim.run(&one, turn);
+        }
+        assert_eq!(sim.steps.len(), count, "{turn} s");
     }
     // Whoever stays is graded in the end.
     sim.run(&other, 900);
@@ -1025,7 +1017,7 @@ fn a_camera_is_off_air_only_when_the_tally_says_another_one_is_on() {
     assert_eq!(air("cam1", known, Some(&lost)), Air::Unknown);
 }
 
-// --- too strong a skin (shading#129) ---
+// --- shading#129 ---
 
 /// The controller with the readings given, on "live" as cam5 had it on 27.12.2026: saturation 1.359.
 struct Told {
@@ -1061,7 +1053,7 @@ impl Told {
     }
 
     /// `seconds` in which the camera shows `view`; after every write the readings start again.
-    fn run(&mut self, view: View, shown: bool, seconds: u64) {
+    fn run(&mut self, view: View, hold: bool, seconds: u64) {
         for _ in 0..seconds {
             let again = self.wrote.is_some_and(|at| self.now - at < 4_000);
             let decision = self.memory.decide(&Input {
@@ -1075,7 +1067,7 @@ impl Told {
                 values: &self.values,
                 corrector: true,
                 kelvin_range: (2500, 10_000),
-                place: if shown { Place::Unknown } else { Place::Off },
+                hold,
                 target: &self.target,
                 white: self.white,
             });
@@ -1097,48 +1089,6 @@ fn reads(hue: f64, saturation: f64, brightness: f64) -> View {
     })
 }
 
-/// The pastor in the shadow before the stage was red on air: the face was too dark for a reading that
-/// counts, or so strong that it passed for a coloured light, and nothing took the colour back.
-#[test]
-fn a_much_too_strong_skin_gets_less_saturation_in_small_steps_also_in_the_dark() {
-    for (hue, saturation, brightness) in [
-        (112.0, 0.44, 0.18),
-        (119.0, 0.44, 0.18),
-        (127.0, 0.44, 0.18),
-        (119.0, 0.67, 0.18),
-        (119.0, 0.67, 0.45),
-    ] {
-        let what = format!("{hue} {saturation} {brightness}");
-        let mut told = Told::new();
-        let view = reads(hue, saturation, brightness);
-        told.run(view, false, 3);
-        assert!(told.steps.is_empty(), "{what}: not at the first look");
-        told.run(view, false, 29);
-        let soon = told.knob();
-        assert!((0.85..=1.01).contains(&soon), "{what}: {soon}");
-        told.run(view, false, 300);
-        let late = told.knob();
-        assert!((0.85..=1.0).contains(&late), "{what}: {late}");
-        let mut before = 1.359;
-        for (knob, _) in &told.steps {
-            assert!(before - knob <= 0.015 + 1e-9 && *knob <= before);
-            before = *knob;
-        }
-    }
-}
-
-#[test]
-fn one_strong_reading_changes_nothing() {
-    let mut told = Told::new();
-    told.values.set(SATURATION, 1.14);
-    let good = View::Steady(live().skin);
-    told.run(good, false, 60);
-    let count = told.steps.len();
-    told.run(reads(119.0, 0.44, 0.18), false, 1);
-    told.run(good, false, 120);
-    assert_eq!((told.steps.len(), told.knob()), (count, 1.14));
-}
-
 #[test]
 fn a_raised_gamma_does_not_put_the_saturation_above_the_looks_own() {
     let mut told = Told::new();
@@ -1150,9 +1100,9 @@ fn a_raised_gamma_does_not_put_the_saturation_above_the_looks_own() {
     assert!(knob <= own + 1e-9 && knob > own - 0.02, "{knob}");
 }
 
-/// Every write to a camera in program is seen as a flicker, and without a tally nobody knows of a cut.
+/// Every write to a camera is seen as a flicker.
 #[test]
-fn a_camera_that_may_be_in_program_is_measured_and_never_written_to() {
+fn a_camera_that_is_held_is_measured_and_never_written_to() {
     for view in [
         reads(119.0, 0.44, 0.18),
         reads(119.0, 0.44, 0.40),
@@ -1199,68 +1149,15 @@ fn no_step_of_the_automatic_is_a_large_one() {
 }
 
 #[test]
-fn a_blue_or_magenta_lamp_on_a_face_is_not_a_strong_skin() {
-    for hue in [330.0, 45.0, 90.0, 200.0] {
-        let mut told = Told::new();
-        told.run(reads(hue, 0.5, 0.18), false, 120);
-        assert!(told.steps.is_empty(), "{hue}");
-    }
-}
-
-#[test]
-fn a_face_too_dark_to_read_brings_the_saturation_to_1_and_no_lower() {
+fn a_clock_set_back_does_not_stop_a_step_that_needs_no_reading() {
     let mut told = Told::new();
-    let dark = View::Not(SkinStatus::TooDark);
-    told.run(dark, false, 10);
-    assert!(told.steps.is_empty());
-    told.run(dark, false, 300);
-    assert_eq!(told.knob(), 1.0);
-}
-
-#[test]
-fn the_saturation_comes_back_only_after_a_minute_of_good_readings_and_slowly() {
-    let mut told = Told::new();
-    told.run(reads(119.0, 0.44, 0.18), false, 40);
-    let low = told.knob();
-    assert!(low < 0.95, "{low}");
-    // The skin at that saturation, back in the white light.
-    let good = reads(124.1, 0.17, 0.62);
-    told.run(good, false, 55);
-    assert_eq!(told.knob(), low);
-    told.run(View::Not(SkinStatus::NoFace), false, 300);
-    assert_eq!(told.knob(), low, "nobody there says nothing");
-    told.run(good, false, 55);
-    assert_eq!(told.knob(), low, "the minute begins again");
-    let before = told.steps.len();
-    told.run(good, false, 600);
-    let mut last = low;
-    for (knob, _) in &told.steps[before..] {
-        assert!((-1e-9..=0.015 + 1e-9).contains(&(knob - last)), "{knob}");
-        last = *knob;
-    }
-    assert!((last - 1.14).abs() < 0.002, "{last}");
-}
-
-#[test]
-fn somebody_in_the_shadow_again_and_again_does_not_pull_the_saturation_to_and_fro() {
-    for turn in [12, 45, 90, 120] {
-        let mut told = Told::new();
-        let mut lows = Vec::new();
-        for _ in 0..20 {
-            // As strong as the camera's saturation makes it.
-            let shadow = 0.44 * told.knob() / 1.359;
-            told.run(reads(119.0, shadow, 0.18), false, turn);
-            lows.push(told.knob());
-            told.run(reads(124.1, 0.17, 0.62), false, turn);
-        }
-        let ways: Vec<bool> = told
-            .steps
-            .iter()
-            .flat_map(|s| &s.1)
-            .filter(|c| c.key == SATURATION)
-            .map(|c| c.to > c.from)
-            .collect();
-        let turns = ways.windows(2).filter(|w| w[0] != w[1]).count();
-        assert!(turns <= 2, "{turn} s: {turns} turns, {lows:?}");
-    }
+    told.white = Some(Shift::default());
+    told.values.set(KELVIN, 10_000.0);
+    told.run(View::Not(SkinStatus::NoFace), false, 10);
+    let count = told.steps.len();
+    assert!(count > 0);
+    told.now -= 3_600_000;
+    told.wrote = None;
+    told.run(View::Not(SkinStatus::NoFace), false, 10);
+    assert!(told.steps.len() > count);
 }

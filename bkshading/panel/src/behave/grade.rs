@@ -67,6 +67,7 @@ pub fn headline(mode: GradeMode, status: GradeStatus) -> &'static str {
         S::Proposal => "Mám návrh.",
         S::AtLimit => "Ďalej už farby nemením.",
         S::NotHelping => "Úpravy nepomáhajú, prestal som.",
+        S::Locked => "Farby sú zamknuté.",
         S::Measuring => "Meriam obraz…",
         S::Changing => "Čakám: zmenilo sa svetlo alebo človek.",
         S::NoPicture => "Čakám: kamera nedáva obraz.",
@@ -92,20 +93,17 @@ pub fn explanation(report: &GradeReport) -> String {
     let auto = report.mode == GradeMode::Auto;
     match report.status {
         S::Off => String::new(),
-        S::InLook if auto => "Strážim ho ďalej. Keď sa svetlo zmení, doladím ho.".into(),
+        S::InLook if auto => {
+            "Strážim ho ďalej. Keď sa svetlo zmení, doladím ho, ale nie počas vysielania.".into()
+        }
         S::InLook => "Netreba nič meniť.".into(),
-        S::Correcting => "Idem po malých krokoch, ktoré nevidno.".into(),
+        S::Correcting => "Idem po malých krokoch.".into(),
         S::Proposal => format!("„{APPLY_TEXT}“ zapíše do kamery:"),
         S::AtLimit => "Svetlo je priďaleko od vzhľadu. Skontroluj svetlo na tvári.".into(),
         S::NotHelping => "Kamera reaguje inak, než čakám. Skúsim to znova, keď sa zmení svetlo \
                           alebo človek."
             .into(),
-        S::Measuring if auto && report.on_air == Some(true) => {
-            "Kamera je v programe. Počas vysielania ju doladím najviac raz za pol minúty.".into()
-        }
-        S::Measuring if auto && report.on_air.is_none() => {
-            "Neviem, či je kamera v programe. Počas vysielania do nej nič nezapíšem.".into()
-        }
+        S::Locked => "Počas vysielania, ani keď je kamera v programe či náhľade, ich nemením. Potom ich doladím.".into(),
         S::Measuring => "Potrvá to pár sekúnd.".into(),
         S::Changing => "Počkám, kým sa obraz ustáli, aby som nemenil farby tam a späť.".into(),
         S::NoPicture => "Bez obrazu sa nedá merať. Nič nemením.".into(),
@@ -265,11 +263,12 @@ mod tests {
         .unwrap()
     }
 
-    const ALL: [GradeStatus; 20] = {
+    const ALL: [GradeStatus; 21] = {
         use GradeStatus as S;
         [
             S::InLook,
             S::Correcting,
+            S::Locked,
             S::Proposal,
             S::AtLimit,
             S::NotHelping,
@@ -299,16 +298,6 @@ mod tests {
             let same = |o: &&GradeStatus| headline(GradeMode::Auto, **o) == line;
             assert_eq!(ALL.iter().filter(same).count(), 1, "{i}: {line}");
         }
-    }
-
-    #[test]
-    fn it_says_in_program_only_when_the_tally_does() {
-        let mut r = report(GradeMode::Auto, GradeStatus::Measuring);
-        assert_eq!(explanation(&r), "Potrvá to pár sekúnd.");
-        r.on_air = Some(true);
-        assert!(explanation(&r).starts_with("Kamera je v programe"));
-        r.on_air = None;
-        assert!(explanation(&r).starts_with("Neviem, či je kamera v programe"));
     }
 
     #[test]

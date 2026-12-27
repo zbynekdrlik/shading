@@ -1,8 +1,7 @@
 //! Whether the venue is live (shading#129): the custom variable `live` of Companion, `1` or `0`.
 //!
-//! Every write to a camera that is shown is seen as a flicker, so the grader holds there
-//! ([`super::window`]). With nobody watching it need not. Companion is only ever read. Without an
-//! answer the last value counts, and until the first one the venue is live.
+//! While it is live the automatic grader writes nothing to any camera ([`super::run`]). Companion is
+//! only ever read. Without an answer the last value counts, and until the first one the venue is live.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -20,7 +19,7 @@ const POLL_TIMEOUT: Duration = Duration::from_millis(800);
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VenueConfig {
-    /// Where Companion gives the value. Absent or empty = the venue is always live.
+    /// Where Companion gives the value. Absent or empty = nobody says whether it is live.
     #[serde(default)]
     pub live_url: Option<String>,
 }
@@ -55,7 +54,8 @@ async fn read(client: &reqwest::Client, url: &str) -> reqwest::Result<String> {
     answer.text().await
 }
 
-/// Reads `url` every `interval` as long as the service runs; nothing while it is switched off.
+/// Reads `url` every `interval` as long as the service runs; nothing while it is switched off, and then it
+/// counts as live until the next answer.
 pub async fn follow(venue: Venue, url: String, interval: Duration, power: Arc<ServicePower>) {
     let client = match reqwest::Client::builder().timeout(POLL_TIMEOUT).build() {
         Ok(client) => client,
@@ -72,6 +72,9 @@ pub async fn follow(venue: Venue, url: String, interval: Duration, power: Arc<Se
     loop {
         ticker.tick().await;
         if !power.is_on() {
+            // Nobody asks now, so what was said last is old.
+            said = None;
+            venue.quiet.store(false, Ordering::Relaxed);
             continue;
         }
         match read(&client, &url).await {
