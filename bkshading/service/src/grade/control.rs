@@ -329,6 +329,8 @@ pub struct Memory {
     strong_since: Option<u64>,
     unreadable_since: Option<u64>,
     good_since: Option<u64>,
+    /// Under a limit: the skin has not been good since the last time it was.
+    in_shadow: bool,
     /// See [`Memory::follow`].
     proposes: bool,
     window: Window,
@@ -573,7 +575,7 @@ impl Memory {
             View::Steady(r) if too_strong(&r.color, own) => {
                 self.good_since = None;
                 lasts(&mut self.strong_since, STRONG_MS)
-                    .then(|| knob * STRONG_ENOUGH * own / r.color.saturation)
+                    .then_some(knob * STRONG_ENOUGH * own / r.color.saturation)
             }
             View::Steady(r) => {
                 self.strong_since = None;
@@ -598,12 +600,18 @@ impl Memory {
                 None
             }
         };
-        let to = to.map(|to| to.max(LOWEST_SATURATION));
-        if let Some(to) = to.filter(|to| self.limit.is_none_or(|had| *to < had)) {
-            self.limit = Some(to);
+        if self.good_since.is_some() {
+            self.in_shadow = false;
+        }
+        if let Some(to) = to.map(|to| to.max(LOWEST_SATURATION)) {
             self.strong_since = None;
-            // A light like this one is a change as another person is: when it comes and goes, the
-            // way back waits longer.
+            self.limit = Some(self.limit.map_or(to, |had| had.min(to)));
+        }
+        // A light like this one is a change as another person is: when it comes and goes, the way back
+        // waits longer. At the lower saturation the skin need not be too strong in it any more.
+        let read = matches!(i.view, View::Steady(_) | View::Not(SkinStatus::TooDark));
+        if self.limit.is_some() && read && self.good_since.is_none() && !self.in_shadow {
+            self.in_shadow = true;
             self.jumps.push_back(now);
         }
     }
