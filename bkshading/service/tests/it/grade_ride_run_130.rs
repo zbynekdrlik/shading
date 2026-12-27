@@ -149,7 +149,7 @@ async fn while_live_the_ride_alone_writes_in_program_in_preview_and_not_shown() 
         s.bare = Some(SHADOW);
         s.run(8).await;
         let up = s.wheel();
-        assert!(up > 0.08 && up <= 0.12, "{place}: {up}");
+        assert!(up > 0.08 && up <= 0.15, "{place}: {up}");
         s.bare = Some(LIGHT);
         s.run(8).await;
         assert!(s.wheel() < 0.04, "{place}: {}", s.wheel());

@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 
 use bkshading::grade::control::answer;
 use bkshading::grade::look::{live, Target};
-use bkshading::grade::ride::{Input, Ride, State, REACH, SPEED, TICK_MS};
+use bkshading::grade::ride::{Input, Ride, State, REACH_DOWN, REACH_UP, SPEED, TICK_MS};
 use bkshading::grade::values::{
     neutral, Values, APERTURE, CODEC, FOCAL, GAMMA_LUMA, ISO, SATURATION, SHUTTER,
 };
@@ -234,7 +234,7 @@ fn goal() -> f64 {
 fn right(bare: f64) -> f64 {
     let missing = (goal() - bare) / answer::FACE_PER_GAMMA;
     let way = if missing > 0.0 { 0.6 } else { 0.8 } * missing;
-    REST + way.clamp(-REACH, REACH)
+    REST + way.clamp(-REACH_DOWN, REACH_UP)
 }
 
 impl Rig {
@@ -270,7 +270,9 @@ fn light_to_shadow_is_noticed_in_about_1_s_and_followed_within_4_s_and_back_agai
     println!("up: began {began:.1}, took {took:.1}");
     assert!((10.0..=11.5).contains(&began), "{began}");
     assert!((1.5..=4.0).contains(&took), "{took}");
-    assert!(rig.first_after(20.0).unwrap() <= 21.5);
+    let back = rig.first_after(20.0).unwrap();
+    println!("back: began {back:.1}");
+    assert!(back <= 22.0, "{back}");
     rig.assert_right(goal());
     // Down again it does not go too far.
     assert!(rig.past(goal(), 26.0, -1.0) <= 0.03);
@@ -285,9 +287,9 @@ fn no_light_on_the_pulpit_stays_darker_and_the_panel_says_that_light_is_missing(
     rig.run(40.0, |t| face(from_to(goal(), PULPIT, 10.0, 1.5, t)));
     rig.print("no light on the pulpit, from 10 s");
     let seen = rig.lines.last().unwrap().seen.unwrap();
-    assert!((0.25..=0.30).contains(&seen), "{seen}");
+    assert!((0.25..=0.33).contains(&seen), "{seen}");
     let most = rig.lines.iter().map(|l| l.gamma).fold(0.0, f64::max);
-    assert!(most <= REST + REACH + 1e-9, "{most}");
+    assert!(most <= REST + REACH_UP + 1e-9, "{most}");
     assert_eq!(rig.state(), State::IsoUp);
     rig.assert_smooth(REST);
 }
@@ -362,7 +364,7 @@ fn a_turned_head_moves_it_a_little_and_it_comes_back() {
     let mut most: f64 = 0.0;
     for every_ms in [325, 500] {
         for side in [0.15, -0.15] {
-            for (seconds, allowed) in [(0.3, 0.0), (1.0, 0.07), (1.5, 0.09)] {
+            for (seconds, allowed) in [(0.3, 0.0), (1.0, 0.08), (1.5, 0.10)] {
                 let mut rig = Rig::new(REST);
                 rig.every_ms = every_ms;
                 rig.run(118.0, |t| {
@@ -374,7 +376,8 @@ fn a_turned_head_moves_it_a_little_and_it_comes_back() {
                 most = most.max(moved);
                 assert!(moved <= allowed, "{what}: {moved}");
                 let back = (rig.wheel() - REST).abs() * answer::FACE_PER_GAMMA;
-                assert!(back <= 0.05, "{what}: {back}");
+                // Down it starts only from 0.07 off.
+                assert!(back <= 0.07, "{what}: {back}");
                 rig.assert_smooth(REST);
             }
         }
@@ -586,7 +589,7 @@ fn a_hand_on_the_saturation_keeps_it_and_the_wheel_rides_on() {
 /// A speaker comes back into strong light with the wheel at its upper end.
 #[test]
 fn a_face_too_bright_to_be_read_is_brought_down_to_the_lower_end() {
-    let mut rig = Rig::new(REST + REACH);
+    let mut rig = Rig::new(REST + REACH_UP);
     rig.run(30.0, |_| face(0.95));
     rig.assert_right(0.95);
     assert_eq!(rig.state(), State::IsoDown);

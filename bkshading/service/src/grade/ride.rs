@@ -38,8 +38,9 @@ const EASE: f64 = 0.09;
 /// Near the goal the speed is this many times the way left, each second.
 const NEAR: f64 = 1.2;
 
-/// How far from its rest the wheel goes, up and down.
-pub const REACH: f64 = 0.12;
+/// How far from its rest the wheel goes. A face in the dark stays darker (the owner, 27.12.2026).
+pub const REACH_UP: f64 = 0.15;
+pub const REACH_DOWN: f64 = 0.12;
 /// The part of what is missing, or too much, that is made good.
 const PART_UP: f64 = 0.6;
 const PART_DOWN: f64 = 0.8;
@@ -47,9 +48,11 @@ const PART_DOWN: f64 = 0.8;
 /// The readings that count, and how many it needs.
 pub const SPAN_MS: u64 = 1_100;
 const NEEDED: usize = 3;
-/// In brightness of the face, of the part that can be made good: from so far off it starts to move,
-/// and so near it stops.
-const START: f64 = 0.07;
+/// In brightness of the face, of the way the wheel still has to go: from so far off it starts to move,
+/// and so near it stops. Up it starts sooner: in the dark, with only a part to make good, a ride that
+/// had ended half way did not start again at 0.07 (on air, 27.12.2026).
+const START_UP: f64 = 0.045;
+const START_DOWN: f64 = 0.07;
 const STOP: f64 = 0.03;
 /// `face_light` reads a face lower than the look's own reading does: with the look `live` (0.626) the
 /// face was right on air at 0.54.
@@ -196,8 +199,8 @@ impl Ride {
         let state = match way {
             _ if self.speed != 0.0 => State::Moving,
             None => State::Holding,
-            Some(w) if w.beyond > START => State::IsoUp,
-            Some(w) if w.beyond < -START => State::IsoDown,
+            Some(w) if w.beyond > START_UP => State::IsoUp,
+            Some(w) if w.beyond < -START_DOWN => State::IsoDown,
             Some(_) => State::Steady,
         };
         Decision { state, step }
@@ -265,19 +268,24 @@ impl Ride {
         let goal = i.target.skin.brightness - READS_LOWER;
         let missing = (goal - bare) / answer::FACE_PER_GAMMA - i.rest;
         let part = if missing > 0.0 { PART_UP } else { PART_DOWN };
-        let from_rest = (part * missing).clamp(-REACH, REACH);
+        let from_rest = (part * missing).clamp(-REACH_DOWN, REACH_UP);
         let inside = i.rest + from_rest - self.gamma;
         Some(Way {
             inside,
-            off: inside.abs() / part * answer::FACE_PER_GAMMA,
             beyond: (part * missing - from_rest) * answer::FACE_PER_GAMMA,
         })
     }
 
     /// Changes the speed towards what `way` asks for.
     fn steer(&mut self, way: Option<Way>, seconds: f64) {
-        let start = if self.moving { STOP } else { START };
-        let way = way.filter(|w| w.off > start);
+        let way = way.filter(|w| {
+            let start = match w.inside > 0.0 {
+                _ if self.moving => STOP,
+                true => START_UP,
+                false => START_DOWN,
+            };
+            w.inside.abs() * answer::FACE_PER_GAMMA > start
+        });
         self.moving = way.is_some();
         let want = way.map_or(0.0, |w| (w.inside * NEAR).clamp(-SPEED, SPEED));
         let most = EASE * seconds;
@@ -304,8 +312,6 @@ impl Ride {
 struct Way {
     /// From where the wheel is to where it should be, inside its range.
     inside: f64,
-    /// The change of the light on the face that this way answers.
-    off: f64,
     /// What the end of the range cuts off, in brightness of the face.
     beyond: f64,
 }
