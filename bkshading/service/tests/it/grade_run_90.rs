@@ -57,7 +57,7 @@ pub struct Relay {
     pub during: Arc<Mutex<Option<During>>>,
 }
 
-fn camera(kelvin: i64, raw: bool) -> RelayState {
+pub fn camera(kelvin: i64, raw: bool) -> RelayState {
     let mut s = RelayState::offline("0.2.46");
     s.online = true;
     s.params.kelvin = Some(kelvin);

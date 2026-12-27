@@ -2,16 +2,18 @@
 //! cameras together, for at most a minute, and one press takes it back.
 
 use bkshading::grade::look::live;
+use bkshading::grade::reassess;
 use bkshading::grade::run::Grader;
 use bkshading::grade::values::{CONTRAST, GAMMA_LUMA, LIFT_LUMA};
 use bkshading::preview::store::wall_clock_ms;
+use bkshading_proto::rig::PowerState;
 use bkshading_proto::skin::SkinReading;
 use serde_json::{json, Value};
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 
 use crate::grade_live_129::companion;
-use crate::grade_run_90::{skin, Relay, Rig, TALLY};
+use crate::grade_run_90::{camera, skin, Relay, Rig, TALLY};
 
 /// Two cameras on "live", one in program and one in preview, at a venue that is live.
 struct Stage {
@@ -262,7 +264,8 @@ async fn while_it_still_measures_the_way_back_only_ends_it() {
     stage.run(2).await;
     assert_eq!(stage.reassess().await["undo"], true);
     let answer = stage.press(UNDO).await;
-    assert_eq!(answer["reassess"]["state"], "undone", "{answer}");
+    // Nothing went back, because nothing had moved.
+    assert_eq!(answer["reassess"]["state"], "idle", "{answer}");
     stage.run(60).await;
     assert_eq!(stage.written(), 0);
 }
@@ -341,7 +344,7 @@ async fn the_way_back_goes_on_when_the_one_who_asked_is_gone() {
     stage.press(PRESS).await;
     stage.run(70).await;
     {
-        let undo = bkshading::grade::reassess::undo(&stage.rig.state, "test", stage.rig.now);
+        let undo = reassess::undo(&stage.rig.state, "test", stage.rig.now);
         let mut undo = Box::pin(undo);
         // Asked, and gone before anything went out.
         std::future::poll_fn(|cx| {
@@ -358,8 +361,79 @@ async fn the_way_back_goes_on_when_the_one_who_asked_is_gone() {
 async fn a_run_nobody_looks_after_does_not_stand_in_the_way_of_the_next() {
     let mut stage = Stage::open(LIVE, (4000, 5200), 1.05).await;
     let now = stage.rig.now;
-    bkshading::grade::reassess::press(&stage.rig.state, "test", now - 100_000).unwrap();
+    reassess::press(&stage.rig.state, "test", now - 100_000).unwrap();
     stage.press(PRESS).await;
     stage.run(8).await;
     assert_eq!(stage.reassess().await["state"], "moving");
+}
+
+/// Its neutral saturation is nobody's wish and no value from before.
+#[tokio::test]
+async fn a_camera_that_lost_its_colours_keeps_no_neutral_saturation_from_it() {
+    let mut stage = Stage::open(LIVE, (4000, 5200), 1.1).await;
+    let cam = stage.rig.state.config.cameras[1].clone();
+    let (agg, live) = (stage.rig.state.agg.clone(), stage.rig.state.live_tx.clone());
+    stage.run(20).await;
+    bkshading::keep::tick(&agg, &live, &cam, stage.rig.now).await;
+    *stage.second.broken.lock().unwrap() = true;
+    stage.second.state.lock().unwrap().color = camera(5200, true).color;
+    for _ in 0..70 {
+        stage.run(1).await;
+        bkshading::keep::tick(&agg, &live, &cam, stage.rig.now).await;
+    }
+    *stage.second.broken.lock().unwrap() = false;
+    // At the time of the pictures, which is past the real one by now.
+    reassess::press(&stage.rig.state, "test", stage.rig.now).unwrap();
+    stage.run(70).await;
+    let hand = |stage: &Stage| stage.rig.state.grade.store.camera("cam2").saturation;
+    assert_eq!(hand(&stage), None);
+    let after = stage.colours()[1].2;
+    assert!(after > 1.05, "{after}");
+    stage.press(UNDO).await;
+    assert_eq!(stage.colours()[1], (5200, 0, after));
+    stage.run(5).await;
+    assert_eq!(hand(&stage), None);
+}
+
+/// Nobody works on the colours, so nothing says that they are still the same.
+#[tokio::test]
+async fn the_way_back_ends_with_the_automatic_and_with_the_service() {
+    for what in ["automatic", "service"] {
+        let mut stage = Stage::open(LIVE, (4000, 5200), 1.05).await;
+        stage.press(PRESS).await;
+        stage.run(70).await;
+        assert_eq!(stage.reassess().await["undo"], true);
+        if what == "automatic" {
+            for mode in ["off", "auto"] {
+                for id in ["cam1", "cam2"] {
+                    let url = format!("/api/cameras/{id}/grade");
+                    stage.rig.call("PUT", &url, json!({ "mode": mode })).await;
+                }
+                stage.run(2).await;
+            }
+        } else {
+            let power = stage.rig.state.agg.power().clone();
+            assert!(power.change(PowerState::Off, |_| ()).is_ok());
+            stage.run(2).await;
+            assert!(power.change(PowerState::On, |_| ()).is_ok());
+        }
+        let at_rest = json!({ "state": "idle", "possible": true, "undo": false });
+        assert_eq!(stage.reassess().await, at_rest, "{what}");
+    }
+}
+
+/// A camera says that it corrects for some seconds after its last step, also when nobody is there.
+#[tokio::test]
+async fn a_step_from_before_is_no_sure_face() {
+    let mut stage = Stage::open("", (4000, 5200), 1.05).await;
+    stage.rig.on_the_switcher(3, 0);
+    stage.run(9).await;
+    assert!(stage.written() > 0);
+    stage.rig.on_the_switcher(1, 2);
+    stage.rig.nobody = true;
+    let count = stage.written();
+    reassess::press(&stage.rig.state, "test", stage.rig.now).unwrap();
+    stage.run(30).await;
+    assert_eq!(stage.reassess().await["state"], "no-face");
+    assert_eq!(stage.written(), count);
 }
