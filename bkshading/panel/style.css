@@ -699,6 +699,11 @@ dialog.settings .pacts button[aria-pressed="true"] { background: var(--accent); 
 .colors .knob input[type=range] { flex: 1; min-width: 0; touch-action: pan-y; }
 .colors .knob .num { flex: 0 0 60px; }
 .colors .back { min-width: 44px; padding: 0; font-size: 20px; line-height: 1; }
+/* A narrow wheel: the slider gets a line of its own under the number and its reset. */
+@media (max-width: 1100px) {
+    .colors .wheelbox .knob { flex-wrap: wrap; justify-content: space-between; gap: 4px; }
+    .colors .wheelbox .knob input[type=range] { order: 1; flex: 1 0 100%; }
+}
 @media (max-width: 760px) {
     .colors .wheels { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .colors .knobs { grid-template-columns: 1fr; gap: 6px; }
