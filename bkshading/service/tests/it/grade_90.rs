@@ -1197,3 +1197,70 @@ fn no_step_of_the_automatic_is_a_large_one() {
         }
     }
 }
+
+#[test]
+fn a_blue_or_magenta_lamp_on_a_face_is_not_a_strong_skin() {
+    for hue in [330.0, 45.0, 90.0, 200.0] {
+        let mut told = Told::new();
+        told.run(reads(hue, 0.5, 0.18), false, 120);
+        assert!(told.steps.is_empty(), "{hue}");
+    }
+}
+
+#[test]
+fn a_face_too_dark_to_read_brings_the_saturation_to_1_and_no_lower() {
+    let mut told = Told::new();
+    let dark = View::Not(SkinStatus::TooDark);
+    told.run(dark, false, 10);
+    assert!(told.steps.is_empty());
+    told.run(dark, false, 300);
+    assert_eq!(told.knob(), 1.0);
+}
+
+#[test]
+fn the_saturation_comes_back_only_after_a_minute_of_good_readings_and_slowly() {
+    let mut told = Told::new();
+    told.run(reads(119.0, 0.44, 0.18), false, 40);
+    let low = told.knob();
+    assert!(low < 0.95, "{low}");
+    // The skin at that saturation, back in the white light.
+    let good = reads(124.1, 0.17, 0.62);
+    told.run(good, false, 55);
+    assert_eq!(told.knob(), low);
+    told.run(View::Not(SkinStatus::NoFace), false, 300);
+    assert_eq!(told.knob(), low, "nobody there says nothing");
+    told.run(good, false, 55);
+    assert_eq!(told.knob(), low, "the minute begins again");
+    let before = told.steps.len();
+    told.run(good, false, 600);
+    let mut last = low;
+    for (knob, _) in &told.steps[before..] {
+        assert!((-1e-9..=0.015 + 1e-9).contains(&(knob - last)), "{knob}");
+        last = *knob;
+    }
+    assert!((last - 1.14).abs() < 0.002, "{last}");
+}
+
+#[test]
+fn somebody_in_the_shadow_again_and_again_does_not_pull_the_saturation_to_and_fro() {
+    for turn in [12, 45, 90, 120] {
+        let mut told = Told::new();
+        let mut lows = Vec::new();
+        for _ in 0..20 {
+            // As strong as the camera's saturation makes it.
+            let shadow = 0.44 * told.knob() / 1.359;
+            told.run(reads(119.0, shadow, 0.18), false, turn);
+            lows.push(told.knob());
+            told.run(reads(124.1, 0.17, 0.62), false, turn);
+        }
+        let ways: Vec<bool> = told
+            .steps
+            .iter()
+            .flat_map(|s| &s.1)
+            .filter(|c| c.key == SATURATION)
+            .map(|c| c.to > c.from)
+            .collect();
+        let turns = ways.windows(2).filter(|w| w[0] != w[1]).count();
+        assert!(turns <= 2, "{turn} s: {turns} turns, {lows:?}");
+    }
+}
