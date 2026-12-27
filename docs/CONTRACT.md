@@ -647,6 +647,8 @@ UseDomains=no
   written. Anything but `0` = live: the automatic grader writes nothing to any camera. `0` = it works on
   all of them, also in program. Without an answer the last value counts, before the first one it is
   live. Without the table it holds cameras that are, or may be, in program or preview.
+  **For camera-box:** the strih seed must add this table, else the automatic writes to cameras that are
+  not shown also during a service. At the start the log says `venue: asking Companion whether it is live`.
   Any other key in `[venue]` is refused, also by `--check-config`. An older service ignores the table.
 
 - **The service's own HTTPS, config `[tls]` (v0.2.18, shading#41, optional, additive).** Without
@@ -995,7 +997,8 @@ UseDomains=no
     `paused` and `resumed`). After a change of `kelvin`, `tint`, `color` or the codec from anywhere else it logs
     `hand`, measures afresh and goes on, so such a value does not last on a camera on `auto` (since v1.4.0 a saturation does, as the
     most the grader sets, until another one by hand, a look chosen or saved, another strength or `stop`; field
-    `saturation` of the camera in `bkshading-grade.json`); aperture, ISO and
+    `saturation` of the camera in `bkshading-grade.json`; one set while the mode is not `auto` is only where the grader
+    begins); aperture, ISO and
     shutter are never touched. Only `mode` or `stop` switches it off. As before, a `PUT .../params` that only
     repeats the camera's `kelvin`, `tint`, `iso` or `shutter` is answered `{"ok": true}` and not sent to the relay
     while `auto` runs.
