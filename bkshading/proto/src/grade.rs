@@ -240,6 +240,8 @@ pub enum ReassessState {
     NoFace,
     /// The values from before are back.
     Undone,
+    /// A camera did not take them; the undo can be asked again.
+    NotUndone,
     #[serde(other)]
     Unknown,
 }

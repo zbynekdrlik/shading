@@ -44,6 +44,7 @@ pub fn reassess_text(state: ReassessState) -> &'static str {
         S::ColouredLight => "Na tvár svieti farebné svetlo, farby ďalej nemením.",
         S::NoFace => "Nevidím dobre žiadnu tvár, nič som nezmenil.",
         S::Undone => "Farby sú vrátené späť.",
+        S::NotUndone => "Niektorá kamera zmenu neprijala, skús to znova.",
         S::Unknown => "Panel je starší ako služba, obnov stránku.",
     }
 }
@@ -52,7 +53,7 @@ pub fn reassess_text(state: ReassessState) -> &'static str {
 pub fn reassess_refusal(why: GradeRefusal) -> &'static str {
     match why {
         GradeRefusal::NothingToDo => "Teraz nie je čo zmeniť ani vrátiť.",
-        GradeRefusal::NotWritten => "Niektorá kamera zmenu neprijala, skús to znova.",
+        GradeRefusal::NotWritten => reassess_text(ReassessState::NotUndone),
         other => refusal_text(other),
     }
 }
@@ -422,6 +423,7 @@ mod tests {
             S::ColouredLight,
             S::NoFace,
             S::Undone,
+            S::NotUndone,
             S::Unknown,
         ];
         let lines: std::collections::BTreeSet<_> = all.map(reassess_text).into_iter().collect();

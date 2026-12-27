@@ -12,6 +12,7 @@ use bkshading_proto::grade::{GradeEvent, GradeRefusal, GradeStatus, ReassessStat
 
 use super::run::{air_now, its_own, locked, relay_state, write};
 use super::values::{Values, KELVIN, SATURATION, TINT};
+use crate::config::CameraConfig;
 use crate::http::AppState;
 
 /// So long it only measures.
@@ -156,13 +157,21 @@ impl Course {
     }
 }
 
-/// The cameras on automatic, with the colours a reassessment moves.
-fn group(state: &AppState) -> Vec<(String, Values)> {
+/// The configured cameras on automatic: one that is gone can still be in the file.
+fn on_auto(state: &AppState) -> Vec<&CameraConfig> {
     let doc = state.grade.store.doc();
+    let runs = |c: &&CameraConfig| doc.cameras.get(&c.id).is_some_and(|g| g.runs());
     let cameras = state.config.cameras.iter();
     cameras
         .filter(|c| c.ndi_preview.is_some())
-        .filter(|c| doc.cameras.get(&c.id).is_some_and(|g| g.runs()))
+        .filter(runs)
+        .collect()
+}
+
+/// Those of them that answer, with the colours a reassessment moves.
+fn group(state: &AppState) -> Vec<(String, Values)> {
+    let cameras = on_auto(state).into_iter();
+    cameras
         .filter_map(|c| {
             let relay = relay_state(state, &c.id)?;
             let values = its_own(state, &c.id, &relay, &[]);
@@ -181,11 +190,10 @@ pub(super) fn ends(state: &AppState) {
     if state.grade.course().at_rest() {
         return;
     }
-    let on_auto = state.grade.store.doc().cameras.values().any(|c| c.runs());
     let group = group(state);
     // Cameras that are offline for a moment end nothing.
     let free = !group.is_empty() && !any_locked(state, &group);
-    if !on_auto || free || !state.agg.power().is_on() {
+    if on_auto(state).is_empty() || free || !state.agg.power().is_on() {
         *state.grade.course() = Course::default();
     }
 }
@@ -264,8 +272,11 @@ async fn give_all_back(
         }
     }
     let mut course = state.grade.course();
-    if answer.is_ok() && course.run.is_none() {
-        course.ended = Some(ReassessState::Undone);
+    if course.run.is_none() {
+        course.ended = Some(match answer {
+            Ok(()) => ReassessState::Undone,
+            Err(_) => ReassessState::NotUndone,
+        });
     }
     answer
 }
