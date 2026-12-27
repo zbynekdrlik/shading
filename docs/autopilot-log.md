@@ -70,3 +70,5 @@
 - 2026-12-27 #132 own LUTs of vswitcher on `/view`, v1.5.0 PR #134: `FalseColor::Other(word)` keeps the word as it came, `ViewState.luts`, a button per LUT. RED a5c906e, 94caa9e then GREEN e8f2fef: `view_layout_82.rs`, `view-editor.spec.js`. Seen live with a real LUT on vswitcher 1.9.0, 27.12.2026.
 - 2026-12-27 #133 Linux binaries for glibc 2.39, v1.5.0 PR #134: the build on Ubuntu 24.04, `release.py glibc` refuses a newer need. RED 56d4af2 then GREEN 6c97c2a: `test_release.py`.
 - 2026-12-27 #112 strih-pp: the previews on nstack 0.6.5, only on the production network. Open: a real camera picture there.
+- 2026-12-27 #82 strih-pp: `/view` works on vswitcher 1.9.2, `[preview] ndi = false` there as at SNV (way back `bkshading.toml.pre-ndi116`). Open: the notebook.
+- 2026-12-27 #112, #120 closed: no NDI on either strih, no `[tls]` on either strih, their last checks have nothing to look at.
