@@ -230,8 +230,12 @@ pub(crate) async fn hand(
     };
     // The grader itself would take a value the ride had a moment ago for the ride's.
     if let Some(asked) = color.saturation.filter(|v| other(SATURATION, v)) {
-        state.grade.store.update(id, |c| c.saturation = Some(asked));
-        state.grade.save().await;
+        let store = &state.grade.store;
+        let before = store.update(id, |c| c.saturation.replace(asked));
+        // Not for every message of a drag.
+        if before.is_none() {
+            state.grade.save().await;
+        }
     }
     if let Some(asked) = asked.filter(|v| other(GAMMA_LUMA, v)) {
         stop(state, id, asked).await;
