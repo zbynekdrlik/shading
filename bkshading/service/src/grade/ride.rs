@@ -58,6 +58,8 @@ const STOP: f64 = 0.03;
 /// face was right on air at 0.54.
 const READS_LOWER: f64 = 0.086;
 
+/// So many steps without an answer are remembered; one goes out each five seconds then.
+const UNANSWERED: usize = 3;
 /// The most the saturation changes with one step of the wheel; the wheel alone asks for less.
 const SATURATION_STEP: f64 = 0.012;
 
@@ -112,15 +114,16 @@ pub struct Ride {
     speed: f64,
     /// The look's own gamma.
     own: f64,
-    /// The look's own saturation.
+    /// The saturation when the ride began, or that the grader gave: more than that, or than the look's
+    /// own, it never sets (shading#129).
     most: f64,
     /// The saturation at the look's own gamma or above; `None` = the camera reports none, or it is a
     /// hand's.
     saturation: Option<f64>,
     /// The wheel's exact place after the step that was given out last.
     given: Option<f64>,
-    /// A step that was sent and has no clean answer: it may be in the camera all the same.
-    sent: Option<(f64, Had)>,
+    /// The last steps without a clean answer: they may be in the camera all the same.
+    sent: VecDeque<(f64, Had)>,
     moving: bool,
     looked_ms: Option<u64>,
     stopped: bool,
@@ -149,12 +152,15 @@ impl Ride {
             gamma: step.gamma,
             saturation: step.saturation.or(before),
         };
-        self.sent = self.given.take().map(|to| (to, had));
+        if self.sent.len() == UNANSWERED {
+            self.sent.pop_front();
+        }
+        self.sent.extend(self.given.take().map(|to| (to, had)));
     }
 
     /// The camera has the step. A ride that began anew meanwhile takes over what the camera shows.
     pub fn wrote(&mut self, now_ms: u64) {
-        if let Some((to, had)) = self.sent.take() {
+        if let Some((to, had)) = self.sent.pop_back() {
             self.gamma = to;
             self.trail.push_back(Had {
                 at_ms: now_ms,
@@ -169,7 +175,8 @@ impl Ride {
             return;
         };
         let gamma = last.gamma;
-        self.saturation = Some(self.base(saturation, gamma));
+        self.saturation = Some(saturation * stronger(gamma, self.own));
+        self.most = saturation;
         self.trail.push_back(Had {
             at_ms: now_ms,
             saturation: Some(saturation),
@@ -208,7 +215,6 @@ impl Ride {
             self.readings.clear();
         }
         self.own = own;
-        self.most = i.target.corrector.get(SATURATION).unwrap_or(f64::MAX);
         self.take_over(i, now);
         if self.stopped {
             self.halt();
@@ -216,7 +222,7 @@ impl Ride {
         }
         let way = self.way(i);
         self.steer(way, seconds);
-        let step = self.step(seconds);
+        let step = self.step(i.target.corrector.get(SATURATION), seconds);
         let state = match way {
             _ if self.speed != 0.0 => State::Moving,
             None => State::Holding,
@@ -254,18 +260,13 @@ impl Ride {
         moved(0) || moved(1) || (moved(2) && !moved(3))
     }
 
-    /// The saturation at the look's own gamma that belongs to `v` with the wheel at `gamma`; never
-    /// more than the look's own (shading#129).
-    fn base(&self, v: f64, gamma: f64) -> f64 {
-        (v * stronger(gamma, self.own)).min(self.most)
-    }
-
     /// Begins with what the camera has; later on, sees whether somebody else changed it.
     fn take_over(&mut self, i: &Input, gamma: f64) {
         let saturation = i.values.get(SATURATION);
         if self.trail.is_empty() {
             self.gamma = gamma;
-            self.saturation = saturation.map(|s| self.base(s, gamma));
+            self.saturation = saturation.map(|s| s * stronger(gamma, self.own));
+            self.most = saturation.unwrap_or_default();
             self.trail.push_back(Had {
                 at_ms: i.now_ms,
                 gamma,
@@ -275,7 +276,10 @@ impl Ride {
         // The step without an answer is in the camera after all.
         let landed = |s: &(f64, Had)| near(s.1.gamma, gamma);
         let last = self.trail.back().is_some_and(|h| near(h.gamma, gamma));
-        if !last && self.sent.as_ref().is_some_and(landed) {
+        if let Some(n) = self.sent.iter().position(landed).filter(|_| !last) {
+            // Those after it did not land, or not yet.
+            let step = self.sent.remove(n);
+            self.sent.extend(step);
             self.wrote(i.now_ms);
         }
         // An older value of its own may still be under way.
@@ -330,7 +334,7 @@ impl Ride {
     }
 
     /// Where the speed takes the wheel; `None` while that is less than the camera's precision.
-    fn step(&mut self, seconds: f64) -> Option<Step> {
+    fn step(&mut self, own_saturation: Option<f64>, seconds: f64) -> Option<Step> {
         let to = self.gamma + self.speed * seconds;
         if rounded(to) == rounded(self.gamma) {
             self.gamma = to;
@@ -340,7 +344,8 @@ impl Ride {
         let had = self.trail.back().and_then(|h| h.saturation);
         let saturation = self.saturation.zip(had).map(|(base, had)| {
             // Also after another look, whose own is another one.
-            let want = base.min(self.most) / stronger(to, self.own);
+            let most = own_saturation.map_or(self.most, |own| own.max(self.most));
+            let want = (base / stronger(to, self.own)).min(most);
             rounded(had + (want - had).clamp(-SATURATION_STEP, SATURATION_STEP))
         });
         Some(Step {

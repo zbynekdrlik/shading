@@ -210,7 +210,7 @@ async fn stop(state: &AppState, id: &str, wheel: f64) {
 
 /// Somebody sends `req` to camera `id` through the service. A colour waits for a step of the ride that is
 /// under way, and no other begins until the caller drops what this gives. Another brightness of the
-/// wheel than the camera has stops the ride.
+/// wheel than the camera has stops the ride, another saturation is kept as a hand's.
 pub(crate) async fn hand(
     state: &AppState,
     id: &str,
@@ -221,10 +221,19 @@ pub(crate) async fn hand(
     let turn = state.grade.write_turn(id).lock_owned();
     // A relay that does not answer must not hold the person's write.
     let turn = tokio::time::timeout(LAST_STEP, turn).await.ok();
-    let asked = color.resolved().gamma.and_then(|wheel| wheel.luma);
-    let has = relay_state(state, id).and_then(|s| Values::of(&s).get(GAMMA_LUMA));
-    let stays = |asked: f64| has.is_some_and(|has| same(GAMMA_LUMA, has, asked));
-    if let Some(asked) = asked.filter(|v| !stays(*v)) {
+    let color = color.resolved();
+    let asked = color.gamma.and_then(|wheel| wheel.luma);
+    let has = relay_state(state, id).map(|s| Values::of(&s));
+    let other = |key: &str, asked: &f64| {
+        let has = has.as_ref().and_then(|v| v.get(key));
+        !has.is_some_and(|has| same(key, has, *asked))
+    };
+    // The grader itself would take a value the ride had a moment ago for the ride's.
+    if let Some(asked) = color.saturation.filter(|v| other(SATURATION, v)) {
+        state.grade.store.update(id, |c| c.saturation = Some(asked));
+        state.grade.save().await;
+    }
+    if let Some(asked) = asked.filter(|v| other(GAMMA_LUMA, v)) {
         stop(state, id, asked).await;
     }
     turn

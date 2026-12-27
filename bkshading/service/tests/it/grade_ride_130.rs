@@ -44,6 +44,16 @@ fn from_to(a: f64, b: f64, at: f64, seconds: f64, t: f64) -> f64 {
     a + (b - a) * ((t - at) / seconds).clamp(0.0, 1.0)
 }
 
+fn input<'a>(values: &'a Values, target: &'a Target, now_ms: u64) -> Input<'a> {
+    Input {
+        now_ms,
+        values,
+        target,
+        rest: REST,
+        hand: None,
+    }
+}
+
 struct Line {
     t: f64,
     seen: Option<f64>,
@@ -143,13 +153,7 @@ impl Rig {
 
     fn look(&mut self, scene: &Scene) {
         let now_ms = T0 + self.ms;
-        let d = self.ride.decide(&Input {
-            now_ms,
-            values: &self.values,
-            target: &self.target,
-            rest: REST,
-            hand: None,
-        });
+        let d = self.ride.decide(&input(&self.values, &self.target, now_ms));
         if let Some(step) = d.step {
             self.ride.sends(now_ms, &step);
             self.values.set(GAMMA_LUMA, step.gamma);
@@ -576,6 +580,43 @@ fn the_saturation_goes_with_the_wheel_below_the_looks_own_and_comes_back_whole()
     // Brighter than the look's own it adds none.
     rig.run(20.0, |_| face(SHADOW));
     assert!(rig.writes.iter().all(|w| w.2.is_some_and(|s| s <= 1.14)));
+}
+
+/// More than the look's, from before the ride: up it does not go further, and down only with the wheel.
+#[test]
+fn a_saturation_above_the_looks_own_is_not_pulled_down_by_the_ride() {
+    let mut rig = Rig::new(REST);
+    rig.values.set(SATURATION, 1.30);
+    rig.run(20.0, |_| face(SHADOW));
+    assert!(rig.wheel() > REST + 0.05);
+    assert_eq!(rig.values.get(SATURATION), Some(1.30));
+}
+
+/// Two writes hang; the first one reaches the camera after the second.
+#[test]
+fn a_step_that_lands_after_the_next_one_went_out_is_no_hand() {
+    let mut rig = under_way();
+    let last = rig.wheel();
+    let mut steps = Vec::new();
+    for n in 1..=8 {
+        let now_ms = T0 + rig.ms + n * TICK_MS;
+        rig.ride.saw(now_ms, Some(SHADOW), true);
+        let step = rig
+            .ride
+            .decide(&input(&rig.values, &rig.target, now_ms))
+            .step;
+        if let Some(step) = step.filter(|_| steps.len() < 2) {
+            rig.ride.sends(now_ms, &step);
+            steps.push(step.gamma);
+        }
+    }
+    assert!(steps.len() == 2 && steps[0] > last, "{steps:?}");
+    rig.values.set(GAMMA_LUMA, steps[0]);
+    rig.ms += 900;
+    let d = rig
+        .ride
+        .decide(&input(&rig.values, &rig.target, T0 + rig.ms));
+    assert_ne!(d.state, State::Stopped);
 }
 
 #[test]

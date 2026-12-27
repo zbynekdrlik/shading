@@ -319,6 +319,28 @@ async fn a_step_that_landed_without_a_clean_answer_is_no_hands() {
     }
 }
 
+/// The ride set this one a moment ago, with the wheel below the look's own gamma.
+#[tokio::test]
+async fn a_press_on_a_saturation_the_ride_had_a_moment_ago_is_a_hands() {
+    let mut s = Stage::live(riding()).await;
+    let is = |s: &Stage| s.rig.relay.state.lock().unwrap().color.unwrap().saturation;
+    s.bare = Some(0.85);
+    s.run(2).await;
+    let had = is(&s).unwrap();
+    s.run(1).await;
+    assert!(
+        had < 1.0 && is(&s).unwrap() < had - 0.02,
+        "{had} {:?}",
+        is(&s)
+    );
+    s.press(json!({ "saturation": had })).await;
+    s.rig.poll().await;
+    s.run(6).await;
+    assert_eq!(is(&s), Some(had));
+    assert_eq!(s.rig.state.grade.store.camera("cam1").saturation, Some(had));
+    assert!(!s.stopped());
+}
+
 /// The colours to give back after a power cycle are the newest, also after an answer was lost.
 #[tokio::test]
 async fn the_colour_keeper_follows_the_ride_after_a_lost_answer() {
