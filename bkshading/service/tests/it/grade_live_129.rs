@@ -13,7 +13,7 @@ use serde_json::json;
 use crate::grade_run_90::{knob, skin, Relay, Rig, TALLY};
 
 /// Companion's variable `live`: what it answers, `None` = an error.
-async fn companion(says: Arc<Mutex<Option<&'static str>>>) -> String {
+pub async fn companion(says: Arc<Mutex<Option<&'static str>>>) -> String {
     use axum::routing::get;
     let path = "/api/custom-variable/live/value";
     let answer = move || async move {

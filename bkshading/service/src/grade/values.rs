@@ -246,6 +246,13 @@ impl Known {
         }
     }
 
+    /// The next reading of `keys` counts as the first one, so nobody else changed them.
+    pub fn forget(&mut self, keys: &[&str]) {
+        for key in keys {
+            self.now.0.remove(*key);
+        }
+    }
+
     /// Whatever the camera reports is taken over: until the first own write, which waits for a calm
     /// time anyway.
     pub fn learning(&self) -> bool {

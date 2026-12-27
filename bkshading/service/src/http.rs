@@ -662,6 +662,7 @@ async fn set_params(
     if !crate::grade::run::worth_sending(&state, &id, &req) {
         return Json(serde_json::json!({ "ok": true })).into_response();
     }
+    crate::grade::ride_run::hand(&state, &id, &req).await;
     match state.agg.forward_set(cam, &req).await {
         Ok(relay_state) => {
             // issue 1337: push an IMMEDIATE confirmation over the WS if the relay returned its

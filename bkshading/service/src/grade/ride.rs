@@ -22,6 +22,8 @@
 
 use std::collections::VecDeque;
 
+pub use bkshading_proto::grade::RideState as State;
+
 use super::control::answer;
 use super::look::Target;
 use super::values::{
@@ -57,21 +59,6 @@ const READS_LOWER: f64 = 0.086;
 const DELAY_MS: u64 = 600;
 /// How long a value of its own may still come back from the camera.
 const TRAIL_MS: u64 = 5_000;
-
-/// What the ride does now, or why not.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum State {
-    /// The face is right.
-    Steady,
-    Moving,
-    /// Too few readings: nobody to read, or a cut or another person a moment ago.
-    Holding,
-    /// A hand was on the wheel.
-    Stopped,
-    /// The wheel should go far beyond its end: a person's turn.
-    IsoUp,
-    IsoDown,
-}
 
 /// What the camera should get.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -142,7 +129,11 @@ impl Ride {
 
     /// The step went to the camera.
     pub fn wrote(&mut self, now_ms: u64, step: &Step) {
-        self.gamma = self.given.take().unwrap_or(step.gamma);
+        // A ride that began anew meanwhile takes over what the camera has.
+        let Some(to) = self.given.take() else {
+            return;
+        };
+        self.gamma = to;
         self.trail.push_back(Had {
             at_ms: now_ms,
             gamma: step.gamma,
@@ -150,6 +141,28 @@ impl Ride {
                 .saturation
                 .or(self.trail.back().and_then(|h| h.saturation)),
         });
+    }
+
+    /// The grader itself set the saturation: with the wheel where it is that is the right one.
+    pub fn regraded(&mut self, now_ms: u64, saturation: f64, target: &Target) {
+        let (Some(last), Some(own)) = (self.trail.back(), target.corrector.get(GAMMA_LUMA)) else {
+            return;
+        };
+        self.saturation = Some(saturation * stronger(last.gamma, own));
+        self.trail.push_back(Had {
+            at_ms: now_ms,
+            saturation: Some(saturation),
+            ..*last
+        });
+    }
+
+    /// Whether `v` is a value the ride gave the camera, or found there: a reading can be late.
+    pub fn had(&self, key: &str, v: f64) -> bool {
+        self.trail.iter().any(|h| match key {
+            GAMMA_LUMA => near(h.gamma, v),
+            SATURATION => h.saturation.is_some_and(|s| near(s, v)),
+            _ => false,
+        })
     }
 
     /// The operator cut to or away from this camera.
@@ -230,14 +243,10 @@ impl Ride {
             });
         }
         // An older value of its own may still be under way.
-        if !self.trail.iter().any(|h| near(h.gamma, gamma)) {
+        if !self.had(GAMMA_LUMA, gamma) {
             self.stopped = true;
         }
-        let ours = |s: f64| {
-            let mut had = self.trail.iter().filter_map(|h| h.saturation);
-            had.any(|h| near(h, s))
-        };
-        if !saturation.is_some_and(ours) {
+        if !saturation.is_some_and(|s| self.had(SATURATION, s)) {
             self.saturation = None;
         }
         while self.trail.len() > 1 && self.trail[1].at_ms + TRAIL_MS < i.now_ms {

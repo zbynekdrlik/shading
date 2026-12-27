@@ -274,7 +274,7 @@ impl Rig {
         rig
     }
 
-    async fn call(&self, method: &str, path: &str, body: Value) -> (u16, Value) {
+    pub async fn call(&self, method: &str, path: &str, body: Value) -> (u16, Value) {
         let r = reqwest::Client::new()
             .request(
                 method.parse().unwrap(),
@@ -336,7 +336,7 @@ impl Rig {
     }
 
     /// This rig's face in the picture of `now`.
-    fn see(&self) {
+    pub fn see(&self) {
         self.see_on("cam1", self.skin);
     }
 

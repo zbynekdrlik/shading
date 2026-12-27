@@ -18,15 +18,16 @@ use std::time::{Duration, Instant};
 
 use bkshading_proto::grade::{
     GradeAdvice, GradeBadge, GradeChange, GradeEvent, GradeMode, GradePress, GradePut,
-    GradeRefusal, GradeReport, GradeStatus, Picture,
+    GradeRefusal, GradeReport, GradeStatus, Picture, RideState,
 };
 use bkshading_proto::preset::{has_tally_number, not_applied_of, TallyKnowledge};
 use bkshading_proto::skin::SkinReading;
 use bkshading_proto::wire::{RelayState, SetRequest};
 
 use super::control::{aim, Input, Memory};
-use super::look::{valid_name, Look, Offset};
-use super::store::{CameraGrade, GradeStore};
+use super::look::{valid_name, Look, Offset, Target};
+use super::ride_run::{self, Rides};
+use super::store::{CameraGrade, GradeStore, RideSet};
 use super::values::{self, corrector_acts, neutral, Known, Values, KELVIN, SATURATION, TINT};
 use super::venue::Venue;
 use super::white::{Shift, White};
@@ -90,8 +91,12 @@ fn locked(state: &AppState, id: &str) -> bool {
     if state.config.venue.poll_url().is_some() {
         return state.grade.venue.is_live();
     }
+    air_now(state, id) != Air::Off || in_preview(state, id)
+}
+
+pub(super) fn in_preview(state: &AppState, id: &str) -> bool {
     let next = state.agg.tally().map(|t| t.pvw).filter(|n| *n != 0);
-    air_now(state, id) != Air::Off || next.is_some() && next == tally_number(id)
+    next.is_some() && next == tally_number(id)
 }
 
 /// A person's press on a camera: on air only when they said that they know it.
@@ -132,6 +137,7 @@ impl Live {
 pub struct Grader {
     pub store: GradeStore,
     pub venue: Venue,
+    pub(super) rides: Rides,
     live: Arc<Mutex<HashMap<String, Live>>>,
     white: Arc<Mutex<White>>,
     /// One write to a camera at a time.
@@ -173,7 +179,7 @@ impl Grader {
     }
 
     /// The document goes to its file off the async workers.
-    async fn save(&self) -> bool {
+    pub(super) async fn save(&self) -> bool {
         let store = self.store.clone();
         blocking(move || store.save().map_err(|_| GradeRefusal::Write))
             .await
@@ -250,6 +256,7 @@ pub fn start(state: &AppState) {
         if cam.ndi_preview.is_none() {
             continue;
         }
+        ride_run::start(state, cam);
         let (state, cam) = (state.clone(), cam.clone());
         tokio::spawn(async move {
             let mut ticker = tokio::time::interval(TICK);
@@ -313,15 +320,24 @@ pub async fn tick(state: &AppState, cam: &CameraConfig, now: u64) {
         // The camera's state may be older than a write under way: then it is asked the next time.
         let turn = grader.write_turn(id);
         let Ok(_turn) = turn.try_lock() else { return };
+        // The exposure ride may have written since the state was taken.
+        if relay_state(state, id).as_ref() != Some(&relay) {
+            return;
+        }
         let lost = state.agg.keep().lost(id, &relay);
+        let ridden = grader.rides.own(id, &values);
         let (foreign, moved) = grader.store.update(id, |c| {
+            c.known.forget(&ridden);
             let before = c.known.now.clone();
             let foreign = if c.runs() {
                 c.takes(&values, !lost)
             } else {
                 Vec::new()
             };
-            (foreign, before != c.known.now)
+            // Not saved for the ride's sake, which moves all the time.
+            let moved = |(key, v)| !ridden.contains(&key) && before.get(key) != Some(v);
+            let moved = c.known.now.iter().any(moved);
+            (foreign, moved)
         });
         if !foreign.is_empty() {
             by_hand(grader, id, foreign, now);
@@ -357,6 +373,7 @@ pub async fn tick(state: &AppState, cam: &CameraConfig, now: u64) {
         kelvin_range: balance.kelvin_range,
         // A proposal is made for a press, which asks for a confirmation on air.
         hold: auto && locked(state, id),
+        rides: auto && settings.ride.is_some(),
         target: &target,
         white,
     };
@@ -400,12 +417,12 @@ pub async fn tick(state: &AppState, cam: &CameraConfig, now: u64) {
         grader.white().wish(id, wish, now);
     }
     if auto && !decision.changes.is_empty() {
-        automatic_step(state, cam, decision.changes, now).await;
+        automatic_step(state, cam, &target, decision.changes, now).await;
     }
 }
 
 /// Somebody made the `changes` at camera `id`. They may lead anywhere, like a press.
-fn by_hand(grader: &Grader, id: &str, changes: Vec<GradeChange>, now: u64) {
+pub(super) fn by_hand(grader: &Grader, id: &str, changes: Vec<GradeChange>, now: u64) {
     tracing::info!(
         camera = id,
         ?changes,
@@ -439,7 +456,13 @@ fn common_white(state: &AppState, now: u64) -> Option<Shift> {
 }
 
 /// The automatic mode's own step, the only write without a person's press.
-async fn automatic_step(state: &AppState, cam: &CameraConfig, changes: Vec<GradeChange>, now: u64) {
+async fn automatic_step(
+    state: &AppState,
+    cam: &CameraConfig,
+    target: &Target,
+    changes: Vec<GradeChange>,
+    now: u64,
+) {
     let turn = state.grade.write_turn(&cam.id);
     let _turn = turn.lock().await;
     let go = || {
@@ -448,8 +471,12 @@ async fn automatic_step(state: &AppState, cam: &CameraConfig, changes: Vec<Grade
         may.then(|| air_now(state, &cam.id))
             .ok_or(GradeRefusal::NothingToDo)
     };
+    let saturation = changes.iter().find(|c| c.key == SATURATION).map(|c| c.to);
     // The next look at the camera shows what came of it.
-    let _ = write(state, cam, changes, GradeEvent::Step, now, go).await;
+    let done = write(state, cam, changes, GradeEvent::Step, now, go).await;
+    if let (Ok(()), Some(to)) = (done, saturation) {
+        state.grade.rides.regraded(&cam.id, now, to, target);
+    }
 }
 
 /// Writes `changes` through the relay path every press takes. What is sent is stored first, so a
@@ -578,6 +605,10 @@ pub fn report(state: &AppState, id: &str, now: u64) -> GradeReport {
     let on_air = air_now(state, id).word();
     let skin = state.previews.skin();
     let (faces, face) = (skin.source(id, now), skin.square(id, now));
+    let ride = c.ride.filter(|_| c.runs()).map(|r| match r.stopped {
+        true => RideState::Stopped,
+        false => state.grade.rides.state(id),
+    });
     state.grade.live(id, |l| {
         l.asked_ms = Some(now);
         let status = shown(&c, l.status);
@@ -598,6 +629,7 @@ pub fn report(state: &AppState, id: &str, now: u64) -> GradeReport {
             face,
             target: l.target,
             picture: l.picture,
+            ride,
             proposal: proposal.map(|p| p.1.clone()).unwrap_or_default(),
             undo: values.map(|v| way_back(&c.undo, &v)).unwrap_or_default(),
             log: c.log.clone(),
@@ -643,8 +675,14 @@ pub async fn set(
             if c.mode != was.mode {
                 // It begins with whatever the camera has now.
                 c.known = Known::start();
+                c.ride = c.ride.map(|_| RideSet::default());
             }
-            if (c.mode, &c.look, c.strength) != (was.mode, &was.look, was.strength) {
+            if let Some(on) = asked.ride {
+                c.ride = on.then(RideSet::default);
+            }
+            if (c.mode, &c.look, c.strength) != (was.mode, &was.look, was.strength)
+                || c.ride != was.ride
+            {
                 c.note(now, GradeEvent::Set, None, Vec::new());
             }
             Ok(c.mode != was.mode)

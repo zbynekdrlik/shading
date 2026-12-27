@@ -174,6 +174,26 @@ pub struct Picture {
     pub highlights: Option<SkinColor>,
 }
 
+/// What the exposure ride does on a camera now (shading#130): the brightness of the face, also in
+/// program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RideState {
+    /// The face is right.
+    Steady,
+    Moving,
+    /// Too few readings: nobody to read, or a cut or another person a moment ago.
+    Holding,
+    /// A hand was on the wheel; it stays off until a person switches it on again.
+    Stopped,
+    /// The wheel should go far beyond its end: a person's turn.
+    IsoUp,
+    IsoDown,
+    /// A word this reader does not know. Never sent.
+    #[serde(other)]
+    Unknown,
+}
+
 /// `GET /api/cameras/<id>/grade`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -205,6 +225,9 @@ pub struct GradeReport {
     pub target: Option<SkinReading>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture: Option<Picture>,
+    /// The exposure ride, only in `auto`; `None` = it is off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ride: Option<RideState>,
     /// What a press of "apply" writes (only with [`GradeStatus::Proposal`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub proposal: Vec<GradeChange>,
@@ -244,6 +267,10 @@ pub struct GradePut {
     pub look: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub strength: Option<u8>,
+    /// The exposure ride on, or off. `true` also starts a stopped one again; its rest is then where
+    /// the wheel stands.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ride: Option<bool>,
 }
 
 /// The body of `apply`, `undo` and `stop`.

@@ -162,6 +162,8 @@ pub struct Input<'a> {
     pub kelvin_range: (i64, i64),
     /// The colours are locked: only measure (shading#129).
     pub hold: bool,
+    /// The brightness of the face is the exposure ride's (shading#130).
+    pub rides: bool,
     pub target: &'a Target,
     /// The white all cameras on automatic have together, as a shift from the look's own; `None` =
     /// this camera's white follows its own picture.
@@ -718,7 +720,7 @@ impl Memory {
         !self.others.is_empty()
             && ((i.white.is_none()
                 && reading.color.distance(&aim_for(&reading.color, i)) > COLOR_BAND.start)
-                || (i.corrector && face > FACE_BAND.start))
+                || (i.corrector && !i.rides && face > FACE_BAND.start))
     }
 
     fn white_balance(&mut self, reading: &SkinReading, i: &Input) -> Move {
@@ -793,6 +795,10 @@ impl Memory {
     }
 
     fn face(&mut self, reading: &SkinReading, i: &Input) -> Move {
+        if i.rides {
+            self.stages[FACE] = Stage::default();
+            return Move::default();
+        }
         let error = i.target.skin.brightness - reading.brightness;
         self.level(i, FACE, GAMMA_LUMA, error)
     }

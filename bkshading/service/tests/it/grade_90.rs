@@ -263,6 +263,7 @@ impl Sim {
             values: &values,
             kelvin_range: (2500, 10_000),
             hold: false,
+            rides: false,
             target: &target,
             white: None,
         });
@@ -300,6 +301,7 @@ impl Sim {
             corrector: raw,
             kelvin_range: (2500, 10_000),
             hold: false,
+            rides: false,
             target: &self.target,
             white: None,
         };
@@ -1068,6 +1070,7 @@ impl Told {
                 corrector: true,
                 kelvin_range: (2500, 10_000),
                 hold,
+                rides: false,
                 target: &self.target,
                 white: self.white,
             });
