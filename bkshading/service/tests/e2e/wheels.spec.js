@@ -657,3 +657,23 @@ test("on a phone the wheels fit without sideways scrolling and no notice moves t
   expect(await top()).toEqual(start);
   gate.assertClean();
 });
+
+test("on a tablet no number of the wheels is cut in its field, console clean (shading#83)", async ({ page, request }) => {
+  const gate = consoleGate(page);
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await open(page, "cam1");
+  await setState(request, "cam1", {
+    color: { ...neutral(true), lift: { ...wheel(-1.888), luma: -2 }, gamma: wheel(-3.888), gain: wheel(15.888), offset: wheel(-7.888), hue: -0.888 },
+  });
+  await expect(role(page, "color-offset-blue")).toHaveValue("-7,888", { timeout: 10000 });
+  const cut = () =>
+    page.evaluate(() =>
+      [...document.querySelectorAll(".colors .num")].filter((e) => e.scrollWidth > e.clientWidth).map((e) => e.dataset.role),
+    );
+  for (const width of [768, 900, 1024, 1100]) {
+    await page.setViewportSize({ width, height: 1024 });
+    expect(await cut(), `${width} px`).toEqual([]);
+  }
+  expect(await role(page, "colors").evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+  gate.assertClean();
+});
