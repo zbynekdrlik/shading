@@ -767,6 +767,7 @@ dialog.settings .pacts button[aria-pressed="true"] { background: var(--accent); 
 .skin .glab { color: var(--label); font-size: 15px; font-weight: 600; }
 .skin .seg button { border: 0; border-radius: 0; background: transparent; color: var(--dim); }
 .skin .seg button[aria-pressed="true"] { background: var(--btn); color: var(--text); box-shadow: inset 0 -3px 0 var(--accent); }
+.skin .gride[aria-pressed="true"] { border-color: var(--ok); color: var(--ok); }
 /* Its place is always there: a question moves nothing. */
 .skin .gask {
     flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 4px 12px; border-radius: 12px;
@@ -810,6 +811,7 @@ dialog.settings .pacts button[aria-pressed="true"] { background: var(--accent); 
     .skin .gmodes { flex: 1; flex-wrap: wrap; gap: 6px; }
     .skin .glab, .skin .gmodes .seg, .skin .glook label { flex: 0 0 100%; }
     .skin .gmodes .seg button { flex: 1; padding: 0 4px; }
+    .skin .gride { flex: 1; }
     .skin .glook select { flex: 1; }
     /* Over the scope: not over the button that was just pressed, so a second tap confirms nothing. */
     .skin .gask { position: absolute; z-index: 1; left: 0; right: 0; top: calc(100% + 6px); height: 112px; flex-wrap: wrap; align-content: center; font-size: 14px; }

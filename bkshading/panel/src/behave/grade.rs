@@ -3,7 +3,7 @@
 
 use bkshading_proto::grade::{
     GradeAdvice, GradeBadge, GradeChange, GradeEvent, GradeLogLine, GradeMode, GradeRefusal,
-    GradeReport, GradeStatus, FILM_WARM, LIVE, NATURAL,
+    GradeReport, GradeStatus, RideState, FILM_WARM, LIVE, NATURAL,
 };
 
 use super::steppers::tint_text;
@@ -14,6 +14,11 @@ pub const MODES: [(GradeMode, &str, &str); 3] = [
     (GradeMode::Auto, "auto", "Automaticky"),
 ];
 pub const MODE_LABEL: &str = "Automatické farby";
+/// The exposure ride (shading#130).
+pub const RIDE_TEXT: &str = "Jas tváre";
+pub const RIDE_TITLE: &str =
+    "Plynulo dolaďuje jas, keď človek prejde zo svetla do tieňa, aj počas \
+                              vysielania. Farby pritom nemení.";
 pub const APPLY_TEXT: &str = "Použiť";
 pub const UNDO_TEXT: &str = "Vrátiť späť";
 pub const STOP_TEXT: &str = "Zastaviť a vrátiť vzhľad";
@@ -122,6 +127,29 @@ pub fn explanation(report: &GradeReport) -> String {
         S::NoLook => "Vyber iný vzhľad.".into(),
         S::Failed => "Ostatné ovládanie funguje. Daj vedieť technikovi.".into(),
         S::Unknown => "Obnov stránku.".into(),
+    }
+}
+
+/// Whether the exposure ride is on: a press switches it off, else on. After a hand on the wheel it is
+/// off until then.
+pub fn ride_runs(report: &GradeReport) -> bool {
+    report.ride.is_some_and(|r| r != RideState::Stopped)
+}
+
+/// What the exposure ride does; empty while it is off.
+pub fn ride_text(report: &GradeReport) -> &'static str {
+    use RideState as R;
+    match report.ride {
+        None => "",
+        Some(R::Steady) => "Jas tváre sedí, strážim ho.",
+        Some(R::Moving) => "Jas tváre práve dolaďujem.",
+        Some(R::Holding) => "Jas tváre držím, čakám na tvár.",
+        Some(R::Stopped) => {
+            "Jas niekto nastavil ručne, preto ho nemením. Tlačidlo „Jas tváre“ ho znova zapne."
+        }
+        Some(R::IsoUp) => "Tvár je tmavá a jas už viac nezdvihnem: pridaj ISO alebo otvor clonu.",
+        Some(R::IsoDown) => "Tvár je svetlá a jas už viac neznížim: uber ISO alebo privri clonu.",
+        Some(R::Unknown) => "Panel je starší ako služba, obnov stránku.",
     }
 }
 
@@ -359,6 +387,16 @@ mod tests {
         assert_eq!(badge(GradeMode::Off, GradeStatus::Off), "Pleť");
         assert_eq!(badge(GradeMode::Propose, GradeStatus::Proposal), "Návrh");
         assert_eq!(badge(GradeMode::Auto, GradeStatus::NoFace), "Auto");
+    }
+
+    #[test]
+    fn the_ride_says_what_it_does_and_after_a_hand_a_press_starts_it() {
+        let mut r = report(GradeMode::Auto, GradeStatus::Locked);
+        assert_eq!((ride_runs(&r), ride_text(&r)), (false, ""));
+        r.ride = Some(RideState::IsoUp);
+        assert!(ride_runs(&r) && ride_text(&r).contains("pridaj ISO"));
+        r.ride = Some(RideState::Stopped);
+        assert!(!ride_runs(&r) && ride_text(&r).contains("ručne"));
     }
 
     #[test]

@@ -12,8 +12,9 @@ use leptos::task::spawn_local;
 use crate::behave::alerts::clock_text;
 use crate::behave::grade::{
     change_lines, explanation, headline, log_text, look_text, note, question, refusal_text,
-    APPLY_TEXT, CANCEL_TEXT, CONFIRM_TEXT, DELETE_TEXT, DELETE_TITLE, EMPTY_LOG, MODES, MODE_LABEL,
-    NAME_HINT, SAVE_TEXT, SAVE_TITLE, STOP_TEXT, UNDO_TEXT,
+    ride_runs, ride_text, APPLY_TEXT, CANCEL_TEXT, CONFIRM_TEXT, DELETE_TEXT, DELETE_TITLE,
+    EMPTY_LOG, MODES, MODE_LABEL, NAME_HINT, RIDE_TEXT, RIDE_TITLE, SAVE_TEXT, SAVE_TITLE,
+    STOP_TEXT, UNDO_TEXT,
 };
 use crate::behave::skin::NO_ANSWER;
 use crate::components::color::focus;
@@ -149,6 +150,10 @@ impl Grading {
         );
     }
 
+    fn rides(self) -> bool {
+        self.report.with(|r| r.as_ref().is_some_and(ride_runs))
+    }
+
     fn press(self, what: &'static str, press: GradePress) {
         self.start();
         spawn_local(async move {
@@ -195,6 +200,17 @@ pub fn GradeModes(g: Grading) -> impl IntoView {
         <div class="gmodes">
             <span class="glab" id="grade-mode-label">{MODE_LABEL}</span>
             <div class="seg" role="group" aria-labelledby="grade-mode-label">{modes}</div>
+            <button
+                type="button"
+                class="gride"
+                data-role="grade-ride"
+                title=RIDE_TITLE
+                aria-pressed=move || g.rides().to_string()
+                disabled=move || g.busy.get() || g.mode() != GradeMode::Auto
+                on:click=move |_| g.set(GradePut { ride: Some(!g.rides()), ..GradePut::default() })
+            >
+                {RIDE_TEXT}
+            </button>
         </div>
         <div class="gask" class:gone=move || g.pending.with(Option::is_none) role="alert">
             <span data-role="grade-question">{move || g.pending.get().map(|p| p.2).unwrap_or_default()}</span>
@@ -228,6 +244,7 @@ pub fn GradeSay(g: Grading) -> impl IntoView {
             {move || text(|r| headline(r.mode, r.status).into())}
         </strong>
         <p data-role="grade-why">{move || text(explanation)}</p>
+        <p data-role="grade-ride-says">{move || text(|r| ride_text(r).into())}</p>
         <ul data-role="grade-proposal">
             {move || g.report.with(|r| {
                 let changes = r.as_ref().map(|r| change_lines(&r.proposal)).unwrap_or_default();

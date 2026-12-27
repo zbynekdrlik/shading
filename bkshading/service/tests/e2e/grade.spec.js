@@ -54,7 +54,7 @@ async function ready(request, { raw = true, kelvin = BLUE } = {}) {
 
 async function reset(request) {
   for (const id of Object.keys(STUBS)) {
-    await request.put(`${SVC}/api/cameras/${id}/grade`, { data: { mode: "off", look: "film-warm", strength: 100 } });
+    await request.put(`${SVC}/api/cameras/${id}/grade`, { data: { mode: "off", look: "film-warm", strength: 100, ride: false } });
   }
   await request.delete(`${SVC}/api/looks/${encodeURIComponent("Kázeň")}`);
 }
@@ -276,5 +276,54 @@ test("on a phone it fits without sideways scrolling and no text moves the button
   expect((await place()).sideways).toBe(0);
   await role(page, "grade-log").scrollIntoViewIfNeeded();
   await page.screenshot({ path: info.outputPath("grade-phone-auto.png") });
+  gate.assertClean();
+});
+
+test("the brightness of the face follows by itself also in program, a hand on the wheel ends it and a press starts it again, console clean (shading#130)", async ({ page, request }, info) => {
+  const gate = consoleGate(page);
+  await page.setViewportSize({ width: 1600, height: 1100 });
+  await ready(request, { kelvin: 4500 });
+  await program(request, 1);
+  const light = play(request, { wheel: true });
+  await open(page, "propose");
+  const ride = role(page, "grade-ride");
+  const says = role(page, "grade-ride-says");
+  // Only for the automatic, and off until somebody wants it.
+  await expect(ride).toBeDisabled();
+  await role(page, "grade-mode-auto").click();
+  await expect(ride).toBeEnabled();
+  await expect(ride).toHaveAttribute("aria-pressed", "false");
+  await expect(says).toBeEmpty();
+  await ride.click();
+  await expect(ride).toHaveAttribute("aria-pressed", "true");
+  await expect(says).toHaveText(/^(Jas tváre|Tvár je)/);
+
+  // Into the shadow: the wheel goes up in small steps, and nothing else is written on air.
+  const wheelNow = async () => (await color(request, "cam1")).gamma.luma;
+  light.cam1 = [0.5, 0.5, 0.5];
+  await expect.poll(wheelNow, { timeout: 20000 }).toBeGreaterThan(0.08);
+  await page.screenshot({ path: info.outputPath("grade-ride.png") });
+  const sent = (await sentTo(request)).map((w) => w.color);
+  let last = sent[0].gamma.luma;
+  for (const c of sent) {
+    expect(Object.keys(c).filter((k) => c[k] != null && !["gamma", "saturation"].includes(k))).toEqual([]);
+    expect(Object.keys(c.gamma).filter((k) => c.gamma[k] != null)).toEqual(["luma"]);
+    expect(Math.abs(c.gamma.luma - last)).toBeLessThanOrEqual(0.0121);
+    last = c.gamma.luma;
+  }
+
+  // Somebody turns the wheel at the camera.
+  const now = await color(request, "cam1");
+  await request.post(`${STUBS.cam1}/__state`, { data: { color: { ...now, gamma: { ...now.gamma, luma: -0.03 } } } });
+  await expect(says).toContainText("Jas niekto nastavil ručne", { timeout: 15000 });
+  await expect(ride).toHaveAttribute("aria-pressed", "false");
+  await page.waitForTimeout(3000);
+  expect(await wheelNow()).toBe(-0.03);
+  await ride.click();
+  await expect(ride).toHaveAttribute("aria-pressed", "true");
+  await expect.poll(wheelNow, { timeout: 20000 }).toBeGreaterThan(0);
+  await ride.click();
+  await expect(ride).toHaveAttribute("aria-pressed", "false");
+  await expect(says).toBeEmpty();
   gate.assertClean();
 });
