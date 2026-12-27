@@ -658,7 +658,7 @@ test("on a phone the wheels fit without sideways scrolling and no notice moves t
   gate.assertClean();
 });
 
-test("on a tablet no number of the wheels is cut in its field, console clean (shading#83)", async ({ page, request }) => {
+test("on a tablet no number of the wheels is cut in its field, console clean (shading#83)", async ({ page, request }, info) => {
   const gate = consoleGate(page);
   await page.setViewportSize({ width: 768, height: 1024 });
   await open(page, "cam1");
@@ -670,6 +670,7 @@ test("on a tablet no number of the wheels is cut in its field, console clean (sh
     page.evaluate(() =>
       [...document.querySelectorAll(".colors .num")].filter((e) => e.scrollWidth > e.clientWidth).map((e) => e.dataset.role),
     );
+  await page.screenshot({ path: info.outputPath("wheels-tablet.png") });
   for (const width of [768, 900, 1024, 1100]) {
     await page.setViewportSize({ width, height: 1024 });
     expect(await cut(), `${width} px`).toEqual([]);
