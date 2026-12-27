@@ -984,7 +984,16 @@ UseDomains=no
     switches the grader off before anything else, also when the write of the look is then refused. `stop`
     and `undo` send every value of the look / from before, also those the last reading shows as right; when
     the relay answers `notApplied` they send it once more, then `not-written`.
-  - `GET /api/grade` -> `{cameras: {<id>: {mode, status}}}`, only those not `off`.
+  - `GET /api/grade` -> `{cameras: {<id>: {mode, status}}, reassess: {state, possible, undo}}`, only cameras
+    not `off`; `reassess` since v1.4.0.
+  - **New in v1.4.0:** `POST /api/grade/reassess` (no body, so a Companion button can send it; no `confirm`,
+    the press is meant for cameras on air) opens the lock for all cameras on `auto` together: 5 s of
+    measuring (up to 15 s until a face is sure), then small steps of `kelvin`, `tint` and `saturation` to the
+    common goal, locked again there or 60 s after the press. `POST /api/grade/reassess/undo` writes the
+    values from before, also in the middle of it. Both answer like `GET /api/grade`, or `nothing-to-do`
+    when no camera on `auto` is locked (or nothing to take back), `undo` also `not-written` (ask again).
+    `state`: `idle`, `measuring`, `moving`, `done`, `timeout`, `coloured-light`, `no-face`, `undone`. The way
+    back is lost with a restart of the service.
   - `GET /api/looks`, `PUT /api/looks/<name> {"camera": <id>}`, `DELETE /api/looks/<name>` ->
     `{looks: [{name, builtin, camera?, savedAtMs?}]}`. `DELETE` with `{"camera": <id>}` moves that camera
     to `film-warm` first; a look another graded camera uses is `in-use`. `film-warm`, `natural` and (since v0.2.49)
