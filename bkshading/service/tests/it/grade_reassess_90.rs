@@ -6,6 +6,7 @@ use bkshading::grade::reassess;
 use bkshading::grade::run::Grader;
 use bkshading::grade::values::{CONTRAST, GAMMA_LUMA, LIFT_LUMA};
 use bkshading::preview::store::wall_clock_ms;
+use bkshading_proto::grade::GradeMode;
 use bkshading_proto::rig::PowerState;
 use bkshading_proto::skin::SkinReading;
 use serde_json::{json, Value};
@@ -224,7 +225,7 @@ async fn a_camera_that_does_not_take_it_back_can_be_asked_again() {
     let answer = stage.press(UNDO).await;
     assert_eq!(answer, json!({ "error": "not-written" }));
     let state = stage.reassess().await;
-    assert_ne!(state["state"], "undone");
+    assert_eq!(state["state"], "not-undone");
     assert_eq!(state["undo"], true);
     *stage.second.broken.lock().unwrap() = false;
     let answer = stage.press(UNDO).await;
@@ -400,6 +401,9 @@ async fn a_camera_that_lost_its_colours_keeps_no_neutral_saturation_from_it() {
 async fn the_way_back_ends_with_the_automatic_and_with_the_service() {
     for what in ["automatic", "service"] {
         let mut stage = Stage::open(LIVE, (4000, 5200), 1.05).await;
+        // It stays in the file when it is gone from the configuration.
+        let store = &stage.rig.state.grade.store;
+        store.update("gone", |c| c.mode = GradeMode::Auto);
         stage.press(PRESS).await;
         stage.run(70).await;
         assert_eq!(stage.reassess().await["undo"], true);
