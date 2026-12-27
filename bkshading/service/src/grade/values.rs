@@ -91,6 +91,12 @@ impl Values {
         self.0.iter().map(|(k, v)| (k.as_str(), *v))
     }
 
+    /// Only the values of `keys`.
+    pub fn only(&self, keys: &[&str]) -> Values {
+        let kept = self.0.iter().filter(|(k, _)| keys.contains(&k.as_str()));
+        Values(kept.map(|(k, v)| (k.clone(), *v)).collect())
+    }
+
     /// `self` with `changes` made.
     pub fn with(&self, changes: &[GradeChange]) -> Values {
         let mut out = self.clone();
@@ -246,6 +252,13 @@ impl Known {
         }
     }
 
+    /// The next reading of `keys` counts as the first one, so nobody else changed them.
+    pub fn forget(&mut self, keys: &[&str]) {
+        for key in keys {
+            self.now.0.remove(*key);
+        }
+    }
+
     /// Whatever the camera reports is taken over: until the first own write, which waits for a calm
     /// time anyway.
     pub fn learning(&self) -> bool {
@@ -270,6 +283,10 @@ impl Known {
             let ours = self.sent.get(key).is_some_and(|s| landed(key, s, v));
             if let Some(from) = known.filter(|_| !learning && !ours) {
                 foreign.push(change(key, from, v));
+                // Back to the grader's own value is a hand's again.
+                if self.sent.get(key).is_some() {
+                    self.sent.set(key, v);
+                }
             }
             self.now.set(key, v);
         }

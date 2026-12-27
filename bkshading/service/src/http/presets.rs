@@ -158,6 +158,7 @@ pub(super) async fn recall_preset(
                     step.skipped,
                 );
             };
+            let _turn = crate::grade::ride_run::hand(&state, &cam.id, &write).await;
             match state.agg.forward_set(cam, &write).await {
                 Ok(relay_state) => {
                     let not_applied = relay_state

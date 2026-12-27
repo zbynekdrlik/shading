@@ -41,6 +41,8 @@ pub enum GradeStatus {
     AtLimit,
     /// Its corrections did not bring the picture nearer, so it stopped them.
     NotHelping,
+    /// Automatic: it would change something, but not while the venue is live or the camera is shown.
+    Locked,
     /// Not enough steady readings yet.
     Measuring,
     /// The light or the person has just changed.
@@ -172,6 +174,26 @@ pub struct Picture {
     pub highlights: Option<SkinColor>,
 }
 
+/// What the exposure ride does on a camera now (shading#130): the brightness of the face, also in
+/// program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RideState {
+    /// The face is right.
+    Steady,
+    Moving,
+    /// Too few readings: nobody to read, or a cut or another person a moment ago.
+    Holding,
+    /// A hand was on the wheel; it stays off until a person switches it on again.
+    Stopped,
+    /// The wheel should go far beyond its end: a person's turn.
+    IsoUp,
+    IsoDown,
+    /// A word this reader does not know. Never sent.
+    #[serde(other)]
+    Unknown,
+}
+
 /// `GET /api/cameras/<id>/grade`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -203,6 +225,9 @@ pub struct GradeReport {
     pub target: Option<SkinReading>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture: Option<Picture>,
+    /// The exposure ride, only in `auto`; `None` = it is off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ride: Option<RideState>,
     /// What a press of "apply" writes (only with [`GradeStatus::Proposal`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub proposal: Vec<GradeChange>,
@@ -217,6 +242,41 @@ pub struct GradeReport {
 pub struct GradeBadge {
     pub mode: GradeMode,
     pub status: GradeStatus,
+}
+
+/// Where a new look at the locked colours is, or how the last one ended.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReassessState {
+    /// None since the service started.
+    #[default]
+    Idle,
+    Measuring,
+    Moving,
+    /// All cameras are at the common goal.
+    Done,
+    /// The time was over before that.
+    Timeout,
+    /// Stopped by a coloured light on a face.
+    ColouredLight,
+    /// No camera was sure of a face: nothing changed.
+    NoFace,
+    /// The values from before are back.
+    Undone,
+    /// A camera did not take them; the undo can be asked again.
+    NotUndone,
+    #[serde(other)]
+    Unknown,
+}
+
+/// `reassess` in `GET /api/grade`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReassessView {
+    pub state: ReassessState,
+    /// A camera on automatic is locked now, so a press does something.
+    pub possible: bool,
+    /// There is something to take back.
+    pub undo: bool,
 }
 
 /// A look as the panel lists it (`GET /api/looks`).
@@ -242,6 +302,10 @@ pub struct GradePut {
     pub look: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub strength: Option<u8>,
+    /// The exposure ride on, or off. `true` also starts a stopped one again; its rest is then where
+    /// the wheel stands.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ride: Option<bool>,
 }
 
 /// The body of `apply`, `undo` and `stop`.

@@ -6,15 +6,23 @@
 //! - [`look`]: what a look asks for, pure;
 //! - [`control`]: readings and look to a bounded step, or a reason to hold, pure;
 //! - [`white`]: the one white all cameras on automatic have, pure;
+//! - [`ride`]: the exposure follows the face of a speaker who walks, pure;
+//! - [`ride_run`]: its IO, the only writes while live;
+//! - [`reassess`]: one press opens the lock for all cameras for a moment;
+//! - [`venue`]: whether the venue is live, asked of Companion;
 //! - [`store`]: mode, look, strength and the last known values per camera, kept over a restart;
-//! - [`run`]: the only part with IO: demand for pictures and writes.
+//! - [`run`]: the IO of the grader itself: demand for pictures and writes.
 //!
 //! The grader never writes aperture, ISO, shutter or codec: [`values::request`] cannot express them.
 
 pub mod control;
 pub mod look;
 pub mod picture;
+pub mod reassess;
+pub mod ride;
+pub mod ride_run;
 pub mod run;
 pub mod store;
 pub mod values;
+pub mod venue;
 pub mod white;

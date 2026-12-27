@@ -35,13 +35,16 @@ function gains({ kelvin, tint }) {
 let cameras = null;
 /**
  * The cameras: each picture (the portrait, or `pictures[id]`) follows its relay's white balance,
- * times the light on it.
+ * times the light on it. With `light.wheel` the luma of the gamma wheel makes it brighter as well.
  */
 function play(request, light = {}, pictures = {}) {
   const tick = async () => {
     for (const id of Object.keys(STUBS)) {
-      const g = gains(await relay(request, id));
-      const l = light[id] || [1, 1, 1];
+      const { params, color } = await (await request.get(`${STUBS[id]}/api/state`)).json();
+      const g = gains(params);
+      // 0.9 of luma per 1.0 of the wheel (cam5), on a face of about 0.5.
+      const wheel = light.wheel && color ? 1 + (0.9 / 0.5) * color.gamma.luma : 1;
+      const l = (light[id] || [1, 1, 1]).map((v) => v * wheel);
       show(id, g.map((v, i) => v * l[i]), pictures[id] || PORTRAIT);
     }
   };

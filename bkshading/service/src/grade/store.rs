@@ -12,7 +12,7 @@ use bkshading_proto::grade::{
 use serde::{Deserialize, Serialize};
 
 use super::look::{builtin, valid_name, Look};
-use super::values::{Known, SATURATION};
+use super::values::{same, Known, Values, GAMMA_LUMA, SATURATION};
 use crate::json_file::{read, Found};
 use crate::layout::atomic_write;
 
@@ -30,6 +30,16 @@ pub fn grade_path(
     crate::power::service_file_path(explicit, layout_file, config, DEFAULT_GRADE_FILE)
 }
 
+/// The exposure ride of a camera (shading#130).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RideSet {
+    /// The wheel when it was switched on; `None` = not seen yet.
+    pub rest: Option<f64>,
+    /// By a hand on the wheel.
+    pub stopped: bool,
+}
+
 /// One camera's settings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -42,6 +52,9 @@ pub struct CameraGrade {
     /// look is chosen or saved (shading#129).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub saturation: Option<f64>,
+    /// The exposure ride, which works only in `auto`; `None` = off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ride: Option<RideSet>,
     /// The way back of the last applied proposal.
     pub undo: Vec<GradeChange>,
     pub log: Vec<GradeLogLine>,
@@ -55,6 +68,7 @@ impl Default for CameraGrade {
             strength: 100,
             known: Known::default(),
             saturation: None,
+            ride: None,
             undo: Vec::new(),
             log: Vec::new(),
         }
@@ -67,11 +81,24 @@ impl CameraGrade {
         self.mode == GradeMode::Auto
     }
 
-    /// Takes over what somebody else changed at the camera.
-    pub fn by_hand(&mut self, changes: &[GradeChange]) {
-        if let Some(c) = changes.iter().find(|c| c.key == SATURATION) {
-            self.saturation = Some(c.to);
-        }
+    /// Takes over what the camera reports and gives what somebody else changed. `by_hand` = a
+    /// saturation that the grader did not set is a hand's; else the camera itself came to it.
+    pub fn takes(&mut self, reported: &Values, by_hand: bool) -> Vec<GradeChange> {
+        let learning = self.known.learning();
+        let before = self.known.now.get(SATURATION);
+        let foreign = self.known.foreign(reported);
+        let now = reported.get(SATURATION);
+        let turned = if learning {
+            // Nothing counts as a hand's then, but only a hand can have turned it, or set more than
+            // the last one did.
+            let other = |v: &f64| before.is_some_and(|b| !same(SATURATION, b, *v));
+            let more = |v: &f64| self.saturation.is_some_and(|most| *v > most);
+            now.filter(|v| other(v) || more(v))
+        } else {
+            now.filter(|_| foreign.iter().any(|c| c.key == SATURATION))
+        };
+        self.saturation = turned.filter(|_| by_hand).or(self.saturation);
+        foreign
     }
 
     pub fn note(
@@ -165,11 +192,15 @@ impl GradeStore {
             );
             return Self::default();
         };
-        let (path, doc) = match read::<GradeDoc>(&path, "grader") {
+        let (path, mut doc) = match read::<GradeDoc>(&path, "grader") {
             Found::Doc(doc) => (Some(path), doc),
             Found::Nothing => (Some(path), GradeDoc::default()),
             Found::Unreadable => (None, GradeDoc::default()),
         };
+        // The ride does not save its single steps: they must not look like a hand's.
+        for c in doc.cameras.values_mut().filter(|c| c.ride.is_some()) {
+            c.known.forget(&[GAMMA_LUMA, SATURATION]);
+        }
         for (camera, c) in doc.cameras.iter().filter(|(_, c)| c.mode != GradeMode::Off) {
             tracing::info!(%camera, mode = ?c.mode, look = %c.look, strength = c.strength,
                 "grader: goes on after the start");
@@ -191,6 +222,15 @@ impl GradeStore {
 
     pub fn camera(&self, id: &str) -> CameraGrade {
         self.lock().cameras.get(id).cloned().unwrap_or_default()
+    }
+
+    /// The exposure ride of `id` when it is on and may work.
+    pub fn ride(&self, id: &str) -> Option<RideSet> {
+        self.lock().cameras.get(id).filter(|c| c.runs())?.ride
+    }
+
+    pub fn look(&self, name: &str) -> Option<Look> {
+        self.lock().look(name)
     }
 
     /// Changes one camera in memory; [`Self::save`] writes the file.

@@ -3,7 +3,7 @@
 
 use bkshading_proto::grade::{
     GradeAdvice, GradeBadge, GradeChange, GradeEvent, GradeLogLine, GradeMode, GradeRefusal,
-    GradeReport, GradeStatus, FILM_WARM, LIVE, NATURAL,
+    GradeReport, GradeStatus, ReassessState, RideState, FILM_WARM, LIVE, NATURAL,
 };
 
 use super::steppers::tint_text;
@@ -14,6 +14,11 @@ pub const MODES: [(GradeMode, &str, &str); 3] = [
     (GradeMode::Auto, "auto", "Automaticky"),
 ];
 pub const MODE_LABEL: &str = "Automatické farby";
+/// The exposure ride (shading#130).
+pub const RIDE_TEXT: &str = "Jas tváre";
+pub const RIDE_TITLE: &str =
+    "Plynulo dolaďuje jas, keď človek prejde zo svetla do tieňa, aj počas \
+                              vysielania. Farby pritom nemení.";
 pub const APPLY_TEXT: &str = "Použiť";
 pub const UNDO_TEXT: &str = "Vrátiť späť";
 pub const STOP_TEXT: &str = "Zastaviť a vrátiť vzhľad";
@@ -25,6 +30,38 @@ pub const DELETE_TEXT: &str = "Zmazať vzhľad";
 pub const DELETE_TITLE: &str = "Zmaže vlastný vzhľad; táto kamera prejde na Filmový teplý";
 pub const NAME_HINT: &str = "Názov nového vzhľadu";
 pub const EMPTY_LOG: &str = "Zatiaľ nič nezmenil.";
+
+pub const REASSESS_TEXT: &str = "Prehodnotiť farby";
+pub const REASSESS_TITLE: &str =
+    "Odmeria všetky kamery na automatike a po malých krokoch ich zladí. \
+                                  Trvá to najviac minútu, potom farby znova zamkne.";
+pub const REASSESS_UNDO_TEXT: &str = "Vrátiť farby späť";
+
+/// Beside the button: where the new look at the colours is, or how the last one ended.
+pub fn reassess_text(state: ReassessState) -> &'static str {
+    use ReassessState as S;
+    match state {
+        S::Idle => "Farby sú počas vysielania zamknuté.",
+        S::Measuring => "Meriam všetky kamery…",
+        S::Moving => "Dolaďujem farby po malých krokoch…",
+        S::Done => "Farby sú zladené a znova zamknuté.",
+        S::Timeout => "Minúta uplynula, farby sú znova zamknuté.",
+        S::ColouredLight => "Na tvár svieti farebné svetlo, farby ďalej nemením.",
+        S::NoFace => "Nevidím dobre žiadnu tvár, nič som nezmenil.",
+        S::Undone => "Farby sú vrátené späť.",
+        S::NotUndone => "Niektorá kamera zmenu neprijala, skús to znova.",
+        S::Unknown => "Panel je starší ako služba, obnov stránku.",
+    }
+}
+
+/// Why a press on them did nothing.
+pub fn reassess_refusal(why: GradeRefusal) -> &'static str {
+    match why {
+        GradeRefusal::NothingToDo => "Teraz nie je čo zmeniť ani vrátiť.",
+        GradeRefusal::NotWritten => reassess_text(ReassessState::NotUndone),
+        other => refusal_text(other),
+    }
+}
 
 /// How often the cards ask which cameras are graded.
 pub const BADGES_MS: u64 = 2_000;
@@ -67,6 +104,7 @@ pub fn headline(mode: GradeMode, status: GradeStatus) -> &'static str {
         S::Proposal => "Mám návrh.",
         S::AtLimit => "Ďalej už farby nemením.",
         S::NotHelping => "Úpravy nepomáhajú, prestal som.",
+        S::Locked => "Farby sú zamknuté.",
         S::Measuring => "Meriam obraz…",
         S::Changing => "Čakám: zmenilo sa svetlo alebo človek.",
         S::NoPicture => "Čakám: kamera nedáva obraz.",
@@ -92,20 +130,17 @@ pub fn explanation(report: &GradeReport) -> String {
     let auto = report.mode == GradeMode::Auto;
     match report.status {
         S::Off => String::new(),
-        S::InLook if auto => "Strážim ho ďalej. Keď sa svetlo zmení, doladím ho.".into(),
+        S::InLook if auto => {
+            "Strážim ho ďalej. Keď sa svetlo zmení, doladím ho, ale nie počas vysielania.".into()
+        }
         S::InLook => "Netreba nič meniť.".into(),
-        S::Correcting if report.on_air == Some(true) => {
-            "Kamera je v programe, preto idem po malých krokoch, ktoré nevidno.".into()
-        }
-        S::Correcting if report.on_air.is_none() => {
-            "Neviem, či je kamera v programe, preto idem po malých krokoch.".into()
-        }
-        S::Correcting => "Kamera nie je v programe, preto to spravím naraz.".into(),
+        S::Correcting => "Idem po malých krokoch.".into(),
         S::Proposal => format!("„{APPLY_TEXT}“ zapíše do kamery:"),
         S::AtLimit => "Svetlo je priďaleko od vzhľadu. Skontroluj svetlo na tvári.".into(),
         S::NotHelping => "Kamera reaguje inak, než čakám. Skúsim to znova, keď sa zmení svetlo \
                           alebo človek."
             .into(),
+        S::Locked => "Počas vysielania, ani keď je kamera v programe či náhľade, ich nemením. Potom ich doladím.".into(),
         S::Measuring => "Potrvá to pár sekúnd.".into(),
         S::Changing => "Počkám, kým sa obraz ustáli, aby som nemenil farby tam a späť.".into(),
         S::NoPicture => "Bez obrazu sa nedá merať. Nič nemením.".into(),
@@ -124,6 +159,32 @@ pub fn explanation(report: &GradeReport) -> String {
         S::NoLook => "Vyber iný vzhľad.".into(),
         S::Failed => "Ostatné ovládanie funguje. Daj vedieť technikovi.".into(),
         S::Unknown => "Obnov stránku.".into(),
+    }
+}
+
+/// Whether the exposure ride is on: a press switches it off, else on. After a hand on the wheel it is
+/// off until then.
+pub fn ride_runs(report: &GradeReport) -> bool {
+    report.ride.is_some_and(|r| r != RideState::Stopped)
+}
+
+/// What the exposure ride does; empty while it is off.
+pub fn ride_text(report: &GradeReport) -> &'static str {
+    use RideState as R;
+    match report.ride {
+        None => "",
+        Some(R::Steady) => "Jas tváre sedí, strážim ho.",
+        Some(R::Moving) => "Jas tváre práve dolaďujem.",
+        Some(R::Holding) if report.corrector == Some(false) => {
+            "Jas tváre nemením, kamera nenahráva Blackmagic RAW."
+        }
+        Some(R::Holding) => "Jas tváre držím, čakám na tvár.",
+        Some(R::Stopped) => {
+            "Jas niekto nastavil ručne, preto ho nemením. Tlačidlo „Jas tváre“ ho znova zapne."
+        }
+        Some(R::IsoUp) => "Tvár je tmavá a jas už viac nezdvihnem: pridaj ISO alebo otvor clonu.",
+        Some(R::IsoDown) => "Tvár je svetlá a jas už viac neznížim: uber ISO alebo privri clonu.",
+        Some(R::Unknown) => "Panel je starší ako služba, obnov stránku.",
     }
 }
 
@@ -265,11 +326,12 @@ mod tests {
         .unwrap()
     }
 
-    const ALL: [GradeStatus; 20] = {
+    const ALL: [GradeStatus; 21] = {
         use GradeStatus as S;
         [
             S::InLook,
             S::Correcting,
+            S::Locked,
             S::Proposal,
             S::AtLimit,
             S::NotHelping,
@@ -299,16 +361,6 @@ mod tests {
             let same = |o: &&GradeStatus| headline(GradeMode::Auto, **o) == line;
             assert_eq!(ALL.iter().filter(same).count(), 1, "{i}: {line}");
         }
-    }
-
-    #[test]
-    fn it_says_in_program_only_when_the_tally_does() {
-        let mut r = report(GradeMode::Auto, GradeStatus::Correcting);
-        assert!(explanation(&r).contains("naraz"));
-        r.on_air = Some(true);
-        assert!(explanation(&r).starts_with("Kamera je v programe"));
-        r.on_air = None;
-        assert!(explanation(&r).starts_with("Neviem, či je kamera v programe"));
     }
 
     #[test]
@@ -373,6 +425,20 @@ mod tests {
     }
 
     #[test]
+    fn the_ride_says_what_it_does_and_after_a_hand_a_press_starts_it() {
+        let mut r = report(GradeMode::Auto, GradeStatus::Locked);
+        assert_eq!((ride_runs(&r), ride_text(&r)), (false, ""));
+        r.ride = Some(RideState::IsoUp);
+        assert!(ride_runs(&r) && ride_text(&r).contains("pridaj ISO"));
+        r.ride = Some(RideState::Holding);
+        assert!(ride_text(&r).contains("čakám na tvár"));
+        r.corrector = Some(false);
+        assert!(ride_text(&r).contains("Blackmagic RAW"));
+        r.ride = Some(RideState::Stopped);
+        assert!(!ride_runs(&r) && ride_text(&r).contains("ručne"));
+    }
+
+    #[test]
     fn the_exposure_comes_before_the_codec_note() {
         let mut r = report(GradeMode::Auto, GradeStatus::InLook);
         assert_eq!(note(&r), "");
@@ -388,5 +454,26 @@ mod tests {
         assert!(question(GradeRefusal::MaybeOnAir).is_some());
         assert_eq!(question(GradeRefusal::NothingToDo), None);
         assert_eq!(look_text("Večer"), "Večer");
+    }
+
+    #[test]
+    fn every_state_of_a_new_look_at_the_colours_has_its_own_line() {
+        use ReassessState as S;
+        let all = [
+            S::Idle,
+            S::Measuring,
+            S::Moving,
+            S::Done,
+            S::Timeout,
+            S::ColouredLight,
+            S::NoFace,
+            S::Undone,
+            S::NotUndone,
+            S::Unknown,
+        ];
+        let lines: std::collections::BTreeSet<_> = all.map(reassess_text).into_iter().collect();
+        assert_eq!(lines.len(), all.len());
+        assert!(reassess_refusal(GradeRefusal::NothingToDo).contains("vrátiť"));
+        assert!(reassess_refusal(GradeRefusal::NotWritten).contains("znova"));
     }
 }
