@@ -94,18 +94,18 @@ pub fn explanation(report: &GradeReport) -> String {
         S::Off => String::new(),
         S::InLook if auto => "Strážim ho ďalej. Keď sa svetlo zmení, doladím ho.".into(),
         S::InLook => "Netreba nič meniť.".into(),
-        S::Correcting if report.on_air == Some(true) => {
-            "Kamera je v programe, preto idem po malých krokoch, ktoré nevidno.".into()
-        }
-        S::Correcting if report.on_air.is_none() => {
-            "Neviem, či je kamera v programe, preto idem po malých krokoch.".into()
-        }
-        S::Correcting => "Kamera nie je v programe, preto to spravím naraz.".into(),
+        S::Correcting => "Idem po malých krokoch, ktoré nevidno.".into(),
         S::Proposal => format!("„{APPLY_TEXT}“ zapíše do kamery:"),
         S::AtLimit => "Svetlo je priďaleko od vzhľadu. Skontroluj svetlo na tvári.".into(),
         S::NotHelping => "Kamera reaguje inak, než čakám. Skúsim to znova, keď sa zmení svetlo \
                           alebo človek."
             .into(),
+        S::Measuring if auto && report.on_air == Some(true) => {
+            "Kamera je v programe. Počas vysielania ju doladím najviac raz za pol minúty.".into()
+        }
+        S::Measuring if auto && report.on_air.is_none() => {
+            "Neviem, či je kamera v programe. Počas vysielania do nej nič nezapíšem.".into()
+        }
         S::Measuring => "Potrvá to pár sekúnd.".into(),
         S::Changing => "Počkám, kým sa obraz ustáli, aby som nemenil farby tam a späť.".into(),
         S::NoPicture => "Bez obrazu sa nedá merať. Nič nemením.".into(),
@@ -303,8 +303,8 @@ mod tests {
 
     #[test]
     fn it_says_in_program_only_when_the_tally_does() {
-        let mut r = report(GradeMode::Auto, GradeStatus::Correcting);
-        assert!(explanation(&r).contains("naraz"));
+        let mut r = report(GradeMode::Auto, GradeStatus::Measuring);
+        assert_eq!(explanation(&r), "Potrvá to pár sekúnd.");
         r.on_air = Some(true);
         assert!(explanation(&r).starts_with("Kamera je v programe"));
         r.on_air = None;

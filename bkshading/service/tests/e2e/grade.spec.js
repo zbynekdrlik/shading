@@ -141,7 +141,7 @@ test("automatic goes in small steps in program, also with the panel closed, a ha
   await expect(button(page, "cam1")).toHaveText("Auto");
   const count = async () => (await sentTo(request)).length;
   await expect.poll(count, { timeout: 60000 }).toBeGreaterThan(0);
-  await expect(role(page, "grade-why")).toContainText("Kamera je v programe, preto idem po malých krokoch");
+  await expect(role(page, "grade-why")).toContainText("Idem po malých krokoch");
   await expect(role(page, "grade-log")).toContainText("(v programe)");
   await page.screenshot({ path: info.outputPath("grade-auto.png") });
 

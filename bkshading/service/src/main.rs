@@ -444,6 +444,18 @@ async fn main() -> Result<()> {
         obs,
     };
 
+    // shading#129: with nobody watching the automatic need not spare the cameras that are shown.
+    match state.config.venue.poll_url() {
+        Some(url) => {
+            tokio::spawn(bkshading::grade::venue::follow(
+                state.grade.venue.clone(),
+                url.to_string(),
+                bkshading::grade::venue::POLL_INTERVAL,
+                state.agg.power().clone(),
+            ));
+        }
+        None => tracing::info!("venue: always live (no [venue] live_url in the config)"),
+    }
     bkshading::grade::run::start(&state);
     bkshading::keep::start(
         state.agg.clone(),

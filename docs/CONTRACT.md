@@ -641,6 +641,12 @@ UseDomains=no
   A poll error or `obs_connected: false` clears the tally (logged once per transition).
   camera-box: the strih seed (`strih_bkshading_config_text`) adds this table on boxes that run
   `strih-tally.service`. `--check-config` loads it like any other table.
+- **Service config `[venue] live_url` (v1.3.2, shading#129, optional).** The address of Companion's
+  custom variable `live`, answered as plain text
+  (`http://companion.lan:8000/api/custom-variable/live/value`), asked once a second with `GET` and never
+  written. `0` = nobody watches: the automatic grader corrects shown cameras as any other. Anything else =
+  live. Without an answer the last value counts, before the first one it is live; without the table always.
+  Any other key in `[venue]` is refused, also by `--check-config`. An older service ignores the table.
 
 - **The service's own HTTPS, config `[tls]` (v0.2.18, shading#41, optional, additive).** Without
   `[tls]` nothing changes: no HTTPS listener, no ACME client, and `GET /api/cameras` / `/ws` carry
@@ -950,8 +956,9 @@ UseDomains=no
   `null` when the camera does not give it. The relay read it already for its lens memory.
 - **Automatic grader (since v0.2.46, shading#90, additive).** Service<->panel only; NEW routes, every
   existing route keeps its shape. **New behaviour for camera-box:** with a camera on `auto` the
-  service itself writes `kelvin`, `tint` and `color` through the relay's `PUT /api/params`, also in
-  program and with no panel open. It never writes `apertureNorm`, `apertureStep`, `iso`, `shutter`,
+  service itself writes `kelvin`, `tint` and `color` through the relay's `PUT /api/params`, with no panel
+  open. **Since v1.3.2 (shading#129)** a camera in program or preview gets at most one short correction
+  each half minute, none while the tally does not know, and small steps elsewhere. It never writes `apertureNorm`, `apertureStep`, `iso`, `shutter`,
   `fps`, `autoWb` or the codec. Every camera is `off` until somebody switches it on.
   - `GET /api/cameras/<id>/grade` -> `{mode: "off"|"propose"|"auto", look, strength: 0..100, status,
     onAir: true|false|null, corrector: true|false|null, advice?: "more-light"|"less-light"|"clipped", reading?,
