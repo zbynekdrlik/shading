@@ -542,7 +542,8 @@ async fn colours_that_could_not_be_given_back_are_no_hand_on_the_saturation() {
     }
     *rig.relay.broken.lock().unwrap() = false;
     rig.run(400).await;
-    assert_eq!(knob(&rig), 1.14);
+    assert_eq!(rig.state.grade.store.camera("cam1").saturation, None);
+    assert!(knob(&rig) > 1.1, "{}", knob(&rig));
 }
 
 /// Up to 1.2 a hand paused it: the files of that time are still read.

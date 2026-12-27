@@ -97,13 +97,13 @@ pub fn explanation(report: &GradeReport) -> String {
             "Strážim ho ďalej. Keď sa svetlo zmení, doladím ho, ale nie počas vysielania.".into()
         }
         S::InLook => "Netreba nič meniť.".into(),
-        S::Correcting => "Idem po malých krokoch, ktoré nevidno.".into(),
+        S::Correcting => "Idem po malých krokoch.".into(),
         S::Proposal => format!("„{APPLY_TEXT}“ zapíše do kamery:"),
         S::AtLimit => "Svetlo je priďaleko od vzhľadu. Skontroluj svetlo na tvári.".into(),
         S::NotHelping => "Kamera reaguje inak, než čakám. Skúsim to znova, keď sa zmení svetlo \
                           alebo človek."
             .into(),
-        S::Locked => "Počas vysielania ich nemením. Potom ich doladím po malých krokoch.".into(),
+        S::Locked => "Počas vysielania, ani keď je kamera v programe či náhľade, ich nemením. Potom ich doladím.".into(),
         S::Measuring => "Potrvá to pár sekúnd.".into(),
         S::Changing => "Počkám, kým sa obraz ustáli, aby som nemenil farby tam a späť.".into(),
         S::NoPicture => "Bez obrazu sa nedá merať. Nič nemením.".into(),

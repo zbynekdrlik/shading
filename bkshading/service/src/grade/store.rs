@@ -67,8 +67,9 @@ impl CameraGrade {
         self.mode == GradeMode::Auto
     }
 
-    /// Takes over what the camera reports and gives what somebody else changed.
-    pub fn takes(&mut self, reported: &Values) -> Vec<GradeChange> {
+    /// Takes over what the camera reports and gives what somebody else changed. `by_hand` = a
+    /// saturation that the grader did not set is a hand's; else the camera itself came to it.
+    pub fn takes(&mut self, reported: &Values, by_hand: bool) -> Vec<GradeChange> {
         let learning = self.known.learning();
         let before = self.known.now.get(SATURATION);
         let foreign = self.known.foreign(reported);
@@ -82,7 +83,7 @@ impl CameraGrade {
         } else {
             now.filter(|_| foreign.iter().any(|c| c.key == SATURATION))
         };
-        self.saturation = turned.or(self.saturation);
+        self.saturation = turned.filter(|_| by_hand).or(self.saturation);
         foreign
     }
 

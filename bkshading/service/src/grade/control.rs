@@ -638,8 +638,7 @@ impl Memory {
         });
     }
 
-    /// The next step to the look's own white plus `white`; `None` = the camera has it, or cannot go
-    /// nearer without the step being seen.
+    /// The next step to the look's own white plus `white`; `None` = the camera has it.
     fn common_white(&mut self, white: Shift, i: &Input) -> Option<Decision> {
         let changes = self.to_white(white, i);
         if changes.is_empty() {

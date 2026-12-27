@@ -54,7 +54,8 @@ async fn read(client: &reqwest::Client, url: &str) -> reqwest::Result<String> {
     answer.text().await
 }
 
-/// Reads `url` every `interval` as long as the service runs; nothing while it is switched off.
+/// Reads `url` every `interval` as long as the service runs; nothing while it is switched off, and then it
+/// counts as live until the next answer.
 pub async fn follow(venue: Venue, url: String, interval: Duration, power: Arc<ServicePower>) {
     let client = match reqwest::Client::builder().timeout(POLL_TIMEOUT).build() {
         Ok(client) => client,
@@ -71,6 +72,9 @@ pub async fn follow(venue: Venue, url: String, interval: Duration, power: Arc<Se
     loop {
         ticker.tick().await;
         if !power.is_on() {
+            // Nobody asks now, so what was said last is old.
+            said = None;
+            venue.quiet.store(false, Ordering::Relaxed);
             continue;
         }
         match read(&client, &url).await {

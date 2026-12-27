@@ -27,7 +27,7 @@ use bkshading_proto::wire::{RelayState, SetRequest};
 use super::control::{aim, Input, Memory};
 use super::look::{valid_name, Look, Offset};
 use super::store::{CameraGrade, GradeStore};
-use super::values::{self, corrector_acts, neutral, Known, Values, KELVIN, TINT};
+use super::values::{self, corrector_acts, neutral, Known, Values, KELVIN, SATURATION, TINT};
 use super::venue::Venue;
 use super::white::{Shift, White};
 use crate::config::CameraConfig;
@@ -313,10 +313,11 @@ pub async fn tick(state: &AppState, cam: &CameraConfig, now: u64) {
         // The camera's state may be older than a write under way: then it is asked the next time.
         let turn = grader.write_turn(id);
         let Ok(_turn) = turn.try_lock() else { return };
+        let lost = state.agg.keep().lost(id, &relay);
         let (foreign, moved) = grader.store.update(id, |c| {
             let before = c.known.now.clone();
             let foreign = if c.runs() {
-                c.takes(&values)
+                c.takes(&values, !lost)
             } else {
                 Vec::new()
             };
@@ -496,17 +497,18 @@ pub(crate) async fn write(
         // The relay names what its reading after the write shows otherwise. The values alone do not
         // tell: a newer press of somebody else can be in them already.
         let kept = !not_applied_of(&request, &rs.not_applied).is_empty();
+        // A value the camera kept against the step is no hand's.
+        let own = |key: &str| kept && changes.iter().any(|c| c.key == key);
         let mut foreign = grader.store.update(id, |c| {
             if event == GradeEvent::Step {
-                c.takes(&has)
+                c.takes(&has, !own(SATURATION))
             } else {
                 // A press is the last word itself.
                 c.known.foreign(&has);
                 Vec::new()
             }
         });
-        // A value the camera kept against the step is no hand's.
-        foreign.retain(|f| !kept || changes.iter().all(|c| c.key != f.key));
+        foreign.retain(|f| !own(&f.key));
         if !foreign.is_empty() {
             by_hand(grader, id, foreign, now);
         }

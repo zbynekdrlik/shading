@@ -444,7 +444,7 @@ async fn main() -> Result<()> {
         obs,
     };
 
-    // shading#129: with nobody watching the automatic need not spare the cameras that are shown.
+    // shading#129: while the venue is live the automatic writes nothing.
     match state.config.venue.poll_url() {
         Some(url) => {
             tokio::spawn(bkshading::grade::venue::follow(
