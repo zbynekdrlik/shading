@@ -199,7 +199,7 @@ test("automatic writes nothing in program and goes in small steps else, also wit
 test("while the colours are locked one press looks at them anew and one press takes it back, console clean (shading#90)", async ({ page, request }, info) => {
   const gate = consoleGate(page);
   await page.setViewportSize({ width: 390, height: 844 });
-  await ready(request, { kelvin: 4100 });
+  await ready(request);
   // At rest it would look like after a power cycle, and the service gives the colours of before back.
   await request.post(`${STUBS.cam1}/__state`, { data: { color: { ...corrector(true), saturation: 1.05 } } });
   play(request);
@@ -222,14 +222,14 @@ test("while the colours are locked one press looks at them anew and one press ta
   await page.screenshot({ path: info.outputPath("reassess.png") });
   await expect(text).toHaveAttribute("data-state", /done|timeout/, { timeout: 70000 });
   const has = async () => (await relay(request, "cam1")).kelvin;
-  expect(await has()).toBeGreaterThan(4100);
+  expect(await has()).toBeGreaterThan(BLUE);
   const sent = (await sentTo(request)).length;
   await page.waitForTimeout(8000);
   expect((await sentTo(request)).length).toBe(sent);
 
   await role(page, "reassess-undo").click();
   await expect(text).toHaveText("Farby sú vrátené späť.");
-  expect(await has()).toBe(4100);
+  expect(await has()).toBe(BLUE);
   await expect(role(page, "reassess-undo")).toBeDisabled();
   const wide = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   expect(wide).toBeLessThanOrEqual(0);
