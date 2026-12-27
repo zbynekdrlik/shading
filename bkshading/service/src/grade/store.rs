@@ -12,7 +12,7 @@ use bkshading_proto::grade::{
 use serde::{Deserialize, Serialize};
 
 use super::look::{builtin, valid_name, Look};
-use super::values::Known;
+use super::values::{Known, SATURATION};
 use crate::json_file::{read, Found};
 use crate::layout::atomic_write;
 
@@ -38,6 +38,10 @@ pub struct CameraGrade {
     pub look: String,
     pub strength: u8,
     pub known: Known,
+    /// The saturation somebody set by hand: the grader sets no more until another one, or until a
+    /// look is chosen or saved (shading#129).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub saturation: Option<f64>,
     /// The way back of the last applied proposal.
     pub undo: Vec<GradeChange>,
     pub log: Vec<GradeLogLine>,
@@ -50,6 +54,7 @@ impl Default for CameraGrade {
             look: FILM_WARM.into(),
             strength: 100,
             known: Known::default(),
+            saturation: None,
             undo: Vec::new(),
             log: Vec::new(),
         }
@@ -60,6 +65,13 @@ impl CameraGrade {
     /// Whether automatic may write now.
     pub fn runs(&self) -> bool {
         self.mode == GradeMode::Auto
+    }
+
+    /// Takes over what somebody else changed at the camera.
+    pub fn by_hand(&mut self, changes: &[GradeChange]) {
+        if let Some(c) = changes.iter().find(|c| c.key == SATURATION) {
+            self.saturation = Some(c.to);
+        }
     }
 
     pub fn note(
@@ -127,6 +139,7 @@ impl GradeDoc {
         }
         for c in self.cameras.values_mut().filter(|c| uses(c)) {
             c.look = FILM_WARM.into();
+            c.saturation = None;
         }
         self.looks.remove(at);
         Ok(())
