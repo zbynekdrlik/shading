@@ -207,7 +207,7 @@ async fn nothing_but_what_the_editor_offers_gets_to_vswitcher() {
         show(2, 0, "cam9"),
         show(2, 0, "bible"),
         false_color(3, 9, FalseColor::Off),
-        false_color(3, 0, FalseColor::Other),
+        false_color(3, 0, FalseColor::Other("zebra".into())),
     ] {
         let answer = send(&fake, service, &wrong).await;
         assert!(matches!(answer, ViewAnswer::NotAllowed { .. }), "{wrong:?}");
@@ -383,7 +383,7 @@ async fn a_newer_vswitcher_may_say_more_but_the_layout_has_to_hold_together() {
     let state = page.state(|_| true).await;
     assert_eq!(
         state.layout.areas[0].fields[0].false_color,
-        FalseColor::Other
+        FalseColor::Other("zebra".into())
     );
     assert_eq!(state.choices(), ["program", "grading"]);
 
@@ -439,4 +439,43 @@ fn the_panel_learns_where_the_view_is() {
         url("port = 8443").unwrap(),
         "https://shading.example.org:8443/view"
     );
+}
+
+#[tokio::test]
+async fn a_field_can_have_an_own_lut_of_vswitcher_and_none_that_is_not_there() {
+    let (fake, address) = Fake::start().await;
+    let service = service(&address, Default::default()).await;
+    let mut page = Page::open(service).await;
+    page.state(|_| true).await;
+    let url = format!("http://{service}{}", switcher::COMMAND_URL);
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let warm = json!({"split": [1, 1], "name": "false-color",
+        "args": {"area": 1, "field": 0, "falseColor": "lut:warm"}});
+    // The news of a change is on its way for a moment.
+    let ends = |wanted: &'static str| {
+        let (client, url, warm) = (&client, &url, &warm);
+        async move {
+            let mut outcome = Value::Null;
+            for _ in 0..50 {
+                let answer = client.post(url).json(warm).send().await.unwrap();
+                outcome = answer.json::<Value>().await.unwrap()["outcome"].clone();
+                if outcome == wanted {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            assert_eq!(outcome, wanted);
+        }
+    };
+    // an older vswitcher has no list at all
+    ends("not-allowed").await;
+    let luts = json!({"luts": [{"id": "warm", "name": "Look 709", "points": 33}]});
+    fake.command("luts", luts);
+    ends("done").await;
+    assert_eq!(
+        fake.said().last().unwrap()["args"]["falseColor"],
+        "lut:warm"
+    );
+    fake.command("luts", json!({"luts": []}));
+    ends("not-allowed").await;
 }

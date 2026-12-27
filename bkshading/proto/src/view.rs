@@ -42,23 +42,64 @@ pub struct Field {
     pub false_color: FalseColor,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+/// What a field is seen through: a word of vswitcher.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
 pub enum FalseColor {
     #[default]
     Off,
     RedVideo,
     Arri,
     Spectrum,
-    /// One that a newer vswitcher has.
-    #[serde(other)]
-    Other,
+    /// An own LUT of vswitcher ([`Lut::word`]), or a word only a newer one knows.
+    Other(String),
 }
 
 impl FalseColor {
-    /// Those a field can be given.
+    /// Those every vswitcher has. Its own LUTs come after them, [`ViewState::luts`].
     pub const CHOICES: [Self; 4] = [Self::Off, Self::RedVideo, Self::Arri, Self::Spectrum];
+
+    pub fn word(&self) -> &str {
+        match self {
+            Self::Off => "off",
+            Self::RedVideo => "red-video",
+            Self::Arri => "arri",
+            Self::Spectrum => "spectrum",
+            Self::Other(word) => word,
+        }
+    }
 }
+
+impl From<String> for FalseColor {
+    fn from(word: String) -> Self {
+        let known = Self::CHOICES.into_iter().find(|c| c.word() == word);
+        known.unwrap_or(Self::Other(word))
+    }
+}
+
+impl From<FalseColor> for String {
+    fn from(which: FalseColor) -> Self {
+        which.word().to_owned()
+    }
+}
+
+/// A LUT that a person gave to vswitcher (shading#132).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Lut {
+    pub id: String,
+    /// The name for people.
+    pub name: String,
+}
+
+impl Lut {
+    /// How a field has it.
+    pub fn word(&self) -> FalseColor {
+        FalseColor::Other(format!("{LUT}{}", self.id))
+    }
+}
+
+/// Before the id of a LUT in the word of a field.
+pub const LUT: &str = "lut:";
 
 /// A source of vswitcher.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,6 +139,9 @@ pub struct ViewState {
     pub sources: Vec<Source>,
     /// The id of what [`GRADING`] is now.
     pub grading: String,
+    /// The own LUTs, in vswitcher's order. One before 1.9.0 has none.
+    #[serde(default)]
+    pub luts: Vec<Lut>,
 }
 
 /// What the service sends to the page.
@@ -224,6 +268,12 @@ impl ViewState {
         cameras.chain([PROGRAM, GRADING]).collect()
     }
 
+    /// What a field can be seen through, in the order of the buttons.
+    pub fn false_colors(&self) -> Vec<FalseColor> {
+        let luts = self.luts.iter().map(Lut::word);
+        FalseColor::CHOICES.into_iter().chain(luts).collect()
+    }
+
     /// Whether the command is one the editor offers in this layout; if not, why.
     pub fn check(&self, request: &ViewRequest) -> Result<(), String> {
         let area = |n: usize| {
@@ -272,7 +322,7 @@ impl ViewState {
                 false_color,
             } => {
                 has(area(*n)?, *field)?;
-                if !FalseColor::CHOICES.contains(false_color) {
+                if !self.false_colors().contains(false_color) {
                     return Err("no such false colour".into());
                 }
             }

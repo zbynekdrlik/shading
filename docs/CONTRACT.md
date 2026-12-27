@@ -31,9 +31,9 @@ Tests that pin this contract here: `bkshading/relay/tests/it/contract.rs`,
 The panel web assets are also embedded in the service binary; `web/` is a copy, not needed at
 runtime.
 
-The Linux binaries are built on GitHub's `ubuntu-latest` and link dynamically against its glibc:
-v0.1.0 needs GLIBC_2.39 for the relay (amd64 and arm64) and GLIBC_2.34 for the service, the same
-floor camera-box's own CI builds had. A box with an older glibc cannot run them.
+The Linux binaries are built on Ubuntu 24.04 and link dynamically against its glibc: none needs more
+than GLIBC_2.39, and CI refuses one that does. A box with an older glibc cannot run them. The service
+of some releases before 1.5.0 (1.3.1 and 1.4.0 among them) needs GLIBC_2.43 (shading#133).
 
 ## Relay (`bkshading-relay`)
 

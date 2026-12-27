@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use bkshading_proto::view::{FalseColor, ViewCommand, ViewState, DIVISIONS};
+use bkshading_proto::view::{ViewCommand, ViewState, DIVISIONS};
 use leptos::prelude::*;
 
 use super::layout_io::Editor;
@@ -155,24 +155,44 @@ fn sources(editor: Editor) -> impl IntoView {
 }
 
 fn false_colors(editor: Editor) -> impl IntoView {
-    let one = move |false_color: FalseColor| {
-        choice(
-            editor,
-            false_color_name(false_color),
-            move |place| ViewCommand::FalseColor {
-                area: place.area,
-                field: place.field,
-                false_color,
-            },
-            move |state, place| {
-                field_of(state, place).is_some_and(|f| f.false_color == false_color)
-            },
-        )
-    };
+    // the own LUTs of vswitcher come and go while the settings are open
+    let offered = Memo::new(move |_| {
+        let state = editor.state.read();
+        let Some(state) = state.as_ref() else {
+            return Vec::new();
+        };
+        let named = |which| (false_color_name(state, &which), which);
+        state.false_colors().into_iter().map(named).collect()
+    });
+    // the field can have what this page does not offer
+    let foreign = Memo::new(move |_| {
+        let state = editor.state.read();
+        let state = state.as_ref()?;
+        let which = &field_of(state, editor.chosen.get()?)?.false_color;
+        (!state.false_colors().contains(which)).then(|| false_color_name(state, which))
+    });
     view! {
         <small>"False color v tomto políčku"</small>
         <div class="view-choices" role="group" aria-label="False color" data-testid="view-false-color">
-            {FalseColor::CHOICES.map(one).collect_view()}
+            <For each=move || offered.get() key=|button| button.clone().0 + button.1.word() let:button>
+                {
+                    let (name, which) = button;
+                    let own = which.clone();
+                    choice(
+                        editor,
+                        name,
+                        move |place| ViewCommand::FalseColor {
+                            area: place.area,
+                            field: place.field,
+                            false_color: own.clone(),
+                        },
+                        move |state, place| {
+                            field_of(state, place).is_some_and(|f| f.false_color == which)
+                        },
+                    )
+                }
+            </For>
+            {move || foreign.get().map(|name| view! { <span class="view-foreign">{name}</span> })}
         </div>
     }
 }

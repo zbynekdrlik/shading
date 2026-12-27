@@ -113,7 +113,8 @@ jobs:
     # configs, release builds, the panel Playwright E2E, then the deployable binaries. It embeds the
     # real rebuilt panel (shading#16) from the `panel` job.
     needs: panel
-    runs-on: ubuntu-latest
+    # Not `latest`: the binaries need at least the glibc of the system they are built on (shading#133).
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
@@ -132,7 +133,7 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
-          key: bkshading
+          key: bkshading-24.04
 
       - name: Format
         run: cargo fmt --all --check
@@ -242,6 +243,14 @@ jobs:
           python3 scripts/release.py binary-version target/release/bkshading-relay
           python3 scripts/release.py binary-version target/release/bkshading
           python3 scripts/release.py binary-version target/release/bkshading-picture
+
+      # They have to start on dev1 and on the boxes with Ubuntu 24.04 (docs/CONTRACT.md).
+      - name: No binary needs a newer glibc than promised
+        run: |
+          for binary in target/release/bkshading target/release/bkshading-relay target/release/bkshading-picture \
+            target/aarch64-unknown-linux-gnu/release/bkshading-relay; do
+            python3 scripts/release.py glibc "$binary"
+          done
 
       - name: Upload Linux binaries
         uses: actions/upload-artifact@v4
