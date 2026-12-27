@@ -2,7 +2,7 @@
 //! called and what the page says, in Slovak. The names are those vswitcher draws into the picture.
 
 use bkshading_proto::view::{
-    Area, Away, FalseColor, Field, Layout, Signal, ViewAnswer, ViewState, GRADING, PROGRAM,
+    Area, Away, FalseColor, Field, Layout, Signal, ViewAnswer, ViewState, GRADING, LUT, PROGRAM,
 };
 
 /// A field by its numbers in the layout, from 0.
@@ -139,13 +139,25 @@ pub fn is_without_signal(state: &ViewState, id: &str) -> bool {
     source.is_some_and(|s| matches!(s.signal, Signal::Lost | Signal::Off))
 }
 
-pub fn false_color_name(which: FalseColor) -> &'static str {
+/// A LUT by the name people gave it; a word nobody here knows as it is.
+pub fn false_color_name(state: &ViewState, which: &FalseColor) -> String {
     match which {
-        FalseColor::Off => "Vypnuté",
-        FalseColor::RedVideo => "RED Video",
-        FalseColor::Arri => "ARRI",
-        FalseColor::Spectrum => "Spektrum",
-        FalseColor::Other => "iné",
+        FalseColor::Off => "Vypnuté".into(),
+        FalseColor::RedVideo => "RED Video".into(),
+        FalseColor::Arri => "ARRI".into(),
+        FalseColor::Spectrum => "Spektrum".into(),
+        FalseColor::Other(word) => {
+            let lut = state.luts.iter().find(|lut| lut.word() == *which);
+            lut.map_or(word, |lut| &lut.name).clone()
+        }
+    }
+}
+
+/// What the caption of a field says of it, in the words of vswitcher's own picture.
+fn false_color_mark(which: &FalseColor) -> &'static str {
+    match which {
+        FalseColor::Other(word) if word.starts_with(LUT) => "LUT",
+        _ => "FC",
     }
 }
 
@@ -164,9 +176,9 @@ pub fn caption(state: &ViewState, place: Place) -> String {
         source_name(state, source)
     };
     if field.false_color != FalseColor::Off {
-        caption += " · FC";
+        caption = format!("{caption} · {}", false_color_mark(&field.false_color));
         if is_big_grading {
-            caption = format!("{caption} {}", false_color_name(field.false_color));
+            caption = format!("{caption} {}", false_color_name(state, &field.false_color));
         }
     }
     if is_without_signal(state, source) {
@@ -231,7 +243,7 @@ pub fn failure_text(answer: Result<ViewAnswer, String>) -> Option<(&'static str,
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bkshading_proto::view::{Source, SourceKind};
+    use bkshading_proto::view::{Lut, Source, SourceKind};
 
     fn area(x: u32, y: u32, side: u32, fields: &[&str]) -> Area {
         let field = |source: &&str| Field {
@@ -272,6 +284,7 @@ mod tests {
             },
             sources: (1..=7).map(source).collect(),
             grading: "cam3".into(),
+            luts: Vec::new(),
         }
     }
 
@@ -358,6 +371,24 @@ mod tests {
             "Pole vpravo dole, políčko 1: Cam 1"
         );
         assert_eq!(source_name(&s, "bible"), "bible");
+        // own LUTs, by their name where there is room; one that is gone by its id
+        let lut = |id: &str| FalseColor::Other(format!("lut:{id}"));
+        s.luts = vec![Lut {
+            id: "warm".into(),
+            name: "Look 709".into(),
+        }];
+        s.layout.areas[1].fields[0].false_color = lut("warm");
+        s.layout.areas[2].fields[2].false_color = lut("old");
+        assert_eq!(
+            caption(&s, place(1, 0)),
+            "GRADING · Cam 6 · LUT Look 709 · bez signálu"
+        );
+        assert_eq!(caption(&s, place(2, 2)), "Cam 3 · LUT");
+        assert_eq!(false_color_name(&s, &lut("old")), "lut:old");
+        assert_eq!(
+            false_color_name(&s, &FalseColor::Other("zebra".into())),
+            "zebra"
+        );
     }
 
     #[test]

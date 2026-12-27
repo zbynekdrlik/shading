@@ -72,6 +72,26 @@ fn a_field_can_show_the_cameras_the_program_and_grading() {
             source("cam2", SourceKind::Camera),
         ],
         grading: "cam1".into(),
+        luts: vec![],
     };
     assert_eq!(state.choices(), ["cam1", "cam2", "program", "grading"]);
+}
+
+#[test]
+fn a_word_of_a_newer_vswitcher_stays_as_it_came() {
+    use bkshading_proto::view::{FalseColor, Lut};
+    for (word, which) in [
+        ("red-video", FalseColor::RedVideo),
+        ("lut:warm", FalseColor::Other("lut:warm".into())),
+        ("zebra", FalseColor::Other("zebra".into())),
+    ] {
+        let text = format!("\"{word}\"");
+        assert_eq!(serde_json::from_str::<FalseColor>(&text).unwrap(), which);
+        assert_eq!(serde_json::to_string(&which).unwrap(), text);
+    }
+    let lut = Lut {
+        id: "warm".into(),
+        name: "Look 709".into(),
+    };
+    assert_eq!(lut.word().word(), "lut:warm");
 }

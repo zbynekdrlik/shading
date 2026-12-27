@@ -207,7 +207,7 @@ async fn nothing_but_what_the_editor_offers_gets_to_vswitcher() {
         show(2, 0, "cam9"),
         show(2, 0, "bible"),
         false_color(3, 9, FalseColor::Off),
-        false_color(3, 0, FalseColor::Other),
+        false_color(3, 0, FalseColor::Other("zebra".into())),
     ] {
         let answer = send(&fake, service, &wrong).await;
         assert!(matches!(answer, ViewAnswer::NotAllowed { .. }), "{wrong:?}");
@@ -383,7 +383,7 @@ async fn a_newer_vswitcher_may_say_more_but_the_layout_has_to_hold_together() {
     let state = page.state(|_| true).await;
     assert_eq!(
         state.layout.areas[0].fields[0].false_color,
-        FalseColor::Other
+        FalseColor::Other("zebra".into())
     );
     assert_eq!(state.choices(), ["program", "grading"]);
 

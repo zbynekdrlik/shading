@@ -15,7 +15,9 @@ use axum::extract::State as Shared;
 use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use bkshading_proto::view::{Away, Layout, Source, ViewAnswer, ViewNews, ViewRequest, ViewState};
+use bkshading_proto::view::{
+    Away, Layout, Lut, Source, ViewAnswer, ViewNews, ViewRequest, ViewState,
+};
 use futures::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -181,6 +183,8 @@ struct Parts {
     views: Option<Views>,
     sources: Option<Vec<Source>>,
     grading: Option<Grading>,
+    /// Since vswitcher 1.9.0 (shading#132).
+    luts: Option<Vec<Lut>>,
     /// Since vswitcher 0.13 (vswitcher#41). Never changed by a command.
     previews: Option<Layout>,
 }
@@ -202,6 +206,7 @@ struct Followed {
     layout: Option<Layout>,
     sources: Vec<Source>,
     grading: Option<String>,
+    luts: Vec<Lut>,
     previews: Option<Layout>,
 }
 
@@ -216,6 +221,7 @@ impl Followed {
             layout,
             sources: self.sources.clone(),
             grading: self.grading.clone().ok_or("no grading")?,
+            luts: self.luts.clone(),
         })
     }
 }
@@ -295,6 +301,7 @@ impl Talk<'_> {
                         .sources
                         .ok_or_else(|| End::unreadable("a state without sources"))?,
                     grading: parts.grading.map(|g| g.source),
+                    luts: parts.luts.unwrap_or_default(),
                     previews: parts.previews,
                 });
                 self.owed = None;
@@ -316,6 +323,9 @@ impl Talk<'_> {
                 }
                 if let Some(grading) = set.grading {
                     followed.grading = Some(grading.source);
+                }
+                if let Some(luts) = set.luts {
+                    followed.luts = luts;
                 }
                 if set.previews.is_some() {
                     followed.previews = set.previews;
