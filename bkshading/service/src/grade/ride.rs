@@ -160,6 +160,12 @@ impl Ride {
 
     /// The camera has the step. A ride that began anew meanwhile takes over what the camera shows.
     pub fn wrote(&mut self, now_ms: u64) {
+        self.has_newest(now_ms);
+        // The relay writes one after the other, so those before it are settled too.
+        self.sent.clear();
+    }
+
+    fn has_newest(&mut self, now_ms: u64) {
         if let Some((to, had)) = self.sent.pop_back() {
             self.gamma = to;
             self.trail.push_back(Had {
@@ -280,7 +286,7 @@ impl Ride {
             // Those after it did not land, or not yet.
             let step = self.sent.remove(n);
             self.sent.extend(step);
-            self.wrote(i.now_ms);
+            self.has_newest(i.now_ms);
         }
         // An older value of its own may still be under way.
         if !self.had(GAMMA_LUMA, gamma) {
