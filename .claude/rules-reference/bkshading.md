@@ -1076,7 +1076,16 @@ goes onto one camera, all, or the cameras selected on the cards, each camera get
   while the automatic runs, it would undo a step.
 - For a person's press on air = everything except "the tally says that another camera is": tally off or
   lost, program 0 (a scene that is not one camera) and a handheld all count as on air.
-- `run::automatic_step` is the only write without a person's confirmation. Do not make it public or
+- **The exposure ride** (shading#130, `grade/ride.rs` pure, `grade/ride_run.rs` IO, a task of its own every
+  100 ms): while its switch is on it alone moves the gamma luma, live too, and the stage FACE leaves that to it.
+  Its values were tuned on air on cam5 (27.12.2026) and played back on 17 minutes of faces; an answer within 1 s
+  costs up to 0.09 of brightness for a head turned away for 1.5 s. In the dark it makes good only a part, on
+  purpose (owner). A steady face stays as much as 0.07 (0.045 when too dark) off: that is what keeps it still.
+- The ride needs three pictures in 1.1 s, so `[preview] fps` under 3 makes it hold. It reads `face_light`, not
+  the skin's own reading: 0.086 lower, and good with a box up to a second old. A warm background counts as skin.
+- Whoever writes gamma luma or saturation besides must be known to the ride, else its value is a hand's: a hand
+  on the wheel stops it for good, one on the saturation leaves that alone. `run::write` tells it (`regraded`).
+- `run::automatic_step` and the ride are the only writes without a person's confirmation. Do not make it public or
   give it a route: `grade/apply`, `undo` and `stop` go through `allowed`.
 - **Nothing pauses the automatic** (owner, 26.12.2026: "when I have it on auto, I want it on auto"). A hand's
   change is seen by its value (`Known::foreign`), logged, and the grader measures afresh. Do not bring a
