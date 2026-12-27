@@ -41,6 +41,7 @@ mod settings_98;
 mod shutter_alert_47;
 mod skin_85;
 mod skin_autofocus_90;
+mod skin_light_130;
 mod skin_pictures;
 mod skin_watch_85;
 mod status_address_28;

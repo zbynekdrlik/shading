@@ -6,14 +6,15 @@
 //! visible jump.
 //!
 //! **A dark place stays darker** (owner, 27.12.2026): above its rest the wheel makes good only
-//! [`PART`] of what is missing, and never more than [`UP`].
+//! [`PART_UP`] of what is missing, and never more than [`REACH`].
 //!
 //! **Why it does not pump.** A picture shows a write only [`DELAY_MS`] later. So each reading is
 //! turned into what the face would be with the wheel at 0, by the wheel's value of that moment; the
 //! own steps then do not look like a change of the light.
 //!
-//! **Why a turned head does nothing.** The median of [`SPAN_MS`] counts. The first values on air (3
-//! readings in 3.6 s, 0.045 a second) went up and down within 3 s when the head moved.
+//! **It answers in about a second** (owner, 27.12.2026: 3 to 4 s are far too long). So a head turned
+//! for longer than half of [`SPAN_MS`] moves it a little, and it comes back. That short a median
+//! needs a steady reading of every picture: [`crate::skin::measure::face_light`].
 //!
 //! **A hand** on the wheel stops the ride until a person turns it on again (a fresh [`Ride`]). A hand
 //! on the saturation keeps that value and the ride goes on without it. ISO, iris and shutter are a
@@ -21,70 +22,41 @@
 
 use std::collections::VecDeque;
 
-use bkshading_proto::skin::SkinStatus;
-
 use super::control::answer;
 use super::look::Target;
 use super::values::{
     corrector_acts, same, Values, APERTURE, FOCAL, GAMMA_LUMA, ISO, SATURATION, SHUTTER,
 };
-use crate::skin::propose::coloured_light;
-use crate::skin::watch::Outcome;
 
 /// One look at the camera per this time, and at most one step.
-pub const TICK_MS: u64 = 125;
+pub const TICK_MS: u64 = 100;
 /// The most the wheel moves in a second, and how much that speed changes in a second.
-pub const SPEED: f64 = 0.028;
-const EASE: f64 = 0.025;
+pub const SPEED: f64 = 0.055;
+const EASE: f64 = 0.09;
 /// Near the goal the speed is this many times the way left, each second.
 const NEAR: f64 = 1.2;
 
-/// How far from its rest the wheel goes.
-pub const UP: f64 = 0.12;
-pub const DOWN: f64 = 0.16;
-/// This part of what is missing is made good above the rest.
-const PART: f64 = 0.6;
+/// How far from its rest the wheel goes, up and down.
+pub const REACH: f64 = 0.12;
+/// The part of what is missing, or too much, that is made good.
+const PART_UP: f64 = 0.6;
+const PART_DOWN: f64 = 0.8;
 
 /// The readings that count, and how many it needs.
-pub const SPAN_MS: u64 = 4_800;
-const NEEDED: usize = 4;
-/// In brightness of the face: from so far off it starts to move, and so near it stops.
-const START: f64 = 0.09;
+pub const SPAN_MS: u64 = 1_100;
+const NEEDED: usize = 3;
+/// In brightness of the face, of the part that can be made good: from so far off it starts to move,
+/// and so near it stops.
+const START: f64 = 0.07;
 const STOP: f64 = 0.03;
+/// `face_light` reads a face lower than the look's own reading does: with the look `live` (0.626) the
+/// face was right on air at 0.54.
+const READS_LOWER: f64 = 0.086;
 
 /// A write is seen in a picture 0.4 to 0.8 s later.
 const DELAY_MS: u64 = 600;
 /// How long a value of its own may still come back from the camera.
 const TRAIL_MS: u64 = 5_000;
-
-/// Darker than this is the background beside a face that has moved out of its box.
-const NO_FACE: f64 = 0.18;
-/// What a face too bright to be read stands for.
-const UNREADABLE_BRIGHT: f64 = 0.90;
-
-/// What one measurement says of the brightness of the face.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Seen {
-    Face(f64),
-    /// Says nothing: as if it had not been made.
-    Beside,
-    /// Nobody to go by: the wheel holds.
-    Nobody,
-}
-
-impl From<&Outcome> for Seen {
-    fn from(outcome: &Outcome) -> Self {
-        match outcome {
-            Ok(r) if coloured_light(&r.color) => Seen::Nobody,
-            Ok(r) if r.brightness < NO_FACE => Seen::Beside,
-            Ok(r) => Seen::Face(r.brightness),
-            Err(SkinStatus::TooDark) => Seen::Beside,
-            // It must not hold the wheel where the wheel made it too bright.
-            Err(SkinStatus::Overexposed) => Seen::Face(UNREADABLE_BRIGHT),
-            Err(_) => Seen::Nobody,
-        }
-    }
-}
 
 /// What the ride does now, or why not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,7 +64,7 @@ pub enum State {
     /// The face is right.
     Steady,
     Moving,
-    /// No face, too few readings since a cut or another person, or a coloured light.
+    /// Too few readings: nobody to read, or a cut or another person a moment ago.
     Holding,
     /// A hand was on the wheel.
     Stopped,
@@ -155,20 +127,16 @@ pub struct Ride {
 }
 
 impl Ride {
-    /// A measurement of the face in the picture of `at_ms`, `same` = the person followed so far. Only
-    /// one for each NEW box of the face: with an old one the background is read when the person moves.
-    pub fn saw(&mut self, at_ms: u64, outcome: &Outcome, same: bool) {
+    /// What [`crate::skin::measure::face_light`] read in the picture of `at_ms`, `same` = the person
+    /// followed so far. `None` = nothing to go by.
+    pub fn saw(&mut self, at_ms: u64, light: Option<f64>, same: bool) {
         if !same {
             self.readings.clear();
         }
-        match Seen::from(outcome) {
-            Seen::Face(b) => {
-                let was = self.gamma_at(at_ms.saturating_sub(DELAY_MS));
-                let bare = b - answer::FACE_PER_GAMMA * was;
-                self.readings.push_back((at_ms, bare));
-            }
-            Seen::Beside => {}
-            Seen::Nobody => self.readings.clear(),
+        if let Some(light) = light {
+            let was = self.gamma_at(at_ms.saturating_sub(DELAY_MS));
+            let bare = light - answer::FACE_PER_GAMMA * was;
+            self.readings.push_back((at_ms, bare));
         }
     }
 
@@ -210,7 +178,7 @@ impl Ride {
             return state(State::Stopped);
         }
         let way = self.way(i);
-        self.steer(way.map_or(0.0, |w| w.inside), seconds);
+        self.steer(way, seconds);
         let step = self.step(own, seconds);
         let state = match way {
             _ if self.speed != 0.0 => State::Moving,
@@ -285,26 +253,24 @@ impl Ride {
             return None;
         }
         let bare = middle(self.readings.iter().map(|r| r.1).collect());
-        let right = (i.target.skin.brightness - bare) / answer::FACE_PER_GAMMA;
-        let missing = right - i.rest;
-        let wanted = if missing > 0.0 { PART } else { 1.0 } * missing;
-        let from_rest = wanted.clamp(-DOWN, UP);
-        let to = i.rest + from_rest;
+        let goal = i.target.skin.brightness - READS_LOWER;
+        let missing = (goal - bare) / answer::FACE_PER_GAMMA - i.rest;
+        let part = if missing > 0.0 { PART_UP } else { PART_DOWN };
+        let from_rest = (part * missing).clamp(-REACH, REACH);
+        let inside = i.rest + from_rest - self.gamma;
         Some(Way {
-            inside: to - self.gamma,
-            beyond: (wanted - from_rest) * answer::FACE_PER_GAMMA,
+            inside,
+            off: inside.abs() / part * answer::FACE_PER_GAMMA,
+            beyond: (part * missing - from_rest) * answer::FACE_PER_GAMMA,
         })
     }
 
     /// Changes the speed towards what `way` asks for.
-    fn steer(&mut self, way: f64, seconds: f64) {
-        let off = way.abs() * answer::FACE_PER_GAMMA;
-        self.moving = off > if self.moving { STOP } else { START };
-        let want = if self.moving {
-            (way * NEAR).clamp(-SPEED, SPEED)
-        } else {
-            0.0
-        };
+    fn steer(&mut self, way: Option<Way>, seconds: f64) {
+        let start = if self.moving { STOP } else { START };
+        let way = way.filter(|w| w.off > start);
+        self.moving = way.is_some();
+        let want = way.map_or(0.0, |w| (w.inside * NEAR).clamp(-SPEED, SPEED));
         let most = EASE * seconds;
         self.speed += (want - self.speed).clamp(-most, most);
     }
@@ -329,6 +295,8 @@ impl Ride {
 struct Way {
     /// From where the wheel is to where it should be, inside its range.
     inside: f64,
+    /// The change of the light on the face that this way answers.
+    off: f64,
     /// What the end of the range cuts off, in brightness of the face.
     beyond: f64,
 }
