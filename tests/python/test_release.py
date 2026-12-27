@@ -126,6 +126,25 @@ def test_binary_version_refuses_a_broken_contract(tmp_path, output, rc):
         release.binary_version(binary, repo=workspace(tmp_path, "0.4.2"))
 
 
+# --- glibc -----------------------------------------------------------------------------------
+
+def needing(tmp_path, *names):
+    path = tmp_path / "elf"
+    path.write_bytes(b"\x7fELF\0libc.so.6\0" + b"".join(n.encode() + b"\0" for n in names) + b"text GLIBC_2.99 text")
+    return str(path)
+
+
+def test_glibc_takes_a_binary_that_starts_on_the_oldest_system_we_promise(tmp_path):
+    binary = needing(tmp_path, "GLIBC_2.2.5", "GLIBC_2.34", "GLIBC_2.39")
+    assert release.glibc(binary) == f"ok: {binary} needs glibc 2.39"
+
+
+@pytest.mark.parametrize("names", [("GLIBC_2.34", "GLIBC_2.43"), ("GLIBC_2.40",), ("GLIBC_3.0",), ()])
+def test_glibc_refuses_one_built_on_a_newer_system_or_without_any(tmp_path, names):
+    with pytest.raises(release.ReleaseError, match="glibc"):
+        release.glibc(needing(tmp_path, *names))
+
+
 # --- stage -----------------------------------------------------------------------------------
 
 def elf(machine):
