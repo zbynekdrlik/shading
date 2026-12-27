@@ -31,7 +31,7 @@ use bkshading_proto::grade::{
     GradeEvent, GradeLogLine, GradeMode, GradeRefusal, GradeReport, GradeStatus, Picture,
 };
 use bkshading_proto::rig::PowerState;
-use bkshading_proto::skin::{FaceSource, SkinColor, SkinReading};
+use bkshading_proto::skin::{FaceSource, SkinColor, SkinReading, SkinStatus};
 use bkshading_proto::wire::{RelayState, SetRequest};
 use serde_json::{json, Value};
 
@@ -191,6 +191,8 @@ struct Rig {
     /// The time the grader is told; the previews' and the watch's too.
     now: u64,
     skin: SkinReading,
+    /// Nobody is in the picture.
+    nobody: bool,
     /// The service's on/off file.
     _dir: tempfile::TempDir,
 }
@@ -264,6 +266,7 @@ impl Rig {
                 },
                 brightness: 0.58,
             },
+            nobody: false,
             _dir: dir,
         };
         // Another camera is on air.
@@ -337,6 +340,10 @@ impl Rig {
         self.see_on("cam1", self.skin);
     }
 
+    fn says(&self) -> GradeStatus {
+        bkshading::grade::run::report(&self.state, "cam1", self.now).status
+    }
+
     fn see_on(&self, id: &str, skin: SkinReading) {
         self.state.previews.put(id, vec![1], self.now);
         let face = Face {
@@ -358,9 +365,13 @@ impl Rig {
         };
         let watch = self.state.previews.skin();
         watch.look_with(id, self.now, |_| Seen {
-            faces: Ok(vec![face]),
-            skin: Ok(skin),
-            face: Some((face, true)),
+            faces: Ok(if self.nobody { vec![] } else { vec![face] }),
+            skin: if self.nobody {
+                Err(SkinStatus::NoFace)
+            } else {
+                Ok(skin)
+            },
+            face: (!self.nobody).then_some((face, true)),
             picture: Some(picture),
         });
     }
@@ -401,9 +412,13 @@ impl Rig {
     }
 
     fn in_program(&self, pgm: u64) {
+        self.on_the_switcher(pgm, 0);
+    }
+
+    fn on_the_switcher(&self, pgm: u64, pvw: u64) {
         self.state.agg.set_tally(Some(TallyState {
             pgm,
-            pvw: 0,
+            pvw,
             obs_connected: true,
         }));
     }
@@ -1321,38 +1336,6 @@ async fn turn_knob(rig: &Rig, to: f64) {
     rig.poll().await;
 }
 
-/// shading#129: the steps against a much too strong skin come one a second, and none of them is
-/// taken for a hand's.
-#[tokio::test]
-async fn it_takes_a_strong_colour_back_each_second_only_off_program() {
-    let mut rig = Rig::new(4800, true, TALLY, Grader::default()).await;
-    turn_knob(&rig, 1.359).await;
-    rig.set(json!({ "mode": "auto" })).await;
-    rig.skin = SkinReading {
-        brightness: 0.18,
-        ..skin(119.0, 0.44)
-    };
-    // Program 0 is a scene that is not one camera: this one may be in it.
-    for (pgm, pvw) in [(1, 2), (0, 0), (2, 1)] {
-        rig.state.agg.set_tally(Some(TallyState {
-            pgm,
-            pvw,
-            obs_connected: true,
-        }));
-        rig.run(29).await;
-        assert_eq!(rig.relay.written(), 0, "program {pgm}, preview {pvw}");
-    }
-    rig.in_program(2);
-    for _ in 0..34 {
-        rig.run(1).await;
-        rig.poll().await;
-    }
-    let low = knob(&rig);
-    assert!((0.85..=1.0).contains(&low), "{low}");
-    assert!(rig.relay.written() >= 24);
-    assert_eq!(rig.hands().await, 0);
-}
-
 /// 1.0 set by hand on cam5 went back to 1.395 in one step (27.12.2026, 11:05).
 #[tokio::test]
 async fn a_saturation_set_by_hand_is_the_most_there_is_until_a_look_is_chosen() {
@@ -1495,97 +1478,6 @@ async fn another_strength_a_saved_look_and_a_stop_forget_the_saturation_of_a_han
     }
 }
 
-/// Runs `seconds` one by one and says in which of them the camera was written to.
-async fn seconds_with_a_write(rig: &mut Rig, seconds: u64) -> Vec<u64> {
-    let mut out = Vec::new();
-    for second in 1..=seconds {
-        let count = rig.relay.written();
-        rig.run(1).await;
-        rig.poll().await;
-        if rig.relay.written() > count {
-            out.push(second);
-        }
-    }
-    out
-}
-
-/// The owner, 27.12.2026: a camera that is in program for long may be corrected once in a while.
-#[tokio::test]
-async fn in_program_it_corrects_only_now_and_then_a_little() {
-    let strong_in_the_dark = SkinReading {
-        brightness: 0.18,
-        ..skin(119.0, 0.44)
-    };
-    for (what, seen, pgm, pvw) in [
-        ("a wrong white", skin(112.0, 0.10), 1, 2),
-        ("a strong skin", strong_in_the_dark, 1, 2),
-        ("in preview", strong_in_the_dark, 2, 1),
-    ] {
-        let mut rig = Rig::new(4500, true, TALLY, Grader::default()).await;
-        turn_knob(&rig, 1.359).await;
-        rig.state.agg.set_tally(Some(TallyState {
-            pgm,
-            pvw,
-            obs_connected: true,
-        }));
-        rig.set(json!({ "mode": "auto" })).await;
-        rig.skin = seen;
-        let writes = seconds_with_a_write(&mut rig, 300).await;
-        assert!(writes[0] > 30, "{what}: {writes:?}");
-        // Each correction: at most ten steps, one a second, then half a minute of quiet.
-        let mut corrections = vec![vec![writes[0]]];
-        for pair in writes.windows(2) {
-            if pair[1] - pair[0] > 1 {
-                assert!(pair[1] - pair[0] >= 30, "{what}: {writes:?}");
-                corrections.push(Vec::new());
-            }
-            corrections.last_mut().unwrap().push(pair[1]);
-        }
-        assert!(corrections.len() > 1, "{what}: {writes:?}");
-        assert!(corrections.iter().all(|c| c.len() <= 10), "{writes:?}");
-        assert_eq!(rig.hands().await, 0, "{what}");
-        for c in rig.report().await.log.iter().flat_map(|l| &l.changes) {
-            let (size, most) = match c.key.as_str() {
-                "kelvin" => ((1e6 / c.to - 1e6 / c.from).abs(), 3.4),
-                "tint" => ((c.to - c.from).abs(), 2.0),
-                "saturation" => ((c.to - c.from).abs(), 0.015),
-                "gamma.luma" => ((c.to - c.from).abs(), 0.008),
-                "contrast.adjust" => ((c.to - c.from).abs(), 0.01),
-                _ => ((c.to - c.from).abs(), 0.004),
-            };
-            assert!(size <= most + 1e-9, "{what}: {c:?}");
-        }
-    }
-}
-
-#[tokio::test]
-async fn a_cut_stops_the_correction_in_program_and_the_wait_begins_again() {
-    let mut rig = Rig::new(4800, true, TALLY, Grader::default()).await;
-    turn_knob(&rig, 1.359).await;
-    rig.in_program(1);
-    rig.set(json!({ "mode": "auto" })).await;
-    rig.skin = SkinReading {
-        brightness: 0.18,
-        ..skin(119.0, 0.44)
-    };
-    let writes = seconds_with_a_write(&mut rig, 35).await;
-    assert!((1..10).contains(&writes.len()), "{writes:?}");
-    // From program into preview, and back.
-    for (pgm, pvw) in [(2, 1), (1, 2)] {
-        rig.state.agg.set_tally(Some(TallyState {
-            pgm,
-            pvw,
-            obs_connected: true,
-        }));
-        let writes = seconds_with_a_write(&mut rig, 34).await;
-        assert!(writes[0] > 30, "{writes:?}");
-    }
-    // Nobody knows where it is.
-    rig.in_program(0);
-    let writes = seconds_with_a_write(&mut rig, 120).await;
-    assert!(writes.is_empty(), "{writes:?}");
-}
-
 /// Companion's variable `live`: what it answers, `None` = an error.
 async fn companion(says: Arc<Mutex<Option<&'static str>>>) -> String {
     use axum::routing::get;
@@ -1601,43 +1493,252 @@ async fn companion(says: Arc<Mutex<Option<&'static str>>>) -> String {
     url
 }
 
-/// The owner, 27.12.2026: a camera that is shown is spared only while the venue is live.
-#[tokio::test]
-async fn with_nobody_watching_it_corrects_in_program_too() {
-    let says = Arc::new(Mutex::new(None));
-    let url = companion(says.clone()).await;
-    let extra = format!("{TALLY}[venue]\nlive_url = \"{url}\"\n");
-    let mut rig = Rig::new(4500, true, &extra, Grader::default()).await;
-    let url = rig.state.config.venue.poll_url().unwrap().to_string();
-    let (venue, power) = (rig.state.grade.venue.clone(), rig.state.agg.power().clone());
-    let often = std::time::Duration::from_millis(10);
-    tokio::spawn(bkshading::grade::venue::follow(venue, url, often, power));
-    let asked = || tokio::time::sleep(std::time::Duration::from_millis(300));
-    rig.in_program(1);
-    rig.set(json!({ "mode": "auto" })).await;
+/// The three places of camera 1: its name, what is in program and what in preview.
+const PLACES: [(&str, u64, u64); 3] = [("program", 1, 2), ("preview", 2, 1), ("not shown", 2, 3)];
 
-    // No answer yet, live, and a word nobody knows: it holds (in all less than its half minute).
-    for word in [None, Some("1"), Some("undefined")] {
-        *says.lock().unwrap() = word;
-        asked().await;
-        rig.run(9).await;
-        assert_eq!(rig.relay.written(), 0, "{word:?}");
+/// Camera 1 on "live" with the automatic on and all its values off the look, at a venue whose
+/// Companion can be asked.
+struct Show {
+    rig: Rig,
+    says: Arc<Mutex<Option<&'static str>>>,
+    file: std::path::PathBuf,
+}
+
+impl Show {
+    async fn open(pgm: u64, pvw: u64) -> Show {
+        let says = Arc::new(Mutex::new(Some("1")));
+        let url = companion(says.clone()).await;
+        let extra = format!("{TALLY}[venue]\nlive_url = \"{url}\"\n");
+        let rig = Rig::new(4500, true, &extra, Grader::default()).await;
+        let file = rig._dir.path().join("grade.json");
+        let mut show = Show { rig, says, file };
+        show.rig.on_the_switcher(pgm, pvw);
+        show.start();
+        let put = json!({ "mode": "auto", "look": "live" });
+        let put = serde_json::from_value(put).unwrap();
+        bkshading::grade::run::set(&show.rig.state, &show.rig.cam, put, "test", show.rig.now)
+            .await
+            .unwrap();
+        show
     }
-    *says.lock().unwrap() = Some("0\n");
-    asked().await;
-    rig.run(12).await;
-    let count = rig.relay.written();
-    assert!(count > 0);
-    let first = rig.relay.writes.lock().unwrap()[0].clone();
-    assert_eq!(first["kelvin"], 4600, "still a small step");
-    // Companion is gone: the last value counts.
-    *says.lock().unwrap() = None;
-    asked().await;
-    rig.run(12).await;
-    let more = rig.relay.written();
-    assert!(more > count);
-    *says.lock().unwrap() = Some("1");
-    asked().await;
-    rig.run(12).await;
-    assert_eq!(rig.relay.written(), more);
+
+    /// The service starts, with what the last one left in the file.
+    fn start(&mut self) {
+        let rig = &mut self.rig;
+        rig.state.grade = Grader::new(GradeStore::open(Some(self.file.clone())));
+        let url = rig.state.config.venue.poll_url().unwrap().to_string();
+        let (venue, power) = (rig.state.grade.venue.clone(), rig.state.agg.power().clone());
+        let often = std::time::Duration::from_millis(10);
+        tokio::spawn(bkshading::grade::venue::follow(venue, url, often, power));
+    }
+
+    /// Companion answers `word` from now on, `None` = an error.
+    async fn companion_says(&self, word: Option<&'static str>) {
+        *self.says.lock().unwrap() = word;
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    }
+
+    /// Runs `seconds` with the pump's polls and gives the writes of that time.
+    async fn run(&mut self, seconds: u64) -> usize {
+        let before = self.rig.relay.written();
+        for _ in 0..seconds {
+            self.rig.run(1).await;
+            self.rig.poll().await;
+        }
+        self.rig.relay.written() - before
+    }
+
+    fn log(&self) -> Vec<GradeLogLine> {
+        self.rig.state.grade.store.camera("cam1").log
+    }
+
+    /// Live ends: from what the camera has it goes on in small steps.
+    async fn live_ends(&mut self, what: &str) {
+        self.companion_says(Some("0")).await;
+        self.rig.nobody = false;
+        // The strength of the look, turned to the blue side.
+        self.rig.skin = SkinReading {
+            brightness: 0.62,
+            ..skin(112.0, 0.10)
+        };
+        let from = self.log().len();
+        assert!(self.run(60).await > 0, "{what}: nothing after live");
+        let steps = &self.log()[from..];
+        let changes: Vec<_> = steps.iter().flat_map(|l| l.changes.clone()).collect();
+        assert!(!changes.is_empty(), "{what}");
+        for c in changes {
+            let most = match c.key.as_str() {
+                "kelvin" => 100.0,
+                "tint" => 2.0,
+                "gamma.luma" => 0.02,
+                "saturation" => 0.015,
+                "contrast.adjust" => 0.01,
+                "contrast.pivot" => 0.05,
+                _ => 0.004,
+            };
+            assert!((c.to - c.from).abs() <= most + 1e-9, "{what}: {c:?}");
+        }
+    }
+}
+
+/// Plays `scene` while live, with the camera at each place. Nothing may be written to it. When live
+/// ends, the automatic works: only the lock kept it from it.
+async fn while_live(scene: impl AsyncFn(&mut Show, &str)) {
+    for (place, pgm, pvw) in PLACES {
+        let mut show = Show::open(pgm, pvw).await;
+        show.run(20).await;
+        assert_eq!(show.rig.says(), GradeStatus::Locked, "{place}");
+        scene(&mut show, place).await;
+        show.run(20).await;
+        assert_eq!(
+            show.rig.relay.written(),
+            0,
+            "{place}: written to while live"
+        );
+        show.live_ends(place).await;
+    }
+}
+
+#[tokio::test]
+async fn while_live_a_red_face_in_the_shadow_changes_nothing() {
+    while_live(async |show, place| {
+        // Readable, and too dark for it.
+        for brightness in [0.30, 0.15] {
+            show.rig.skin = SkinReading {
+                brightness,
+                ..skin(119.0, 0.33)
+            };
+            show.run(60).await;
+        }
+        assert_eq!(show.rig.says(), GradeStatus::TooDark, "{place}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn while_live_a_pale_face_in_strong_light_changes_nothing() {
+    while_live(async |show, place| {
+        show.rig.skin = SkinReading {
+            brightness: 0.85,
+            ..skin(124.0, 0.10)
+        };
+        show.run(60).await;
+        assert_eq!(show.rig.says(), GradeStatus::Locked, "{place}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn while_live_a_coloured_light_changes_nothing() {
+    while_live(async |show, place| {
+        show.rig.skin = skin(330.0, 0.6);
+        show.run(60).await;
+        assert_eq!(show.rig.says(), GradeStatus::ColouredLight, "{place}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn while_live_a_picture_without_a_face_changes_nothing() {
+    while_live(async |show, place| {
+        show.rig.nobody = true;
+        show.run(60).await;
+        assert_eq!(show.rig.says(), GradeStatus::NoFace, "{place}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn while_live_a_cut_changes_nothing() {
+    while_live(async |show, _| {
+        for (_, pgm, pvw) in PLACES.into_iter().chain([("a scene", 0, 0)]).chain(PLACES) {
+            show.rig.on_the_switcher(pgm, pvw);
+            show.run(15).await;
+        }
+        show.rig.state.agg.set_tally(None);
+        show.run(15).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_restart_of_the_service_while_live_changes_nothing() {
+    while_live(async |show, _| {
+        // Until Companion's first answer nobody knows, and that is live too.
+        show.companion_says(None).await;
+        show.start();
+        show.run(60).await;
+        show.companion_says(Some("1")).await;
+        show.run(60).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_hand_while_live_simply_stays_and_the_automatic_starts_from_it() {
+    while_live(async |show, place| {
+        let camera = |show: &Show| {
+            let s = show.rig.relay.state.lock().unwrap();
+            (s.params.kelvin, s.params.tint, s.color)
+        };
+        {
+            let mut s = show.rig.relay.state.lock().unwrap();
+            (s.params.kelvin, s.params.tint) = (Some(5600), Some(6));
+            let c = s.color.as_mut().unwrap();
+            c.saturation = Some(0.95);
+            c.contrast.as_mut().unwrap().adjust = 1.1;
+            c.lift.as_mut().unwrap().luma = -0.02;
+        }
+        let set = camera(show);
+        show.run(120).await;
+        assert_eq!(camera(show), set, "{place}");
+        // It is the beginning, not something to leap away from.
+        let from = show.log().len();
+        show.live_ends(place).await;
+        let log = show.log();
+        let kelvin = log[from..].iter().flat_map(|l| &l.changes);
+        let first = kelvin.clone().find(|c| c.key == "kelvin").unwrap();
+        assert_eq!(first.from, 5600.0, "{place}");
+        assert_eq!(knob(&show.rig), 0.95, "{place}: a hand's saturation");
+        show.companion_says(Some("1")).await;
+        show.rig.relay.writes.lock().unwrap().clear();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn live_begins_in_the_middle_of_a_correction_and_stops_it() {
+    for (place, pgm, pvw) in PLACES {
+        let mut show = Show::open(pgm, pvw).await;
+        show.companion_says(Some("0\n")).await;
+        // With nobody watching the place of a camera does not matter.
+        while show.rig.relay.written() < 3 {
+            show.run(1).await;
+        }
+        // Companion is gone: the last value counts.
+        show.companion_says(None).await;
+        assert!(show.run(12).await > 0, "{place}");
+        // Anything but 0 is live.
+        for word in ["1", "undefined"] {
+            show.companion_says(Some(word)).await;
+            assert_eq!(show.run(60).await, 0, "{place}: {word}");
+            assert_eq!(show.rig.says(), GradeStatus::Locked, "{place}");
+        }
+        show.live_ends(place).await;
+    }
+}
+
+/// Without `[venue]` nobody says whether it is live: a camera that is, or may be, shown is held.
+#[tokio::test]
+async fn without_a_venue_in_the_config_only_a_camera_that_is_not_shown_is_written_to() {
+    let mut rig = Rig::new(4500, true, TALLY, Grader::default()).await;
+    rig.set(json!({ "mode": "auto" })).await;
+    for (pgm, pvw) in [(1, 2), (2, 1), (0, 0)] {
+        rig.on_the_switcher(pgm, pvw);
+        rig.run(300).await;
+        assert_eq!(rig.relay.written(), 0, "program {pgm}, preview {pvw}");
+    }
+    rig.on_the_switcher(2, 3);
+    rig.run(30).await;
+    assert!(rig.relay.written() > 0);
 }

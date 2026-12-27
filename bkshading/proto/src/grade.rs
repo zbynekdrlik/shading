@@ -41,6 +41,8 @@ pub enum GradeStatus {
     AtLimit,
     /// Its corrections did not bring the picture nearer, so it stopped them.
     NotHelping,
+    /// Automatic: it would change something, but not while the venue is live or the camera is shown.
+    Locked,
     /// Not enough steady readings yet.
     Measuring,
     /// The light or the person has just changed.
