@@ -178,6 +178,11 @@ pub fn Reassess() -> impl IntoView {
     let busy = RwSignal::new(false);
     let failure = RwSignal::new(None::<&'static str>);
     let state = move || store.reassess.with(|r| r.state);
+    // What came of it since, here or on another panel, counts more than an old refusal.
+    Effect::new(move |_| {
+        store.reassess.track();
+        failure.set(None);
+    });
     let running = move || matches!(state(), ReassessState::Measuring | ReassessState::Moving);
     let press = move |tail: &'static str| {
         busy.set(true);

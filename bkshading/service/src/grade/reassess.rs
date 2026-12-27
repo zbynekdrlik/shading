@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use bkshading_proto::grade::{GradeEvent, GradeRefusal, GradeStatus, ReassessState, ReassessView};
 
-use super::run::{air_now, locked, relay_state, write};
+use super::run::{air_now, its_own, locked, relay_state, write};
 use super::values::{Values, KELVIN, SATURATION, TINT};
 use crate::http::AppState;
 
@@ -156,8 +156,7 @@ impl Course {
     }
 }
 
-/// The cameras on automatic, with the colours a reassessment moves. A saturation that the camera lost
-/// ([`crate::keep`]) is not its own.
+/// The cameras on automatic, with the colours a reassessment moves.
 fn group(state: &AppState) -> Vec<(String, Values)> {
     let doc = state.grade.store.doc();
     let cameras = state.config.cameras.iter();
@@ -166,10 +165,8 @@ fn group(state: &AppState) -> Vec<(String, Values)> {
         .filter(|c| doc.cameras.get(&c.id).is_some_and(|g| g.runs()))
         .filter_map(|c| {
             let relay = relay_state(state, &c.id)?;
-            let lost = state.agg.keep().lost(&c.id, &relay);
-            let keys = [KELVIN, TINT, SATURATION];
-            let keys = if lost { &keys[..2] } else { &keys[..] };
-            Some((c.id.clone(), Values::of(&relay).only(keys)))
+            let values = its_own(state, &c.id, &relay, &[]);
+            Some((c.id.clone(), values.only(&[KELVIN, TINT, SATURATION])))
         })
         .collect()
 }
@@ -178,17 +175,25 @@ fn any_locked(state: &AppState, group: &[(String, Values)]) -> bool {
     group.iter().any(|(id, _)| locked(state, id))
 }
 
-/// What the look at camera `id` said. Once nothing is locked any more the automatic works on its own,
-/// and the values from before are no way back for the next time.
-pub(super) fn saw(state: &AppState, id: &str, status: GradeStatus, now: u64) {
+/// Once the automatic is off everywhere, works on its own again or the service is off, the values from
+/// before are no way back for the next time.
+pub(super) fn ends(state: &AppState) {
     if state.grade.course().at_rest() {
         return;
     }
+    let on_auto = state.grade.store.doc().cameras.values().any(|c| c.runs());
     let group = group(state);
-    // A camera that is offline for a moment ends nothing.
-    if !group.is_empty() && !any_locked(state, &group) {
+    // Cameras that are offline for a moment end nothing.
+    let free = !group.is_empty() && !any_locked(state, &group);
+    if !on_auto || free || !state.agg.power().is_on() {
         *state.grade.course() = Course::default();
-    } else {
+    }
+}
+
+/// What the look at camera `id` said, for a run under way.
+pub(super) fn saw(state: &AppState, id: &str, status: GradeStatus, now: u64) {
+    if state.grade.course().run.is_some() {
+        let group = group(state);
         state.grade.course().saw(id, status, now, &group);
     }
 }
@@ -224,7 +229,8 @@ pub async fn undo(state: &AppState, by: &str, now: u64) -> Result<(), GradeRefus
         let mut course = state.grade.course();
         if course.run.as_ref().is_some_and(|r| !r.moving) {
             tracing::info!(by, "grader: no new look at the colours");
-            course.end(ReassessState::Undone);
+            // Nothing moved, so it is as after the run before.
+            course.run = None;
             return Ok(());
         }
         if course.before.is_empty() {

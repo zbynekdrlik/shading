@@ -262,6 +262,23 @@ pub(crate) fn relay_state(state: &AppState, id: &str) -> Option<RelayState> {
     view.state.clone().filter(|s| s.online)
 }
 
+/// What camera `id` reports, without the colours it lost ([`crate::keep`]): that they are gone is
+/// nobody's change, and neither is their return. What `written` asked for counts.
+pub(super) fn its_own(
+    state: &AppState,
+    id: &str,
+    relay: &RelayState,
+    written: &[GradeChange],
+) -> Values {
+    let values = Values::of(relay);
+    if !state.agg.keep().lost(id, relay) {
+        return values;
+    }
+    let mut keys = vec![KELVIN, TINT];
+    keys.extend(written.iter().map(|c| c.key.as_str()));
+    values.only(&keys)
+}
+
 /// Starts the task of every camera with a preview. A camera whose grader is off costs one look at
 /// its settings a second.
 pub fn start(state: &AppState) {
@@ -285,6 +302,7 @@ pub fn start(state: &AppState) {
 pub async fn tick(state: &AppState, cam: &CameraConfig, now: u64) {
     let grader = &state.grade;
     let id = cam.id.as_str();
+    reassess::ends(state);
     let settings = grader.store.camera(id);
     let asked = grader.live(id, |l| {
         l.asked_ms
@@ -333,12 +351,7 @@ pub async fn tick(state: &AppState, cam: &CameraConfig, now: u64) {
         // The camera's state may be older than a write under way: then it is asked the next time.
         let turn = grader.write_turn(id);
         let Ok(_turn) = turn.try_lock() else { return };
-        // Colours the camera lost are nobody's change, and neither is their return.
-        let reported = if state.agg.keep().lost(id, &relay) {
-            values.only(&[KELVIN, TINT])
-        } else {
-            values.clone()
-        };
+        let reported = its_own(state, id, &relay, &[]);
         let (foreign, moved) = grader.store.update(id, |c| {
             let before = c.known.now.clone();
             let foreign = if c.runs() {
@@ -538,12 +551,13 @@ pub(crate) async fn write(
         let kept = !not_applied_of(&request, &rs.not_applied).is_empty();
         // A value the camera kept against the step is no hand's.
         let own = |key: &str| kept && changes.iter().any(|c| c.key == key);
+        let reported = its_own(state, id, &rs, &changes);
         let mut foreign = grader.store.update(id, |c| {
             if event == GradeEvent::Step {
-                c.takes(&has, !own(SATURATION))
+                c.takes(&reported, !own(SATURATION))
             } else {
                 // A press is the last word itself.
-                c.known.foreign(&has);
+                c.known.foreign(&reported);
                 Vec::new()
             }
         });

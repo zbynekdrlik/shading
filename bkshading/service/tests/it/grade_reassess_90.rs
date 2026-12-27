@@ -416,6 +416,8 @@ async fn the_way_back_ends_with_the_automatic_and_with_the_service() {
             assert!(power.change(PowerState::Off, |_| ()).is_ok());
             stage.run(2).await;
             assert!(power.change(PowerState::On, |_| ()).is_ok());
+            // The cameras are asked again.
+            stage.run(1).await;
         }
         let at_rest = json!({ "state": "idle", "possible": true, "undo": false });
         assert_eq!(stage.reassess().await, at_rest, "{what}");
