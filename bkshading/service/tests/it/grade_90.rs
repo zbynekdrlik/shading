@@ -162,6 +162,7 @@ struct Sim {
     target: Target,
     watch: SkinWatch,
     memory: Memory,
+    place: Place,
     /// What the camera had from when on, the newest last.
     values: Vec<(u64, Values)>,
     delay: u64,
@@ -183,6 +184,7 @@ impl Sim {
             target: look.at(100),
             watch: SkinWatch::default(),
             memory: Memory::default(),
+            place: Place::Off,
             values: vec![(0, camera_values(kelvin, true))],
             delay: 700,
             noise: 0.006,
@@ -263,7 +265,7 @@ impl Sim {
             corrector: values.get(CODEC) == Some(1.0),
             values: &values,
             kelvin_range: (2500, 10_000),
-            place: Place::Off,
+            place: self.place,
             target: &target,
             white: None,
         });
@@ -1062,6 +1064,14 @@ impl Told {
 
     /// `seconds` in which the camera shows `view`; after every write the readings start again.
     fn run(&mut self, view: View, shown: bool, seconds: u64) {
+        self.go(
+            view,
+            if shown { Place::Unknown } else { Place::Off },
+            seconds,
+        );
+    }
+
+    fn go(&mut self, view: View, place: Place, seconds: u64) {
         for _ in 0..seconds {
             let again = self.wrote.is_some_and(|at| self.now - at < 4_000);
             let decision = self.memory.decide(&Input {
@@ -1075,7 +1085,7 @@ impl Told {
                 values: &self.values,
                 corrector: true,
                 kelvin_range: (2500, 10_000),
-                place: if shown { Place::Unknown } else { Place::Off },
+                place,
                 target: &self.target,
                 white: self.white,
             });
@@ -1263,4 +1273,147 @@ fn somebody_in_the_shadow_again_and_again_does_not_pull_the_saturation_to_and_fr
         let turns = ways.windows(2).filter(|w| w[0] != w[1]).count();
         assert!(turns <= 2, "{turn} s: {turns} turns, {lows:?}");
     }
+}
+
+// --- a camera that is shown for long (shading#129) ---
+
+/// CIE L*a*b* of a Rec.709 picture value (display gamma 2.4, D65).
+fn lab(rgb: [f64; 3]) -> [f64; 3] {
+    let l = rgb.map(|v| v.max(0.0).powf(2.4));
+    let row = |k: [f64; 3], white: f64| {
+        let t = k.iter().zip(l).map(|(k, v)| k * v).sum::<f64>() / white;
+        if t > 0.008856 {
+            t.cbrt()
+        } else {
+            7.787 * t + 16.0 / 116.0
+        }
+    };
+    let x = row([0.4124, 0.3576, 0.1805], 0.9505);
+    let y = row([0.2126, 0.7152, 0.0722], 1.0);
+    let z = row([0.0193, 0.1192, 0.9505], 1.089);
+    [116.0 * y - 16.0, 500.0 * (x - y), 200.0 * (y - z)]
+}
+
+fn in_program(kelvin: f64) -> Sim {
+    Sim {
+        place: Place::Program,
+        ..Sim::new(&warm(), kelvin)
+    }
+}
+
+#[test]
+fn a_camera_in_program_for_long_comes_into_the_look_and_then_keeps_still() {
+    for (kelvin_gain, wheel_gain) in CAMERAS {
+        let what = format!("{kelvin_gain} {wheel_gain}");
+        let mut sim = in_program(4500.0);
+        sim.camera = Camera {
+            kelvin_gain,
+            wheel_gain,
+        };
+        let scene = Scene {
+            light_mired: 20.0,
+            exposure: 0.85,
+            ..Scene::usual()
+        };
+        sim.run(&scene, HOUR);
+        sim.assert_in_look(&scene, &what);
+        assert!(!sim.seen.contains(&GradeStatus::NotHelping), "{what}");
+        let settled = sim.steps.len();
+        sim.run(&scene, HOUR);
+        assert!(sim.steps.len() - settled <= 3, "{what}: not quiet");
+        for key in [KELVIN, TINT, GAMMA_LUMA, LIFT_LUMA] {
+            assert!(sim.turns(key) <= 1, "{what}: {key} goes to and fro");
+        }
+    }
+}
+
+#[test]
+fn a_step_in_program_moves_one_thing_and_is_too_small_to_see() {
+    let skin = Scene::usual().skin_rgb();
+    let patches = [
+        skin,
+        skin.map(|v| v * 0.5),
+        [0.9; 3],
+        [0.5; 3],
+        [0.18; 3],
+        [0.04; 3],
+        [0.6, 0.15, 0.12],
+        [0.15, 0.45, 0.2],
+        [0.15, 0.2, 0.6],
+    ];
+    let stage = |key: &str| match key {
+        KELVIN | TINT => 0,
+        GAMMA_LUMA => 1,
+        LIFT_LUMA => 2,
+        SATURATION => 3,
+        CONTRAST => 4,
+        _ => 5,
+    };
+    let mut kinds = std::collections::BTreeSet::new();
+    for (exposure, black, kelvin) in [(0.75, 0.09, 7000.0), (1.3, 0.0, 4000.0)] {
+        let mut sim = in_program(kelvin);
+        let scene = Scene {
+            exposure,
+            black,
+            ..Scene::usual()
+        };
+        sim.run(&scene, HOUR);
+        for (step, before) in sim.steps.iter().zip(&sim.values) {
+            let after = before.1.with(&step.changes);
+            for p in patches {
+                let (a, b) = (
+                    lab(sim.camera.shows(p, &before.1)),
+                    lab(sim.camera.shows(p, &after)),
+                );
+                let size = a.iter().zip(b).map(|(a, b)| (a - b).powi(2)).sum::<f64>();
+                let size = size.sqrt();
+                assert!(size < 2.0, "{size} on {p:?}: {:?}", step.changes);
+            }
+            let first = stage(&step.changes[0].key);
+            assert!(step.changes.iter().all(|c| stage(&c.key) == first));
+            kinds.extend(step.changes.iter().map(|c| c.key.clone()));
+        }
+    }
+    for key in [KELVIN, GAMMA_LUMA, LIFT_LUMA, SATURATION, CONTRAST] {
+        assert!(kinds.contains(key), "{key} was never moved");
+    }
+}
+
+/// Below 3850 K one step of the kelvin would be seen. That must not keep the rest waiting.
+#[test]
+fn a_kelvin_that_cannot_move_in_program_does_not_hold_up_the_rest() {
+    let mut sim = in_program(3500.0);
+    let scene = Scene {
+        exposure: 0.75,
+        ..Scene::usual()
+    };
+    sim.run(&scene, HOUR);
+    assert_eq!(sim.has().get(KELVIN), Some(3500.0));
+    assert!(sim.has().get(GAMMA_LUMA).unwrap() > 0.02, "{:?}", sim.has());
+    let own = sim.target.corrector.get(CONTRAST).unwrap();
+    assert!(same(CONTRAST, own, sim.has().get(CONTRAST).unwrap()));
+}
+
+#[test]
+fn a_clock_set_back_does_not_stop_a_step_that_needs_no_reading() {
+    let back = |told: &mut Told, view: View, shown: Place, seconds: u64| {
+        told.go(view, shown, 45);
+        let count = told.steps.len();
+        assert!(count > 0);
+        told.now -= 3_600_000;
+        told.wrote = None;
+        told.go(view, shown, seconds);
+        assert!(told.steps.len() > count, "{view:?}");
+    };
+    let strong = reads(119.0, 0.67, 0.18);
+    let mut told = Told::new();
+    told.values.set(SATURATION, 2.0);
+    back(&mut told, strong, Place::Off, 10);
+    let mut told = Told::new();
+    told.values.set(SATURATION, 2.0);
+    back(&mut told, strong, Place::Program, 60);
+    let mut told = Told::new();
+    told.white = Some(Shift::default());
+    told.values.set(KELVIN, 10_000.0);
+    back(&mut told, View::Not(SkinStatus::NoFace), Place::Off, 10);
 }

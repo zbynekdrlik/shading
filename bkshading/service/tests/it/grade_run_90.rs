@@ -8,10 +8,10 @@ use std::sync::{Arc, Mutex};
 use bkshading::aggregator::Aggregator;
 use bkshading::chart::store::{CameraChart, Match};
 use bkshading::config::{CameraConfig, ServiceConfig};
-use bkshading::grade::look::Offset;
+use bkshading::grade::look::{live, Offset};
 use bkshading::grade::run::{apply, tick, Grader, RETRY_MS};
-use bkshading::grade::store::GradeStore;
-use bkshading::grade::values::{Values, KELVIN, TINT};
+use bkshading::grade::store::{CameraGrade, GradeStore};
+use bkshading::grade::values::{Values, GAMMA_LUMA, KELVIN, LIFT_LUMA, TINT};
 use bkshading::http::{router, AppState};
 use bkshading::layout::LayoutStore;
 use bkshading::power::ServicePower;
@@ -513,6 +513,9 @@ fn the_log_of_an_older_version_is_read() {
     let read = |word| serde_json::from_value::<GradeLogLine>(line(word)).unwrap();
     assert_eq!(read("paused").event, GradeEvent::Hand);
     assert_eq!(read("resumed").event, GradeEvent::Set);
+    let camera = json!({ "mode": "auto", "look": "live", "strength": 90 });
+    let camera: CameraGrade = serde_json::from_value(camera).unwrap();
+    assert_eq!((camera.strength, camera.saturation), (90, None));
 }
 
 /// The owner, 26.12.2026: "when I have it on auto, I want it on auto".
@@ -1398,6 +1401,97 @@ async fn a_saturation_set_by_hand_is_the_most_there_is_until_a_look_is_chosen() 
     rig.run(300).await;
     let own = knob(&rig);
     assert!((own - 1.14).abs() < 0.002, "{own}");
+}
+
+/// A camera with the skin, the brightness and the saturation (1.14) of "live", and automatic on.
+async fn at_its_own() -> Rig {
+    let mut rig = Rig::new(4700, true, TALLY, Grader::default()).await;
+    let look = live();
+    rig.skin = look.skin;
+    if let Some(c) = rig.relay.state.lock().unwrap().color.as_mut() {
+        c.gamma.as_mut().unwrap().luma = look.corrector.get(GAMMA_LUMA).unwrap();
+        c.lift.as_mut().unwrap().luma = look.corrector.get(LIFT_LUMA).unwrap();
+    }
+    turn_knob(&rig, 1.14).await;
+    rig.set(json!({ "mode": "auto", "look": "live" })).await;
+    rig
+}
+
+#[tokio::test]
+async fn a_hand_may_go_back_to_what_the_grader_wrote_last() {
+    let mut rig = at_its_own().await;
+    turn_knob(&rig, 1.12).await;
+    rig.run(300).await;
+    assert_eq!(knob(&rig), 1.14);
+    turn_knob(&rig, 1.0).await;
+    rig.run(60).await;
+    turn_knob(&rig, 1.14).await;
+    rig.run(300).await;
+    assert_eq!((knob(&rig), rig.hands().await), (1.14, 2));
+}
+
+#[tokio::test]
+async fn a_hand_on_the_saturation_counts_also_around_the_moment_it_is_switched_on() {
+    let mut rig = at_its_own().await;
+    turn_knob(&rig, 1.0).await;
+    rig.run(30).await;
+    // More than that hand's, while it was off.
+    rig.set(json!({ "mode": "off" })).await;
+    turn_knob(&rig, 1.1).await;
+    rig.set(json!({ "mode": "auto" })).await;
+    rig.run(300).await;
+    assert_eq!(knob(&rig), 1.1);
+    // While it still takes everything over.
+    rig.set(json!({ "mode": "off" })).await;
+    rig.set(json!({ "mode": "auto" })).await;
+    rig.run(3).await;
+    turn_knob(&rig, 1.02).await;
+    rig.run(300).await;
+    assert_eq!(knob(&rig), 1.02);
+}
+
+#[tokio::test]
+async fn a_hand_seen_in_the_answer_to_an_own_step_is_a_hand() {
+    let mut rig = at_its_own().await;
+    while rig.relay.written() < 1 {
+        rig.run(1).await;
+    }
+    let camera = rig.relay.state.clone();
+    *rig.relay.during.lock().unwrap() = Some(Box::new(move || {
+        camera.lock().unwrap().color.as_mut().unwrap().saturation = Some(1.0);
+    }));
+    let count = rig.relay.written();
+    while rig.relay.written() == count {
+        rig.run(1).await;
+    }
+    assert_eq!((knob(&rig), rig.hands().await), (1.0, 1));
+}
+
+#[tokio::test]
+async fn another_strength_a_saved_look_and_a_stop_forget_the_saturation_of_a_hand() {
+    let mut rig = at_its_own().await;
+    rig.run(120).await;
+    let most = |rig: &Rig| rig.state.grade.store.camera("cam1").saturation;
+    for (what, to) in [("strength", 1.0), ("look", 1.02), ("stop", 1.04)] {
+        turn_knob(&rig, to).await;
+        rig.run(2).await;
+        assert_eq!(most(&rig), Some(to), "{what}");
+        match what {
+            "strength" => rig.set(json!({ "strength": 90 })).await,
+            "look" => {
+                rig.now = wall_clock_ms() - 8_000;
+                rig.watched(7).await;
+                let body = json!({ "camera": "cam1" });
+                let (status, v) = rig.call("PUT", "/api/looks/A", body).await;
+                assert!(status == 200 && v.get("error").is_none(), "{v}");
+            }
+            _ => {
+                let v = rig.press("stop", false).await;
+                assert!(v.get("error").is_none(), "{v}");
+            }
+        }
+        assert_eq!(most(&rig), None, "{what}");
+    }
 }
 
 /// Runs `seconds` one by one and says in which of them the camera was written to.
