@@ -1399,3 +1399,94 @@ async fn a_saturation_set_by_hand_is_the_most_there_is_until_a_look_is_chosen() 
     let own = knob(&rig);
     assert!((own - 1.14).abs() < 0.002, "{own}");
 }
+
+/// Runs `seconds` one by one and says in which of them the camera was written to.
+async fn seconds_with_a_write(rig: &mut Rig, seconds: u64) -> Vec<u64> {
+    let mut out = Vec::new();
+    for second in 1..=seconds {
+        let count = rig.relay.written();
+        rig.run(1).await;
+        rig.poll().await;
+        if rig.relay.written() > count {
+            out.push(second);
+        }
+    }
+    out
+}
+
+/// The owner, 27.12.2026: a camera that is in program for long may be corrected once in a while.
+#[tokio::test]
+async fn in_program_it_corrects_only_now_and_then_a_little() {
+    let strong_in_the_dark = SkinReading {
+        brightness: 0.18,
+        ..skin(119.0, 0.44)
+    };
+    for (what, seen, pgm, pvw) in [
+        ("a wrong white", skin(112.0, 0.10), 1, 2),
+        ("a strong skin", strong_in_the_dark, 1, 2),
+        ("in preview", strong_in_the_dark, 2, 1),
+    ] {
+        let mut rig = Rig::new(4500, true, TALLY, Grader::default()).await;
+        turn_knob(&rig, 1.359).await;
+        rig.state.agg.set_tally(Some(TallyState {
+            pgm,
+            pvw,
+            obs_connected: true,
+        }));
+        rig.set(json!({ "mode": "auto" })).await;
+        rig.skin = seen;
+        let writes = seconds_with_a_write(&mut rig, 300).await;
+        assert!(writes[0] > 30, "{what}: {writes:?}");
+        // Each correction: at most ten steps, one a second, then half a minute of quiet.
+        let mut corrections = vec![vec![writes[0]]];
+        for pair in writes.windows(2) {
+            if pair[1] - pair[0] > 1 {
+                assert!(pair[1] - pair[0] >= 30, "{what}: {writes:?}");
+                corrections.push(Vec::new());
+            }
+            corrections.last_mut().unwrap().push(pair[1]);
+        }
+        assert!(corrections.len() > 1, "{what}: {writes:?}");
+        assert!(corrections.iter().all(|c| c.len() <= 10), "{writes:?}");
+        assert_eq!(rig.hands().await, 0, "{what}");
+        for c in rig.report().await.log.iter().flat_map(|l| &l.changes) {
+            let (size, most) = match c.key.as_str() {
+                "kelvin" => ((1e6 / c.to - 1e6 / c.from).abs(), 3.4),
+                "tint" => ((c.to - c.from).abs(), 2.0),
+                "saturation" => ((c.to - c.from).abs(), 0.015),
+                "gamma.luma" => ((c.to - c.from).abs(), 0.008),
+                "contrast.adjust" => ((c.to - c.from).abs(), 0.01),
+                _ => ((c.to - c.from).abs(), 0.004),
+            };
+            assert!(size <= most + 1e-9, "{what}: {c:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_cut_stops_the_correction_in_program_and_the_wait_begins_again() {
+    let mut rig = Rig::new(4800, true, TALLY, Grader::default()).await;
+    turn_knob(&rig, 1.359).await;
+    rig.in_program(1);
+    rig.set(json!({ "mode": "auto" })).await;
+    rig.skin = SkinReading {
+        brightness: 0.18,
+        ..skin(119.0, 0.44)
+    };
+    let writes = seconds_with_a_write(&mut rig, 35).await;
+    assert!((1..10).contains(&writes.len()), "{writes:?}");
+    // From program into preview, and back.
+    for (pgm, pvw) in [(2, 1), (1, 2)] {
+        rig.state.agg.set_tally(Some(TallyState {
+            pgm,
+            pvw,
+            obs_connected: true,
+        }));
+        let writes = seconds_with_a_write(&mut rig, 34).await;
+        assert!(writes[0] > 30, "{writes:?}");
+    }
+    // Nobody knows where it is.
+    rig.in_program(0);
+    let writes = seconds_with_a_write(&mut rig, 120).await;
+    assert!(writes.is_empty(), "{writes:?}");
+}
