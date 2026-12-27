@@ -292,6 +292,21 @@ fn no_light_on_the_pulpit_stays_darker_and_the_panel_says_that_light_is_missing(
     rig.assert_smooth(REST);
 }
 
+/// On air at 12:31 on 27.12.2026: a ride had ended half way, the face stayed at 0.34 with the wheel at
+/// 0.13, and what was left to do was too little to start again.
+#[test]
+fn in_the_dark_after_half_a_ride_it_starts_again_and_lifts_the_face() {
+    let mut rig = Rig::new(0.13);
+    let dark = 0.34 - answer::FACE_PER_GAMMA * (0.13 - REST);
+    rig.run(20.0, |_| face(dark));
+    rig.print("in the dark after half a ride");
+    assert!(rig.first_after(0.0).is_some_and(|t| t <= 1.5));
+    assert!(rig.wheel() > 0.19, "{}", rig.wheel());
+    let seen = rig.lines.last().unwrap().seen.unwrap();
+    assert!(seen > 0.39, "{seen}");
+    rig.assert_smooth(0.13);
+}
+
 /// The background beside a head that moved away from its box is no dark face.
 #[test]
 fn a_reading_too_dark_for_a_face_counts_for_nothing() {
