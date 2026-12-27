@@ -205,7 +205,7 @@ impl Rig {
     /// With a second camera that has a relay, at `address`, and a preview.
     async fn beside(address: &str, kelvin: i64) -> Rig {
         let second = format!("{address}\"\nndi_preview = \"Y");
-        Rig::build(&second, kelvin, true, "", Grader::default()).await
+        Rig::build(&second, kelvin, true, TALLY, Grader::default()).await
     }
 
     async fn build(second: &str, kelvin: i64, raw: bool, extra: &str, grader: Grader) -> Rig {
@@ -250,7 +250,7 @@ impl Rig {
                 .await
                 .unwrap()
         });
-        Rig {
+        let rig = Rig {
             addr,
             state,
             cam: config.cameras[0].clone(),
@@ -265,7 +265,10 @@ impl Rig {
                 brightness: 0.58,
             },
             _dir: dir,
-        }
+        };
+        // Another camera is on air.
+        rig.in_program(3);
+        rig
     }
 
     async fn call(&self, method: &str, path: &str, body: Value) -> (u16, Value) {
@@ -426,9 +429,9 @@ fn error(word: &str) -> Value {
 
 #[tokio::test]
 async fn automatic_writes_small_steps_of_white_balance_and_the_corrector_and_logs_them() {
-    let mut rig = Rig::new(4500, true, "", Grader::default()).await;
+    let mut rig = Rig::new(4500, true, TALLY, Grader::default()).await;
     rig.set(json!({ "mode": "auto" })).await;
-    rig.run(60).await;
+    rig.run(30).await;
     let writes = rig.relay.writes.lock().unwrap().clone();
     assert!((2..=6).contains(&writes.len()), "{writes:?}");
     for w in &writes {
@@ -441,9 +444,8 @@ async fn automatic_writes_small_steps_of_white_balance_and_the_corrector_and_log
     }
     let first = writes[0]["kelvin"].as_i64().unwrap();
     assert!((4550..=4600).contains(&first), "{first}");
-    // With no tally the camera counts as on air, and the panel says that nobody knows.
     let report = rig.report().await;
-    assert!(report.on_air.is_none() && report.corrector == Some(true));
+    assert!(report.on_air == Some(false) && report.corrector == Some(true));
     let faces = bkshading::grade::run::report(&rig.state, "cam1", rig.now).faces;
     assert_eq!(faces, Some(FaceSource::Own));
     assert_eq!(report.status, GradeStatus::Correcting);
@@ -455,7 +457,7 @@ async fn automatic_writes_small_steps_of_white_balance_and_the_corrector_and_log
     assert_eq!(steps.len(), writes.len());
     assert!(steps
         .iter()
-        .all(|l| l.on_air.is_none() && !l.changes.is_empty()));
+        .all(|l| l.on_air == Some(false) && !l.changes.is_empty()));
     let badges = rig.call("GET", "/api/grade", Value::Null).await.1;
     assert_eq!(
         badges["cameras"],
@@ -464,15 +466,15 @@ async fn automatic_writes_small_steps_of_white_balance_and_the_corrector_and_log
 }
 
 #[tokio::test]
-async fn off_air_it_goes_there_in_one_step() {
+async fn off_air_it_goes_there_in_small_steps() {
     let mut rig = Rig::new(4500, true, TALLY, Grader::default()).await;
     rig.in_program(2);
     rig.set(json!({ "mode": "auto" })).await;
     rig.run(14).await;
     let writes = rig.relay.writes.lock().unwrap().clone();
     assert!(!writes.is_empty());
-    assert!(writes[0]["kelvin"].as_i64().unwrap() > 4800);
-    assert_eq!(writes[0]["color"]["saturation"], 1.1);
+    assert_eq!(writes[0]["kelvin"], 4600);
+    assert_eq!(writes[0]["color"]["saturation"], 1.015);
 }
 
 /// shading#100: the camera was switched off and on. Its neutral corrector is no change by hand.
@@ -721,6 +723,7 @@ async fn a_write_of_an_old_reading_does_not_undo_a_change_at_the_camera() {
 #[tokio::test]
 async fn a_change_made_right_before_it_was_switched_on_is_no_hand() {
     let mut rig = Rig::new(4500, true, TALLY, Grader::default()).await;
+    rig.in_program(1);
     // At the camera's body; the service's view still shows the old value.
     rig.relay.state.lock().unwrap().params.kelvin = Some(5000);
     rig.set(json!({ "mode": "auto" })).await;
@@ -738,7 +741,7 @@ async fn a_change_made_right_before_it_was_switched_on_is_no_hand() {
 
 #[tokio::test]
 async fn it_goes_on_after_a_recalled_preset() {
-    let mut rig = Rig::new(4500, true, "", Grader::default()).await;
+    let mut rig = Rig::new(4500, true, TALLY, Grader::default()).await;
     let saved = rig.call("PUT", "/api/presets/A", Value::Null).await;
     assert_eq!(saved.0, 200, "{saved:?}");
     rig.set(json!({ "mode": "auto" })).await;
@@ -756,7 +759,7 @@ async fn it_goes_on_after_a_recalled_preset() {
 async fn a_restart_knows_its_own_write_and_sees_a_hand_from_the_time_it_was_down() {
     let dir = tempfile::tempdir().unwrap();
     let open = || Grader::new(GradeStore::open(Some(dir.path().join("grade.json"))));
-    let mut rig = Rig::new(4500, true, "", open()).await;
+    let mut rig = Rig::new(4500, true, TALLY, open()).await;
     rig.set(json!({ "mode": "auto" })).await;
     rig.run(30).await;
     let count = rig.relay.written();
@@ -764,7 +767,7 @@ async fn a_restart_knows_its_own_write_and_sees_a_hand_from_the_time_it_was_down
 
     rig.state.grade = open();
     rig.state.previews.skin().restart("cam1", rig.now);
-    rig.run(12).await;
+    rig.run(5).await;
     assert_eq!(rig.relay.written(), count, "a calm time comes first");
     rig.run(30).await;
     assert!(rig.relay.written() > count);
@@ -975,7 +978,7 @@ async fn undo_gives_every_old_value_back_also_when_the_last_reading_is_old() {
 
 #[tokio::test]
 async fn a_failed_write_is_said_and_tried_again_only_after_a_while() {
-    let mut rig = Rig::new(4500, true, "", Grader::default()).await;
+    let mut rig = Rig::new(4500, true, TALLY, Grader::default()).await;
     *rig.relay.broken.lock().unwrap() = true;
     rig.set(json!({ "mode": "auto" })).await;
     rig.run(40).await;
@@ -991,7 +994,7 @@ async fn a_failed_write_is_said_and_tried_again_only_after_a_while() {
 
 #[tokio::test]
 async fn pictures_are_wanted_only_for_an_automatic_camera_and_not_with_the_service_off() {
-    let mut rig = Rig::new(4500, true, "", Grader::default()).await;
+    let mut rig = Rig::new(4500, true, TALLY, Grader::default()).await;
     let previews = rig.state.previews.clone();
     let wants = |now: u64| (previews.demand("cam1", now), previews.demand("cam2", now));
     let nobody = (Demand::Nobody, Demand::Nobody);
@@ -1157,7 +1160,7 @@ async fn the_routes_refuse_with_a_word() {
 #[tokio::test]
 async fn a_look_saved_on_a_matched_camera_is_without_its_own_part() {
     for raw in [true, false] {
-        let mut rig = Rig::new(4500, raw, "", Grader::default()).await;
+        let mut rig = Rig::new(4500, raw, TALLY, Grader::default()).await;
         let mut offset = Offset::between(&camera_values(4500), &camera_values(4000)).unwrap();
         offset.wheels.set("gain.red", 0.05);
         offset.saturation = 1.2;
@@ -1268,7 +1271,7 @@ async fn off_counts_even_when_the_file_cannot_be_written() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("grade.json");
     let grader = Grader::new(GradeStore::open(Some(path.clone())));
-    let mut rig = Rig::new(4500, true, "", grader).await;
+    let mut rig = Rig::new(4500, true, TALLY, grader).await;
     rig.set(json!({ "mode": "auto" })).await;
     rig.run(30).await;
     std::fs::remove_file(&path).unwrap();
@@ -1327,10 +1330,14 @@ async fn it_takes_a_strong_colour_back_each_second_and_only_off_program() {
         ..skin(119.0, 0.44)
     };
     // Program 0 is a scene that is not one camera: this one may be in it.
-    for program in [1, 0] {
-        rig.in_program(program);
+    for (pgm, pvw) in [(1, 2), (0, 0), (2, 1)] {
+        rig.state.agg.set_tally(Some(TallyState {
+            pgm,
+            pvw,
+            obs_connected: true,
+        }));
         rig.run(600).await;
-        assert_eq!(rig.relay.written(), 0, "program {program}");
+        assert_eq!(rig.relay.written(), 0, "program {pgm}, preview {pvw}");
     }
     rig.in_program(2);
     for _ in 0..34 {
