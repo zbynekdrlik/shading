@@ -454,7 +454,7 @@ async fn main() -> Result<()> {
                 state.agg.power().clone(),
             ));
         }
-        None => tracing::info!("venue: always live (no [venue] live_url in the config)"),
+        None => tracing::info!("venue: no [venue] live_url in the config, the automatic holds cameras in program and preview"),
     }
     bkshading::grade::run::start(&state);
     bkshading::keep::start(

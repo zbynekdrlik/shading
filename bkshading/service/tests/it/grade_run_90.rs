@@ -1676,7 +1676,9 @@ async fn a_restart_of_the_service_while_live_changes_nothing() {
 
 #[tokio::test]
 async fn a_hand_while_live_simply_stays_and_the_automatic_starts_from_it() {
-    while_live(async |show, place| {
+    for (place, pgm, pvw) in PLACES {
+        let mut show = Show::open(pgm, pvw).await;
+        show.run(20).await;
         let camera = |show: &Show| {
             let s = show.rig.relay.state.lock().unwrap();
             (s.params.kelvin, s.params.tint, s.color)
@@ -1689,21 +1691,17 @@ async fn a_hand_while_live_simply_stays_and_the_automatic_starts_from_it() {
             c.contrast.as_mut().unwrap().adjust = 1.1;
             c.lift.as_mut().unwrap().luma = -0.02;
         }
-        let set = camera(show);
-        show.run(120).await;
-        assert_eq!(camera(show), set, "{place}");
-        // It is the beginning, not something to leap away from.
+        let set = camera(&show);
+        assert_eq!(show.run(120).await, 0, "{place}");
+        assert_eq!(camera(&show), set, "{place}");
         let from = show.log().len();
         show.live_ends(place).await;
         let log = show.log();
-        let kelvin = log[from..].iter().flat_map(|l| &l.changes);
-        let first = kelvin.clone().find(|c| c.key == "kelvin").unwrap();
+        let mut steps = log[from..].iter().flat_map(|l| &l.changes);
+        let first = steps.find(|c| c.key == "kelvin").unwrap();
         assert_eq!(first.from, 5600.0, "{place}");
         assert_eq!(knob(&show.rig), 0.95, "{place}: a hand's saturation");
-        show.companion_says(Some("1")).await;
-        show.rig.relay.writes.lock().unwrap().clear();
-    })
-    .await;
+    }
 }
 
 #[tokio::test]

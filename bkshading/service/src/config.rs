@@ -39,7 +39,7 @@ pub struct ServiceConfig {
     #[serde(default)]
     pub tally: TallyConfig,
     /// Whether the venue is live (the optional `[venue]` table, shading#129): `live_url` = where
-    /// Companion gives its variable `live`; absent or empty = always live.
+    /// Companion gives its variable `live`; absent or empty = nobody says it.
     #[serde(default)]
     pub venue: VenueConfig,
     /// The service's own HTTPS (shading#41, the #1414 standard): the optional `[tls]` table.

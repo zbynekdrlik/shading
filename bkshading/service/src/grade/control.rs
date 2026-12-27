@@ -2,8 +2,7 @@
 //!
 //! The order is a colourist's: white balance, brightness of the face, black level, saturation,
 //! contrast, the tint of shadows and highlights; the skin is read again after every step, so it is
-//! also the last check. A camera in program or preview gets only the short corrections of [`window`];
-//! any other one goes there in small steps.
+//! also the last check. While the colours are locked it only measures; else it goes there in small steps.
 //!
 //! The camera's answer to the corrector was measured on one camera ([`answer`]). Another one, or
 //! another LUT, may differ, so every step goes only a part of the way, is small, and is followed by
@@ -12,10 +11,10 @@
 
 mod aim;
 pub mod answer;
-mod saturation;
 
 use std::collections::VecDeque;
 
+use bkshading_proto::color::SATURATION_RANGE;
 use bkshading_proto::grade::{GradeAdvice, GradeChange, GradeStatus, Picture};
 use bkshading_proto::mapping::TINT_RANGE;
 use bkshading_proto::skin::{SkinColor, SkinReading, SkinStatus};
@@ -29,7 +28,6 @@ use super::values::{
     SATURATION, TINT,
 };
 use super::white::Shift;
-use super::window::{self, Place, Window};
 use crate::skin::propose::{coloured_light, moved, whole_way, KELVIN_STEP, PER_MIRED, PER_TINT};
 use crate::skin::watch::View;
 
@@ -67,17 +65,17 @@ pub const GAMMA_LIMIT: f64 = 0.25;
 pub const LIFT_LIMIT: f64 = 0.03;
 
 /// The largest single step.
-pub(super) struct Reach {
-    pub kelvin: f64,
-    pub mired: f64,
-    pub tint: f64,
-    pub gamma: f64,
-    pub lift: f64,
-    pub saturation: f64,
-    pub contrast: f64,
-    pub pivot: f64,
+struct Reach {
+    kelvin: f64,
+    mired: f64,
+    tint: f64,
+    gamma: f64,
+    lift: f64,
+    saturation: f64,
+    contrast: f64,
+    pivot: f64,
     /// Any other value of the corrector.
-    pub other: f64,
+    other: f64,
 }
 
 impl Reach {
@@ -101,8 +99,7 @@ const WHOLE: Reach = Reach {
     other: f64::INFINITY,
 };
 
-/// A step of the automatic. A camera that is shown gets none but those of [`window`]. Any other one
-/// can be cut to a second later, so the steps are small.
+/// A step of the automatic: the camera can be cut to a second later, so the steps are small.
 const STEP: Reach = Reach {
     kelvin: 100.0,
     mired: f64::INFINITY,
@@ -163,8 +160,8 @@ pub struct Input<'a> {
     /// The corrector acts on the picture.
     pub corrector: bool,
     pub kelvin_range: (i64, i64),
-    /// Where the camera is: one that is shown is measured, and corrected only as [`window`] says.
-    pub place: Place,
+    /// The colours are locked: only measure (shading#129).
+    pub hold: bool,
     pub target: &'a Target,
     /// The white all cameras on automatic have together, as a shift from the look's own; `None` =
     /// this camera's white follows its own picture.
@@ -276,17 +273,8 @@ pub struct Memory {
     black: Option<f64>,
     /// The white this camera's skin asks for, at the last look.
     wish: Option<Shift>,
-    /// The saturation goes no higher: the skin was much too strong (shading#129).
-    limit: Option<f64>,
-    /// Since when the skin is much too strong, too dark to read, or good.
-    strong_since: Option<u64>,
-    unreadable_since: Option<u64>,
-    good_since: Option<u64>,
-    /// Under a limit: the skin has not been good since the last time it was.
-    in_shadow: bool,
     /// See [`Memory::follow`].
     proposes: bool,
-    window: Window,
     hand: Option<f64>,
 }
 
@@ -396,30 +384,6 @@ impl Expected {
 }
 
 impl Memory {
-    /// The camera was not looked at for a while.
-    pub fn unsettle(&mut self) {
-        self.another();
-        self.strong_since = None;
-        self.unreadable_since = None;
-        self.good_since = None;
-        self.window = Window::default();
-    }
-
-    /// Somebody made `changes` at the camera: everything is measured afresh. Only a hand on the
-    /// saturation takes its limit away.
-    pub fn by_hand(&mut self, changes: &[GradeChange]) {
-        let turned = changes.iter().any(|c| c.key == SATURATION);
-        *self = Memory {
-            limit: self.limit.filter(|_| !turned),
-            ..Memory::default()
-        };
-    }
-
-    /// The highest saturation the skin allows now; `None` = the look's own.
-    pub fn limit(&self) -> Option<f64> {
-        self.limit
-    }
-
     /// How the next decisions are used: written by the `automatic`, or shown to a person who writes
     /// them in one press. `hand` = the saturation somebody set by hand, which is the most there is.
     pub fn follow(&mut self, automatic: bool, hand: Option<f64>) {
@@ -427,8 +391,8 @@ impl Memory {
         self.hand = hand;
     }
 
-    /// The light or the person may be another one.
-    fn another(&mut self) {
+    /// The light or the person may be another one, or the camera was not looked at for a while.
+    pub fn unsettle(&mut self) {
         self.before = self.anchor.take().map(Expected::same).or(self.before);
         self.calm_since = None;
         self.stages = Default::default();
@@ -436,14 +400,12 @@ impl Memory {
 
     /// The look, its strength or a hand moved the goal: the light is the same.
     pub fn retarget(&mut self) {
-        self.window = Window::default();
         self.stages = Default::default();
     }
 
     /// The step of the last decision went to the camera.
     pub fn wrote(&mut self, now_ms: u64) {
         self.last_step = Some(now_ms);
-        self.window.wrote();
         if let Some(to) = self.leads_to.take() {
             self.before = Some(to.now);
             self.others = to.others;
@@ -463,7 +425,7 @@ impl Memory {
             .anchor
             .is_some_and(|a| Expected::same(a).jumped(reading))
         {
-            self.another();
+            self.unsettle();
         }
         let part = if self.anchor.is_some() { FOLLOW } else { 1.0 };
         let before = self.before.take().filter(|_| self.anchor.is_none());
@@ -523,33 +485,14 @@ impl Memory {
         }
     }
 
-    /// The next step of the correction under way on a camera that is shown.
-    fn next_in_window(&mut self, i: &Input) -> Option<Decision> {
-        let next = self.window.next(i.values)?;
-        if self.paced(i) {
-            return Some(hold(GradeStatus::Correcting, None));
-        }
-        self.credits.extend(next.credit);
-        self.lead_on(&next.changes);
-        Some(Decision {
-            status: GradeStatus::Correcting,
-            changes: next.changes,
-            advice: None,
-        })
-    }
-
-    /// The next step of what needs no reading of the skin.
-    fn without_reading(&mut self, i: &Input, open: bool) -> Option<Decision> {
-        if i.place == Place::Off {
-            // The common white needs no face: a camera that sees nobody has it too.
-            return self
-                .down_to_limit(i)
-                .or_else(|| self.common_white(i.white?, i));
-        }
-        if let Some(down) = self.above_limit(i).filter(|_| open) {
-            self.window.begin(vec![down], None);
-        }
-        self.next_in_window(i)
+    /// The saturation the look asks for, or less when somebody set less by hand. A darker picture is a
+    /// stronger one, so there it is less; for a brighter one it is not raised, a face in the shadow
+    /// turned red by that (shading#129).
+    fn wanted_saturation(&self, i: &Input) -> Option<f64> {
+        let (lo, hi) = SATURATION_RANGE;
+        let own = i.target.corrector.get(SATURATION)?;
+        let dark = rounded(own / paled(i).max(1.0));
+        Some(dark.min(self.hand.unwrap_or(hi)).clamp(lo, hi))
     }
 
     /// What it says when nothing has to change.
@@ -572,12 +515,11 @@ impl Memory {
         self.wish = None;
         // A clock that stepped back starts the times again.
         self.last_step = self.last_step.map(|at| at.min(i.now_ms));
-        self.window.at(i.place, i.now_ms);
-        self.watch_strength(i);
-        let shown = i.place != Place::Off;
-        let open = shown && self.window.open(self.last_step, i.now_ms);
-        if let Some(step) = self.without_reading(i, open) {
-            return step;
+        // The common white needs no face: a camera that sees nobody has it too.
+        if let Some(white) = i.white.filter(|_| !i.hold) {
+            if let Some(step) = self.common_white(white, i) {
+                return step;
+            }
         }
         let reading = match i.view {
             View::Steady(r) => r,
@@ -588,7 +530,7 @@ impl Memory {
                 if why == SkinStatus::Measuring && own {
                     return hold(GradeStatus::Correcting, None);
                 }
-                self.another();
+                self.unsettle();
                 let advice = match why {
                     SkinStatus::TooDark => Some(GradeAdvice::MoreLight),
                     SkinStatus::Overexposed => Some(GradeAdvice::LessLight),
@@ -598,11 +540,11 @@ impl Memory {
             }
         };
         if coloured_light(&reading.color) {
-            self.another();
+            self.unsettle();
             return hold(GradeStatus::ColouredLight, None);
         }
         if reading.brightness < DARK_FACE {
-            self.another();
+            self.unsettle();
             return hold(GradeStatus::TooDark, Some(GradeAdvice::MoreLight));
         }
         let advice = advice(&reading, i);
@@ -613,17 +555,6 @@ impl Memory {
         }
         if i.values.get(KELVIN).is_none() || i.values.get(TINT).is_none() {
             return hold(GradeStatus::NoWhiteBalance, advice);
-        }
-        // More than the look's own goes back in steps that need no reading in between.
-        let knob = i.values.get(SATURATION).filter(|_| i.corrector);
-        let most = self.own_saturation(i).filter(|_| !self.proposes);
-        if let Some((_, most)) = knob.zip(most).filter(|(now, most)| now > most) {
-            self.limit = Some(self.limit.map_or(most, |limit| limit.min(most)));
-            if !shown {
-                if let Some(step) = self.down_to_limit(i) {
-                    return step;
-                }
-            }
         }
         let seen = self.seen(&reading, i);
         let mut moves = Vec::new();
@@ -639,32 +570,21 @@ impl Memory {
         if i.corrector {
             moves.push(self.face(&seen.reading, i));
             moves.push(self.deep(seen.black, i));
-            self.ease_limit(i);
-            let most = self.most_saturation(i);
-            moves.extend(look_values(i, most, self.reach(i)));
+            let most = self.wanted_saturation(i);
+            moves.extend(look_values(i, most, self.reach()));
         }
         let limited = moves.iter().any(|m| m.limited);
         let mut changes = Vec::new();
         for m in moves.into_iter().filter(|m| !m.changes.is_empty()) {
             self.credits.extend(m.credit);
             changes.extend(m.changes);
-            // One thing at a time, the first in the order.
-            if shown {
-                break;
-            }
         }
         if changes.is_empty() {
             return hold(self.nothing(&reading, i, limited), advice);
         }
-        if shown {
-            let credit = self.credits.pop();
-            let step = if open {
-                self.window.begin(changes, credit);
-                self.next_in_window(i)
-            } else {
-                None
-            };
-            return step.unwrap_or(hold(GradeStatus::Measuring, advice));
+        if i.hold {
+            self.credits.clear();
+            return hold(GradeStatus::Locked, advice);
         }
         if self.paced(i) {
             self.credits.clear();
@@ -693,23 +613,11 @@ impl Memory {
             .is_some_and(|at| i.now_ms.saturating_sub(at) < PACE_MS)
     }
 
-    fn reach(&self, i: &Input) -> &'static Reach {
+    fn reach(&self) -> &'static Reach {
         if self.proposes {
             &WHOLE
-        } else if i.place != Place::Off {
-            &window::WHOLE
         } else {
             &STEP
-        }
-    }
-
-    /// `to` in the camera's steps, or `kelvin` again when a shown camera cannot take any of them.
-    fn kelvin_to(&self, kelvin: f64, to: f64, most: f64, i: &Input) -> f64 {
-        let to = whole_kelvin(kelvin, to, most);
-        if i.place == Place::Off || window::kelvin_moves(kelvin, to) {
-            to
-        } else {
-            kelvin
         }
     }
 
@@ -753,7 +661,7 @@ impl Memory {
         let (Some(kelvin), Some(tint)) = (i.values.get(KELVIN), i.values.get(TINT)) else {
             return Vec::new();
         };
-        let reach = self.reach(i);
+        let reach = self.reach();
         let most = reach.mired_from(kelvin);
         let (mired, own_tint) = (1e6 / kelvin, i.target.balance.tint as f64);
         let goal = 1e6 / i.target.balance.kelvin as f64 + white.mired;
@@ -761,7 +669,7 @@ impl Memory {
         // Rounded first, so that every camera of one look ends at the same number.
         let goal = 1e6 / whole_kelvin(kelvin, 1e6 / goal, f64::INFINITY);
         let to = mired + (goal - mired).clamp(-most, most);
-        let to_kelvin = self.kelvin_to(kelvin, 1e6 / to, most, i);
+        let to_kelvin = whole_kelvin(kelvin, 1e6 / to, most);
         let to_tint = (own_tint + white.tint)
             .round()
             .clamp(TINT_RANGE.0 as f64, TINT_RANGE.1 as f64);
@@ -823,7 +731,7 @@ impl Memory {
         if !self.stages[WB].wants(error, &COLOR_BAND, i.now_ms) {
             return Move::default();
         }
-        let reach = self.reach(i);
+        let reach = self.reach();
         let most = reach.mired_from(kelvin);
         let whole = whole_way(&reading.color, &aim);
         let part = (whole.0 * WB_PART, whole.1 * WB_PART);
@@ -852,7 +760,7 @@ impl Memory {
             ),
             reach.tint,
         );
-        let to_kelvin = self.kelvin_to(kelvin, 1e6 / mired.to, most, i);
+        let to_kelvin = whole_kelvin(kelvin, 1e6 / mired.to, most);
         let to_tint = Within {
             to: to_tint.to.round(),
             ..to_tint
@@ -874,8 +782,6 @@ impl Memory {
         {
             out.changes.clear();
         }
-        // Too warm for the smallest step that does not show.
-        out.limited |= out.changes.is_empty() && error > COLOR_BAND.start;
         // The part of the whole way this step makes, both in the size of their effect.
         let length = |per: (f64, f64)| per.0.hypot(per.1);
         let size = |m: f64, t: f64| (m * length(PER_MIRED)).hypot(t * length(PER_TINT));
@@ -901,7 +807,7 @@ impl Memory {
 
     /// A stage that moves one luma wheel against one measured level.
     fn level(&mut self, i: &Input, stage: usize, key: &str, error: f64) -> Move {
-        let r = self.reach(i);
+        let r = self.reach();
         let (band, gain, limit, reach) = if stage == FACE {
             (&FACE_BAND, answer::FACE_PER_GAMMA, GAMMA_LIMIT, r.gamma)
         } else {
@@ -959,7 +865,7 @@ fn within(now: f64, wanted: f64, range: (f64, f64), reach: f64) -> Within {
 }
 
 /// `to` in the camera's steps of kelvin, not further than `reach` mireds from `from`.
-pub(super) fn whole_kelvin(from: f64, to: f64, reach: f64) -> f64 {
+fn whole_kelvin(from: f64, to: f64, reach: f64) -> f64 {
     let step = KELVIN_STEP as f64;
     let mut kelvin = (to / step).round() * step;
     while (1e6 / kelvin - 1e6 / from).abs() > reach + 1e-9 {

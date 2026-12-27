@@ -131,7 +131,7 @@ test("a proposal says what it changes and why, one press writes it, undo gives i
   gate.assertClean();
 });
 
-test("automatic goes in small steps in program, also with the panel closed, a hand does not stop it, and one press puts the look back, console clean (shading#90)", async ({ page, request }, info) => {
+test("automatic writes nothing in program and goes in small steps else, also with the panel closed, a hand does not stop it, and one press puts the look back, console clean (shading#90)", async ({ page, request }, info) => {
   const gate = consoleGate(page);
   await page.setViewportSize({ width: 1600, height: 1100 });
   await ready(request, { kelvin: 4100 });
@@ -140,9 +140,12 @@ test("automatic goes in small steps in program, also with the panel closed, a ha
   await open(page, "auto");
   await expect(button(page, "cam1")).toHaveText("Auto");
   const count = async () => (await sentTo(request)).length;
+  await status(page, "locked");
+  await expect(role(page, "grade-headline")).toHaveText("Farby sú zamknuté.");
+  expect(await count()).toBe(0);
+  await program(request, 2);
   await expect.poll(count, { timeout: 60000 }).toBeGreaterThan(0);
   await expect(role(page, "grade-why")).toContainText("Idem po malých krokoch");
-  await expect(role(page, "grade-log")).toContainText("(v programe)");
   await page.screenshot({ path: info.outputPath("grade-auto.png") });
 
   // Nobody watches any more: the preview's viewers time out after 10 seconds.
@@ -156,7 +159,7 @@ test("automatic goes in small steps in program, also with the panel closed, a ha
   }
   const kelvins = [4100, ...sent.map((w) => w.kelvin).filter(Boolean)];
   for (let i = 1; i < kelvins.length; i++) {
-    expect(Math.abs(1e6 / kelvins[i] - 1e6 / kelvins[i - 1])).toBeLessThanOrEqual(3.4);
+    expect(Math.abs(kelvins[i] - kelvins[i - 1])).toBeLessThanOrEqual(100);
   }
 
   // Somebody turns the kelvin on the camera itself.

@@ -1,8 +1,7 @@
 //! Whether the venue is live (shading#129): the custom variable `live` of Companion, `1` or `0`.
 //!
-//! Every write to a camera that is shown is seen as a flicker, so the grader holds there
-//! ([`super::window`]). With nobody watching it need not. Companion is only ever read. Without an
-//! answer the last value counts, and until the first one the venue is live.
+//! While it is live the automatic grader writes nothing to any camera ([`super::run`]). Companion is
+//! only ever read. Without an answer the last value counts, and until the first one the venue is live.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -20,7 +19,7 @@ const POLL_TIMEOUT: Duration = Duration::from_millis(800);
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VenueConfig {
-    /// Where Companion gives the value. Absent or empty = the venue is always live.
+    /// Where Companion gives the value. Absent or empty = nobody says whether it is live.
     #[serde(default)]
     pub live_url: Option<String>,
 }
