@@ -993,7 +993,7 @@ UseDomains=no
     common goal, locked again there or 60 s after the press. `POST /api/grade/reassess/undo` ends one that
     still measures; else, also in the middle of the steps, it writes the three values from before to every
     camera that took part, over whatever a hand set since and also to one switched `off` since. The way back
-    ends when nothing is locked any more. Both answer like `GET /api/grade`, or `nothing-to-do`
+    ends when nothing is locked any more, when no camera is on `auto` and when the service is switched off. Both answer like `GET /api/grade`, or `nothing-to-do`
     when no camera on `auto` is locked (or nothing to take back), `undo` also `not-written` (ask again).
     `state`: `idle`, `measuring`, `moving`, `done`, `timeout`, `coloured-light`, `no-face`, `undone`. The way
     back is lost with a restart of the service.
