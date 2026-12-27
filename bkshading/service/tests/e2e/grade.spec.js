@@ -193,6 +193,43 @@ test("automatic writes nothing in program and goes in small steps else, also wit
   gate.assertClean();
 });
 
+test("while the colours are locked one press looks at them anew and one press takes it back, console clean (shading#90)", async ({ page, request }, info) => {
+  const gate = consoleGate(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await ready(request, { kelvin: 4100 });
+  play(request);
+  await page.goto(`${SVC}/`);
+  await waitForApp(page);
+  await expect(role(page, "reassess")).toBeHidden();
+  await program(request, 1);
+  await request.put(`${SVC}/api/cameras/cam1/grade`, { data: { mode: "auto" } });
+  await expect(role(page, "reassess")).toBeVisible();
+  await expect(role(page, "reassess-text")).toHaveText("Farby sú počas vysielania zamknuté.");
+  await expect(role(page, "reassess-undo")).toBeDisabled();
+  await page.waitForTimeout(15000);
+  expect(await sentTo(request)).toEqual([]);
+
+  await role(page, "reassess-start").click();
+  const text = role(page, "reassess-text");
+  await expect(text).toHaveAttribute("data-state", "moving", { timeout: 25000 });
+  await expect(role(page, "reassess-start")).toBeDisabled();
+  await page.screenshot({ path: info.outputPath("reassess.png") });
+  await expect(text).toHaveAttribute("data-state", /done|timeout/, { timeout: 70000 });
+  const has = async () => (await relay(request, "cam1")).kelvin;
+  expect(await has()).toBeGreaterThan(4100);
+  const sent = (await sentTo(request)).length;
+  await page.waitForTimeout(8000);
+  expect((await sentTo(request)).length).toBe(sent);
+
+  await role(page, "reassess-undo").click();
+  await expect(text).toHaveText("Farby sú vrátené späť.");
+  expect(await has()).toBe(4100);
+  await expect(role(page, "reassess-undo")).toBeDisabled();
+  const wide = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  expect(wide).toBeLessThanOrEqual(0);
+  gate.assertClean();
+});
+
 test("without Blackmagic RAW it says so and changes only the white balance, a look is saved and chosen, console clean (shading#90)", async ({ page, request }) => {
   const gate = consoleGate(page);
   await page.setViewportSize({ width: 1600, height: 1100 });
