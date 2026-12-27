@@ -1054,13 +1054,27 @@ goes onto one camera, all, or the cameras selected on the cards, each camera get
   tint turned wrong is brought back to the look's own, never to one person's skin.
 - One face cannot tell a person's own colour from a wrong kelvin (see the skin helper), so the
   protection is the narrow range around the look (`MIRED_LIMIT`), not a better reading.
-- `ON_AIR.mired` 3.4 = one 50 K step from 3850 K up. A larger one breaks the Lab test on bright white
-  with the look's contrast on. Below 3850 K a camera in program is left alone and says `at-limit`.
+- **The goal is the professional look (`live`), never a picture of the moment** (owner, 27.12.2026). Do not
+  save what the cameras show now as a look, or as a reference, to make a complaint go away.
+- **A camera that is shown is spared** (owner, 27.12.2026: every write is seen as a flicker). In program and in
+  preview nothing goes out for 30 s after a cut, then one correction of one thing in at most 10 steps, one a
+  second, then 30 s of quiet (`grade/window.rs`). Its mired step 3.4 = one 50 K step from 3850 K up; below
+  that kelvin holds there. No tally or program 0: nothing at all goes out, since a cut would not be seen.
+- `[venue] live_url` (Companion's variable `live`, read only) `0` lifts that: nobody watches. No answer = the last
+  value, none yet = live.
+- Off program the steps are small too (`STEP`: 100 K, gamma 0.02, saturation 0.015): the camera can be cut
+  to a second later. Only a proposal, written by a person's press, goes the whole way at once.
+- **Saturation** (`control/saturation.rs`, shading#129; the pastor in the shadow was red on air). Skin over 1.4 times
+  the look's for 4 s, or a face too dark to read for 10 s, lowers a limit, also in `too-dark` and
+  `coloured-light`, never below 0.85. It goes up again after a minute of good readings. A raised gamma is not
+  made up for by saturation: that put the knob at 1.359 for a look of 1.213.
+- A saturation set by hand is kept in `bkshading-grade.json` as the most the grader sets, until another hand, a
+  chosen or saved look, another strength or a `stop`. A hand's 1.0 went back to 1.395 before that.
 - camera-box's rig test writes every camera's CURRENT kelvin through the params route each few seconds
   (`scripts/e2e-load/shading.sh`), also on a camera with the automatic on: a repeated value is not sent on
   while the automatic runs, it would undo a step.
-- On air = everything except "the tally says that another camera is": tally off or lost, program 0
-  (a scene that is not one camera) and a handheld all count as on air.
+- For a person's press on air = everything except "the tally says that another camera is": tally off or
+  lost, program 0 (a scene that is not one camera) and a handheld all count as on air.
 - `run::automatic_step` is the only write without a person's confirmation. Do not make it public or
   give it a route: `grade/apply`, `undo` and `stop` go through `allowed`.
 - **Nothing pauses the automatic** (owner, 26.12.2026: "when I have it on auto, I want it on auto"). A hand's
