@@ -612,6 +612,10 @@ fn a_step_that_lands_after_the_next_one_went_out_is_no_hand() {
         }
     }
     assert!((2..=3).contains(&steps.len()), "{steps:?}");
+    let mut answered = rig.ride.clone();
+    answered.wrote(T0 + rig.ms + 850);
+    // The relay writes one after the other: once one is answered, those before it are settled.
+    assert!(rig.ride.had(GAMMA_LUMA, steps[0]) && !answered.had(GAMMA_LUMA, steps[0]));
     rig.values.set(GAMMA_LUMA, steps[0]);
     rig.ms += 900;
     let d = rig
