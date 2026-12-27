@@ -588,14 +588,7 @@ fn two_people_taking_turns_do_not_make_it_go_to_and_fro() {
     let mut sim = Sim::new(&warm(), 4500.0);
     let one = Scene::usual();
     sim.run(&one, 900);
-    // Saturation a strong skin takes back, and a black that is wrong for all, go one way only.
-    let for_people = |sim: &Sim| {
-        let keys = [KELVIN, TINT, GAMMA_LUMA];
-        let rest = |s: &&Step| s.changes.iter().any(|c| keys.contains(&c.key.as_str()));
-        assert!(sim.turns(SATURATION) <= 1 && sim.turns(LIFT_LUMA) <= 1);
-        sim.steps.iter().filter(rest).count()
-    };
-    let count = for_people(&sim);
+    let count = sim.steps.len();
     let mut other = one;
     other.skin = SkinColor {
         hue: 113.0,
@@ -606,25 +599,25 @@ fn two_people_taking_turns_do_not_make_it_go_to_and_fro() {
         sim.run(&other, 12);
         sim.run(&one, 12);
     }
-    assert_eq!(for_people(&sim), count, "nobody stayed long enough");
+    assert_eq!(sim.steps.len(), count, "nobody stayed long enough");
     assert!(sim.seen.contains(&GradeStatus::Changing));
     // Longer turns: nobody is graded after the other.
     for turn in [30, 45, 60, 90] {
         let mut sim = Sim::new(&warm(), 4500.0);
         sim.run(&one, 900);
         // The first change of people cannot be told from a new light; then what they share is
-        // corrected, and that is all.
-        for _ in 0..8 {
-            sim.run(&other, turn);
-            sim.run(&one, turn);
-        }
-        assert!(sim.turns(KELVIN) <= 3, "{turn} s");
-        let count = for_people(&sim);
+        // corrected in small steps, and that is all.
         for _ in 0..30 {
             sim.run(&other, turn);
             sim.run(&one, turn);
         }
-        assert_eq!(for_people(&sim), count, "{turn} s");
+        assert!(sim.turns(KELVIN) <= 3, "{turn} s");
+        let count = sim.steps.len();
+        for _ in 0..30 {
+            sim.run(&other, turn);
+            sim.run(&one, turn);
+        }
+        assert_eq!(sim.steps.len(), count, "{turn} s");
     }
     // Whoever stays is graded in the end.
     sim.run(&other, 900);

@@ -175,6 +175,8 @@ test("automatic writes nothing in program and goes in small steps else, also wit
   await expect(role(page, "grade-log")).toContainText("Niekto zmenil kameru ručne, meriam znova.");
   await expect.poll(count, { timeout: 60000 }).toBeGreaterThan(after);
 
+  // On air the way back to the look asks first.
+  await program(request, 1);
   await role(page, "grade-stop").click();
   await expect(role(page, "grade-question")).toBeVisible();
   // It is off already, whatever the answer.
