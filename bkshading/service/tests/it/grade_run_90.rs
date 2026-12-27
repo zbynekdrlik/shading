@@ -184,7 +184,7 @@ impl Relay {
 }
 
 pub struct Rig {
-    addr: SocketAddr,
+    pub addr: SocketAddr,
     pub state: AppState,
     pub cam: CameraConfig,
     pub relay: Relay,
@@ -274,7 +274,7 @@ impl Rig {
         rig
     }
 
-    async fn call(&self, method: &str, path: &str, body: Value) -> (u16, Value) {
+    pub async fn call(&self, method: &str, path: &str, body: Value) -> (u16, Value) {
         let r = reqwest::Client::new()
             .request(
                 method.parse().unwrap(),
