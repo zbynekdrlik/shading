@@ -644,7 +644,8 @@ UseDomains=no
 - **Service config `[venue] live_url` (v1.4.0, shading#129, optional).** The address of Companion's
   custom variable `live`, answered as plain text
   (`http://companion.lan:8000/api/custom-variable/live/value`), asked once a second with `GET` and never
-  written. Anything but `0` = live: the automatic grader writes nothing to any camera. `0` = it works on
+  written. Anything but `0` = live: the automatic grader writes nothing to any camera by itself (a person's
+  `POST /api/grade/reassess`, below, opens that for a moment). `0` = it works on
   all of them, also in program. Without an answer the last value counts, before the first one it is
   live. Without the table it holds cameras that are, or may be, in program or preview.
   **For camera-box:** the strih seed must add this table, else the automatic writes to cameras that are
@@ -960,7 +961,7 @@ UseDomains=no
 - **Automatic grader (since v0.2.46, shading#90, additive).** Service<->panel only; NEW routes, every
   existing route keeps its shape. **New behaviour for camera-box:** with a camera on `auto` the
   service itself writes `kelvin`, `tint` and `color` through the relay's `PUT /api/params`, with no panel
-  open. **Since v1.4.0 (shading#129)** it writes nothing while the venue is live (`[venue]`; without that
+  open. **Since v1.4.0 (shading#129)** it writes nothing by itself while the venue is live (`[venue]`; without that
   table: to no camera in program or preview), and only small steps else. It never writes `apertureNorm`, `apertureStep`, `iso`, `shutter`,
   `fps`, `autoWb` or the codec. Every camera is `off` until somebody switches it on.
   - `GET /api/cameras/<id>/grade` -> `{mode: "off"|"propose"|"auto", look, strength: 0..100, status,
@@ -989,8 +990,10 @@ UseDomains=no
   - **New in v1.4.0:** `POST /api/grade/reassess` (no body, so a Companion button can send it; no `confirm`,
     the press is meant for cameras on air) opens the lock for all cameras on `auto` together: 5 s of
     measuring (up to 15 s until a face is sure), then small steps of `kelvin`, `tint` and `saturation` to the
-    common goal, locked again there or 60 s after the press. `POST /api/grade/reassess/undo` writes the
-    values from before, also in the middle of it. Both answer like `GET /api/grade`, or `nothing-to-do`
+    common goal, locked again there or 60 s after the press. `POST /api/grade/reassess/undo` ends one that
+    still measures; else, also in the middle of the steps, it writes the three values from before to every
+    camera that took part, over whatever a hand set since and also to one switched `off` since. The way back
+    ends when nothing is locked any more. Both answer like `GET /api/grade`, or `nothing-to-do`
     when no camera on `auto` is locked (or nothing to take back), `undo` also `not-written` (ask again).
     `state`: `idle`, `measuring`, `moving`, `done`, `timeout`, `coloured-light`, `no-face`, `undone`. The way
     back is lost with a restart of the service.
