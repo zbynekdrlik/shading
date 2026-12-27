@@ -440,3 +440,30 @@ fn the_panel_learns_where_the_view_is() {
         "https://shading.example.org:8443/view"
     );
 }
+
+#[tokio::test]
+async fn a_field_can_have_an_own_lut_of_vswitcher_and_none_that_is_not_there() {
+    let (fake, address) = Fake::start().await;
+    let service = service(&address, Default::default()).await;
+    let mut page = Page::open(service).await;
+    page.state(|_| true).await;
+    let url = format!("http://{service}{}", switcher::COMMAND_URL);
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let warm = json!({"split": [1, 1], "name": "false-color",
+        "args": {"area": 1, "field": 0, "falseColor": "lut:warm"}});
+    let press = || async {
+        let answer = client.post(&url).json(&warm).send().await.unwrap();
+        answer.json::<Value>().await.unwrap()["outcome"].clone()
+    };
+    // an older vswitcher has no list at all
+    assert_eq!(press().await, "not-allowed");
+    let luts = json!({"luts": [{"id": "warm", "name": "Look 709", "points": 33}]});
+    fake.command("luts", luts);
+    page.state(|_| true).await;
+    assert_eq!(press().await, "done");
+    assert_eq!(fake.said().last().unwrap()["args"]["falseColor"], "lut:warm");
+    fake.command("luts", json!({"luts": []}));
+    page.state(|_| true).await;
+    page.state(|_| true).await;
+    assert_eq!(press().await, "not-allowed");
+}

@@ -139,6 +139,40 @@ test("an upper field has only its false colour, also on a page without https", a
   gate.assertClean();
 });
 
+test("a field takes an own LUT of vswitcher, and a word nobody here knows is shown as it is (shading#132)", async ({ page }) => {
+  const gate = consoleGate(page);
+  await open(page);
+  const colors = page.getByTestId("view-false-color");
+  await field(page, "0.0").click();
+  // none there, as with an older vswitcher
+  await expect(colors.getByRole("button")).toHaveText(["Vypnuté", "RED Video", "ARRI", "Spektrum"]);
+  await switcher.command("luts", { luts: [{ id: "warm", name: "Look 709", points: 33 }, { id: "log", name: "Film", points: 65 }] });
+  await expect(colors.getByRole("button")).toHaveText(["Vypnuté", "RED Video", "ARRI", "Spektrum", "Look 709", "Film"]);
+  await choice(page, "Look 709").click();
+  await expect(chosen(page, "view-false-color")).toHaveText("Look 709");
+  await expect(field(page, "0.0")).toHaveText("GRADING · Cam 3 · LUT Look 709");
+  expect((await switcher.look()).layout.areas[0].fields[0].falseColor).toBe("lut:warm");
+  // a small field has no room for the name
+  await field(page, "2.0").click();
+  await choice(page, "Film").click();
+  await expect(field(page, "2.0")).toHaveText("Cam 1 · LUT");
+
+  // a newer vswitcher's own word: seen, and still there after a change of something else
+  await switcher.command("false-color", { view: "shading", area: 2, field: 0, falseColor: "zebra" });
+  await expect(colors.locator(".view-foreign")).toHaveText("zebra");
+  await expect(chosen(page, "view-false-color")).toHaveCount(0);
+  const said = (await switcher.look()).said.length;
+  await choice(page, "Cam 4").click();
+  await expect(field(page, "2.0")).toHaveText("Cam 4 · FC");
+  const after = await switcher.look();
+  expect(after.said.slice(said).map((m) => m.name)).toEqual(["field"]);
+  expect(after.layout.areas[2].fields[0].falseColor).toBe("zebra");
+  await choice(page, "Vypnuté").click();
+  await expect(colors.locator(".view-foreign")).toHaveCount(0);
+  await expect(field(page, "2.0")).toHaveText("Cam 4");
+  gate.assertClean();
+});
+
 test("the fields lie on the picture whatever the window's shape", async ({ page }) => {
   const gate = consoleGate(page);
   const film = playFilm();

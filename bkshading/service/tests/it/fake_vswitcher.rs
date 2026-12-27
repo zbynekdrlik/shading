@@ -113,6 +113,10 @@ fn state() -> Value {
 
 /// The new state's parts that a command changes, or its error.
 fn perform(state: &Value, name: &str, args: &Value) -> Result<Value, (&'static str, String)> {
+    // Its own is only over HTTP: the page there gives it a LUT or takes one away.
+    if name == "luts" {
+        return Ok(json!({"luts": args["luts"]}));
+    }
     if name == "grading" {
         return Ok(json!({"grading": {"source": args["source"]}}));
     }
