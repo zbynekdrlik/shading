@@ -106,7 +106,7 @@ pub fn explanation(report: &GradeReport) -> String {
         S::Measuring if auto && report.on_air.is_none() => {
             "Neviem, či je kamera v programe. Počas vysielania do nej nič nezapíšem.".into()
         }
-        S::Measuring => "Potrvá to pár sekúnd.".into(),
+        S::Measuring => "Potrvá to pár sekúnd, pri kamere v náhľade dlhšie.".into(),
         S::Changing => "Počkám, kým sa obraz ustáli, aby som nemenil farby tam a späť.".into(),
         S::NoPicture => "Bez obrazu sa nedá merať. Nič nemením.".into(),
         S::NoFace => {
@@ -304,7 +304,7 @@ mod tests {
     #[test]
     fn it_says_in_program_only_when_the_tally_does() {
         let mut r = report(GradeMode::Auto, GradeStatus::Measuring);
-        assert_eq!(explanation(&r), "Potrvá to pár sekúnd.");
+        assert!(explanation(&r).starts_with("Potrvá to pár sekúnd"));
         r.on_air = Some(true);
         assert!(explanation(&r).starts_with("Kamera je v programe"));
         r.on_air = None;

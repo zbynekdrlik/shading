@@ -992,7 +992,9 @@ UseDomains=no
     the address is 404, a failed file write 500 `{"error": "write"}`.
   - **Changed in v1.3.0:** nothing pauses `auto` any more (gone: status `paused`, `pausedBy`, `resume`, events
     `paused` and `resumed`). After a change of `kelvin`, `tint`, `color` or the codec from anywhere else it logs
-    `hand`, measures afresh and goes on, so such a value does not last on a camera on `auto`; aperture, ISO and
+    `hand`, measures afresh and goes on, so such a value does not last on a camera on `auto` (since v1.3.2 a saturation does, as the
+    most the grader sets, until another one by hand, a look chosen or saved, another strength or `stop`; field
+    `saturation` of the camera in `bkshading-grade.json`); aperture, ISO and
     shutter are never touched. Only `mode` or `stop` switches it off. As before, a `PUT .../params` that only
     repeats the camera's `kelvin`, `tint`, `iso` or `shutter` is answered `{"ok": true}` and not sent to the relay
     while `auto` runs.

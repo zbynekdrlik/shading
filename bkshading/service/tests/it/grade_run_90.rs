@@ -1433,6 +1433,7 @@ async fn a_hand_may_go_back_to_what_the_grader_wrote_last() {
 #[tokio::test]
 async fn a_hand_on_the_saturation_counts_also_around_the_moment_it_is_switched_on() {
     let mut rig = at_its_own().await;
+    rig.run(60).await;
     turn_knob(&rig, 1.0).await;
     rig.run(30).await;
     // More than that hand's, while it was off.

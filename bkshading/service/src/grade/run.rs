@@ -326,24 +326,14 @@ pub async fn tick(state: &AppState, cam: &CameraConfig, now: u64) {
         let (foreign, moved) = grader.store.update(id, |c| {
             let before = c.known.now.clone();
             let foreign = if c.runs() {
-                c.known.foreign(&values)
+                c.takes(&values)
             } else {
                 Vec::new()
             };
-            c.by_hand(&foreign);
             (foreign, before != c.known.now)
         });
         if !foreign.is_empty() {
-            tracing::info!(
-                camera = id,
-                ?foreign,
-                "grader: changed by hand, measures afresh"
-            );
-            // It may lead anywhere, like a press.
-            grader.live(id, |l| l.memory.by_hand(&foreign));
-            grader
-                .store
-                .update(id, |c| c.note(now, GradeEvent::Hand, None, foreign));
+            by_hand(grader, id, foreign, now);
         }
         if moved {
             grader.save().await;
@@ -430,6 +420,19 @@ pub async fn tick(state: &AppState, cam: &CameraConfig, now: u64) {
     if auto && !decision.changes.is_empty() {
         automatic_step(state, cam, decision.changes, input.place, now).await;
     }
+}
+
+/// Somebody made the `changes` at camera `id`. They may lead anywhere, like a press.
+fn by_hand(grader: &Grader, id: &str, changes: Vec<GradeChange>, now: u64) {
+    tracing::info!(
+        camera = id,
+        ?changes,
+        "grader: changed by hand, measures afresh"
+    );
+    grader.live(id, |l| l.memory.by_hand(&changes));
+    grader
+        .store
+        .update(id, |c| c.note(now, GradeEvent::Hand, None, changes));
 }
 
 /// The white all cameras on automatic have now, as a shift from their looks' own.
@@ -520,10 +523,20 @@ pub(crate) async fn write(
         // The relay names what its reading after the write shows otherwise. The values alone do not
         // tell: a newer press of somebody else can be in them already.
         let kept = !not_applied_of(&request, &rs.not_applied).is_empty();
-        grader.store.update(id, |c| {
-            let foreign = c.known.foreign(&has);
-            c.by_hand(&foreign);
+        let mut foreign = grader.store.update(id, |c| {
+            if event == GradeEvent::Step {
+                c.takes(&has)
+            } else {
+                // A press is the last word itself.
+                c.known.foreign(&has);
+                Vec::new()
+            }
         });
+        // A value the camera kept against the step is no hand's.
+        foreign.retain(|f| !kept || changes.iter().all(|c| c.key != f.key));
+        if !foreign.is_empty() {
+            by_hand(grader, id, foreign, now);
+        }
         state.agg.publish_update(&state.live_tx, cam, rs);
         if !kept {
             break true;

@@ -117,13 +117,17 @@ impl Window {
                 (!same(&goal.key, now, to)).then(|| change(&goal.key, now, to))
             })
             .collect();
-        let Some(first) = changes.first() else {
+        if changes.is_empty() {
             self.under_way = None;
             return None;
+        }
+        // The value with the longest way says how far the whole is.
+        let part = |step: &GradeChange| {
+            let goal = c.goals.iter().find(|g| g.key == step.key)?;
+            Some(((step.to - step.from) / (goal.to - goal.from)).clamp(0.0, 1.0))
         };
-        let goal = c.goals.iter().find(|g| g.key == first.key)?;
-        let part = ((first.to - first.from) / (goal.to - goal.from)).clamp(0.0, 1.0);
-        let credit = c.credit.map(|(stage, all)| (stage, all * part));
+        let least = changes.iter().filter_map(part).fold(1.0, f64::min);
+        let credit = c.credit.map(|(stage, all)| (stage, all * least));
         Some(Next { changes, credit })
     }
 
@@ -136,6 +140,12 @@ impl Window {
             }
         }
     }
+}
+
+/// Whether the kelvin of a shown camera can go from `now` towards `goal`: a step that would be seen
+/// is none.
+pub(super) fn kelvin_moves(now: f64, goal: f64) -> bool {
+    towards(KELVIN, now, goal) != now
 }
 
 /// One step of `key` from `now` to `goal`.

@@ -2,20 +2,26 @@
 //!
 //! The order is a colourist's: white balance, brightness of the face, black level, saturation,
 //! contrast, the tint of shadows and highlights; the skin is read again after every step, so it is
-//! also the last check. A camera in program or preview is only measured; any other one goes there in small steps.
+//! also the last check. A camera in program or preview gets only the short corrections of [`window`];
+//! any other one goes there in small steps.
 //!
 //! The camera's answer to the corrector was measured on one camera ([`answer`]). Another one, or
 //! another LUT, may differ, so every step goes only a part of the way, is small, and is followed by
 //! a new measurement. A loop that goes half of the way stays without overshoot up to twice the
 //! measured answer.
 
+mod aim;
+pub mod answer;
 mod saturation;
 
 use std::collections::VecDeque;
 
 use bkshading_proto::grade::{GradeAdvice, GradeChange, GradeStatus, Picture};
 use bkshading_proto::mapping::TINT_RANGE;
-use bkshading_proto::skin::{hue_past, SkinColor, SkinReading, SkinStatus};
+use bkshading_proto::skin::{SkinColor, SkinReading, SkinStatus};
+
+pub use aim::aim;
+use aim::{aim_for, wish};
 
 use super::look::Target;
 use super::values::{
@@ -26,41 +32,6 @@ use super::white::Shift;
 use super::window::{self, Place, Window};
 use crate::skin::propose::{coloured_light, moved, whole_way, KELVIN_STEP, PER_MIRED, PER_TINT};
 use crate::skin::watch::View;
-
-/// How the picture answers the corrector: measured on cam5 (23.12.2026, Pocket 4K, Blackmagic RAW
-/// 12:1, HDMI LUT on, around "Film warm"; the table is on shading#90). All levels are 0..1 of the
-/// shown picture, behind the LUT. Kelvin and tint are in `skin/propose.rs`.
-pub mod answer {
-    /// Brightness of a face per 1.0 of the gamma wheel's luma: 0.89 to 0.93 between 0.35 and 0.6.
-    pub const FACE_PER_GAMMA: f64 = 0.9;
-    /// Black level per 1.0 of the lift wheel's luma, where the black is high enough to correct
-    /// (0.05 to 0.1). In a deep black it is 0.3.
-    pub const BLACK_PER_LIFT: f64 = 0.55;
-    /// Lift moves a face more than the black.
-    pub const FACE_PER_LIFT: f64 = 1.45;
-    pub const BLACK_PER_GAMMA: f64 = 0.1;
-    /// A brighter picture is a paler one: the logarithm of the colour's strength per 1.0.
-    const PALER_PER_GAMMA: f64 = 1.6;
-    const PALER_PER_LIFT: f64 = 3.0;
-    /// More contrast is more colour, in the same unit.
-    const STRONGER_PER_CONTRAST: f64 = 1.5;
-
-    /// A level after the contrast went up by `more`: it turns around 0.69 and spares the ends.
-    pub fn contrast(level: f64, more: f64) -> f64 {
-        let v = level.clamp(0.0, 1.0);
-        level + 6.0 * more * v * (1.0 - v) * (v - 0.69)
-    }
-
-    /// What the colours are multiplied by when the contrast goes up by `more`.
-    pub fn stronger(more: f64) -> f64 {
-        (STRONGER_PER_CONTRAST * more).exp()
-    }
-
-    /// What the colours are multiplied by when the two luma wheels go up by so much.
-    pub fn paler(gamma: f64, lift: f64) -> f64 {
-        (-PALER_PER_GAMMA * gamma - PALER_PER_LIFT * lift).exp()
-    }
-}
 
 /// The part of the way one step goes.
 const WB_PART: f64 = 0.6;
@@ -92,9 +63,6 @@ const BLACK_BAND: Band = Band {
 /// or orange for somebody whose skin has another colour than the look's.
 pub const MIRED_LIMIT: f64 = 35.0;
 pub const TINT_LIMIT: f64 = 10.0;
-/// So many degrees of hue a person's own skin may lie from the look's. A child on cam5 stood 10 from
-/// the adult the look was read with (shading#90).
-const PERSON_HUE: f64 = 14.0;
 pub const GAMMA_LIMIT: f64 = 0.25;
 pub const LIFT_LIMIT: f64 = 0.03;
 
@@ -489,10 +457,8 @@ impl Memory {
     /// Whether the light and the person stayed the same for long enough; else why not. From then
     /// on, but not yet long enough to forget the earlier ones, those are in `others`.
     fn calm(&mut self, reading: &SkinReading, now: u64) -> Result<(), GradeStatus> {
-        // A clock that stepped back starts the times again.
         self.jumps.retain(|at| *at <= now && now - at < JUMPS_MS);
         self.calm_since = self.calm_since.map(|at| at.min(now));
-        self.last_step = self.last_step.map(|at| at.min(now));
         if self
             .anchor
             .is_some_and(|a| Expected::same(a).jumped(reading))
@@ -572,26 +538,45 @@ impl Memory {
         })
     }
 
+    /// The next step of what needs no reading of the skin.
+    fn without_reading(&mut self, i: &Input, open: bool) -> Option<Decision> {
+        if i.place == Place::Off {
+            // The common white needs no face: a camera that sees nobody has it too.
+            return self
+                .down_to_limit(i)
+                .or_else(|| self.common_white(i.white?, i));
+        }
+        if let Some(down) = self.above_limit(i).filter(|_| open) {
+            self.window.begin(vec![down], None);
+        }
+        self.next_in_window(i)
+    }
+
+    /// What it says when nothing has to change.
+    fn nothing(&self, reading: &SkinReading, i: &Input, limited: bool) -> GradeStatus {
+        if self.stages.iter().any(|s| s.frozen.is_some()) {
+            GradeStatus::NotHelping
+        } else if limited {
+            GradeStatus::AtLimit
+        } else if self.waits_for_longer(reading, i) {
+            GradeStatus::Changing
+        } else {
+            GradeStatus::InLook
+        }
+    }
+
     /// The next step, or why there is none.
     pub fn decide(&mut self, i: &Input) -> Decision {
         self.credits.clear();
         self.leads_to = None;
         self.wish = None;
+        // A clock that stepped back starts the times again.
+        self.last_step = self.last_step.map(|at| at.min(i.now_ms));
         self.window.at(i.place, i.now_ms);
         self.watch_strength(i);
         let shown = i.place != Place::Off;
         let open = shown && self.window.open(self.last_step, i.now_ms);
-        // The common white needs no face: a camera that sees nobody has it too.
-        let step = if shown {
-            if let Some(down) = self.above_limit(i).filter(|_| open) {
-                self.window.begin(vec![down], None);
-            }
-            self.next_in_window(i)
-        } else {
-            let down = self.down_to_limit(i);
-            down.or_else(|| self.common_white(i.white?, i))
-        };
-        if let Some(step) = step {
+        if let Some(step) = self.without_reading(i, open) {
             return step;
         }
         let reading = match i.view {
@@ -669,16 +654,7 @@ impl Memory {
             }
         }
         if changes.is_empty() {
-            let status = if self.stages.iter().any(|s| s.frozen.is_some()) {
-                GradeStatus::NotHelping
-            } else if limited {
-                GradeStatus::AtLimit
-            } else if self.waits_for_longer(&reading, i) {
-                GradeStatus::Changing
-            } else {
-                GradeStatus::InLook
-            };
-            return hold(status, advice);
+            return hold(self.nothing(&reading, i, limited), advice);
         }
         if shown {
             let credit = self.credits.pop();
@@ -713,8 +689,8 @@ impl Memory {
     }
 
     fn paced(&self, i: &Input) -> bool {
-        let last = self.last_step.map(|at| at.min(i.now_ms));
-        last.is_some_and(|at| i.now_ms - at < PACE_MS)
+        self.last_step
+            .is_some_and(|at| i.now_ms.saturating_sub(at) < PACE_MS)
     }
 
     fn reach(&self, i: &Input) -> &'static Reach {
@@ -724,6 +700,16 @@ impl Memory {
             &window::WHOLE
         } else {
             &STEP
+        }
+    }
+
+    /// `to` in the camera's steps, or `kelvin` again when a shown camera cannot take any of them.
+    fn kelvin_to(&self, kelvin: f64, to: f64, most: f64, i: &Input) -> f64 {
+        let to = whole_kelvin(kelvin, to, most);
+        if i.place == Place::Off || window::kelvin_moves(kelvin, to) {
+            to
+        } else {
+            kelvin
         }
     }
 
@@ -775,7 +761,7 @@ impl Memory {
         // Rounded first, so that every camera of one look ends at the same number.
         let goal = 1e6 / whole_kelvin(kelvin, 1e6 / goal, f64::INFINITY);
         let to = mired + (goal - mired).clamp(-most, most);
-        let to_kelvin = whole_kelvin(kelvin, 1e6 / to, most);
+        let to_kelvin = self.kelvin_to(kelvin, 1e6 / to, most, i);
         let to_tint = (own_tint + white.tint)
             .round()
             .clamp(TINT_RANGE.0 as f64, TINT_RANGE.1 as f64);
@@ -866,7 +852,7 @@ impl Memory {
             ),
             reach.tint,
         );
-        let to_kelvin = whole_kelvin(kelvin, 1e6 / mired.to, most);
+        let to_kelvin = self.kelvin_to(kelvin, 1e6 / mired.to, most, i);
         let to_tint = Within {
             to: to_tint.to.round(),
             ..to_tint
@@ -955,71 +941,6 @@ fn between(a: &SkinReading, b: &SkinReading, part: f64) -> SkinReading {
         brightness: mix(a.brightness, b.brightness),
     }
 }
-
-/// The skin the white balance aims at. The saturation knob and the contrast come later in the order
-/// (or do not act), so until then the skin is left as much paler as they will still add. What the
-/// luma wheels took of it, and what the limit of the knob takes, is no fault of the white either.
-pub fn aim(i: &Input) -> SkinColor {
-    let own = i.target.corrector.get(SATURATION).unwrap_or(1.0);
-    let now = if i.corrector {
-        i.values.get(SATURATION).unwrap_or(own)
-    } else {
-        1.0
-    };
-    let to_come = |own: f64| {
-        own - i
-            .values
-            .get(CONTRAST)
-            .filter(|_| i.corrector)
-            .unwrap_or(1.0)
-    };
-    let contrast = i.target.corrector.get(CONTRAST).map_or(0.0, to_come);
-    let rest = paled(i) * answer::stronger(-contrast);
-    SkinColor {
-        saturation: i.target.skin.color.saturation * now / own.max(0.1) * rest,
-        ..i.target.skin.color
-    }
-}
-
-/// The shift from the look's own white that would make `reading` right, inside the limits.
-fn wish(reading: &SkinReading, i: &Input) -> Option<Shift> {
-    let (kelvin, tint) = (i.values.get(KELVIN)?, i.values.get(TINT)?);
-    let whole = whole_way(&reading.color, &aim(i));
-    let own = i.target.balance;
-    let mired = 1e6 / kelvin - 1e6 / own.kelvin as f64 + whole.0;
-    Some(Shift {
-        mired: mired.clamp(-MIRED_LIMIT, MIRED_LIMIT),
-        tint: (tint - own.tint as f64 + whole.1).clamp(-TINT_LIMIT, TINT_LIMIT),
-    })
-}
-
-/// The colour the look gives this person. Kelvin moves mostly the strength of a skin's colour, tint
-/// mostly its hue, and in the hue people differ: so with the look's own tint and the look's strength
-/// of colour the hue stays the person's. Only what is beyond [`PERSON_HUE`] is a wrong picture.
-fn aim_for(skin: &SkinColor, i: &Input) -> SkinColor {
-    let aim = aim(i);
-    let own = i.target.balance.tint as f64;
-    let tint = own - i.values.get(TINT).unwrap_or(own);
-    // More mireds make the skin paler: halve towards the look's strength of colour.
-    let (mut low, mut high) = (-SEARCH_MIRED, SEARCH_MIRED);
-    for _ in 0..24 {
-        let middle = (low + high) / 2.0;
-        if moved(skin, middle, tint).saturation > aim.saturation {
-            low = middle;
-        } else {
-            high = middle;
-        }
-    }
-    let person = moved(skin, (low + high) / 2.0, tint);
-    let off = hue_past(person.hue, aim.hue);
-    SkinColor {
-        hue: aim.hue + off.clamp(-PERSON_HUE, PERSON_HUE),
-        ..aim
-    }
-}
-
-/// Wider than the white balance ever has to go.
-const SEARCH_MIRED: f64 = 120.0;
 
 struct Within {
     to: f64,

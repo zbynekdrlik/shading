@@ -12,7 +12,7 @@ use bkshading_proto::grade::{
 use serde::{Deserialize, Serialize};
 
 use super::look::{builtin, valid_name, Look};
-use super::values::{Known, SATURATION};
+use super::values::{same, Known, Values, SATURATION};
 use crate::json_file::{read, Found};
 use crate::layout::atomic_write;
 
@@ -67,11 +67,23 @@ impl CameraGrade {
         self.mode == GradeMode::Auto
     }
 
-    /// Takes over what somebody else changed at the camera.
-    pub fn by_hand(&mut self, changes: &[GradeChange]) {
-        if let Some(c) = changes.iter().find(|c| c.key == SATURATION) {
-            self.saturation = Some(c.to);
-        }
+    /// Takes over what the camera reports and gives what somebody else changed.
+    pub fn takes(&mut self, reported: &Values) -> Vec<GradeChange> {
+        let learning = self.known.learning();
+        let before = self.known.now.get(SATURATION);
+        let foreign = self.known.foreign(reported);
+        let now = reported.get(SATURATION);
+        let turned = if learning {
+            // Nothing counts as a hand's then, but only a hand can have turned it, or set more than
+            // the last one did.
+            let other = |v: &f64| before.is_some_and(|b| !same(SATURATION, b, *v));
+            let more = |v: &f64| self.saturation.is_some_and(|most| *v > most);
+            now.filter(|v| other(v) || more(v))
+        } else {
+            now.filter(|_| foreign.iter().any(|c| c.key == SATURATION))
+        };
+        self.saturation = turned.or(self.saturation);
+        foreign
     }
 
     pub fn note(
