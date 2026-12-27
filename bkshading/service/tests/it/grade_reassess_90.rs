@@ -7,7 +7,10 @@ use bkshading::grade::values::{CONTRAST, GAMMA_LUMA, LIFT_LUMA};
 use bkshading::preview::store::wall_clock_ms;
 use bkshading_proto::skin::SkinReading;
 use serde_json::{json, Value};
+use std::future::Future;
+use std::sync::{Arc, Mutex};
 
+use crate::grade_live_129::companion;
 use crate::grade_run_90::{skin, Relay, Rig, TALLY};
 
 /// Two cameras on "live", one in program and one in preview, at a venue that is live.
@@ -218,6 +221,9 @@ async fn a_camera_that_does_not_take_it_back_can_be_asked_again() {
     *stage.second.broken.lock().unwrap() = true;
     let answer = stage.press(UNDO).await;
     assert_eq!(answer, json!({ "error": "not-written" }));
+    let state = stage.reassess().await;
+    assert_ne!(state["state"], "undone");
+    assert_eq!(state["undo"], true);
     *stage.second.broken.lock().unwrap() = false;
     let answer = stage.press(UNDO).await;
     assert_eq!(answer["reassess"]["undo"], false, "{answer}");
@@ -247,4 +253,113 @@ async fn without_a_locked_camera_there_is_nothing_to_reassess() {
         stage.press(PRESS).await,
         json!({ "error": "nothing-to-do" })
     );
+}
+
+#[tokio::test]
+async fn while_it_still_measures_the_way_back_only_ends_it() {
+    let mut stage = Stage::open(LIVE, (4000, 5200), 1.05).await;
+    stage.press(PRESS).await;
+    stage.run(2).await;
+    assert_eq!(stage.reassess().await["undo"], true);
+    let answer = stage.press(UNDO).await;
+    assert_eq!(answer["reassess"]["state"], "undone", "{answer}");
+    stage.run(60).await;
+    assert_eq!(stage.written(), 0);
+}
+
+/// The values of the morning are no way back in the evening.
+#[tokio::test]
+async fn when_live_ends_the_way_back_ends_too() {
+    let mut stage = Stage::open(LIVE, (4000, 5200), 1.05).await;
+    stage.press(PRESS).await;
+    stage.run(70).await;
+    assert_eq!(stage.reassess().await["undo"], true);
+    let says = Arc::new(Mutex::new(Some("0")));
+    let url = companion(says.clone()).await;
+    let often = std::time::Duration::from_millis(10);
+    let (venue, power) = (
+        stage.rig.state.grade.venue.clone(),
+        stage.rig.state.agg.power().clone(),
+    );
+    tokio::spawn(bkshading::grade::venue::follow(venue, url, often, power));
+    let heard = || tokio::time::sleep(std::time::Duration::from_millis(300));
+    heard().await;
+    let count = stage.written();
+    let refused = json!({ "error": "nothing-to-do" });
+    assert_eq!(stage.press(UNDO).await, refused);
+    assert_eq!(stage.written(), count);
+    stage.run(2).await;
+    *says.lock().unwrap() = Some("1");
+    heard().await;
+    let at_rest = json!({ "state": "idle", "possible": true, "undo": false });
+    assert_eq!(stage.reassess().await, at_rest);
+}
+
+#[tokio::test]
+async fn a_camera_that_joins_in_the_middle_goes_back_too() {
+    let mut stage = Stage::open(LIVE, (4000, 5200), 1.05).await;
+    let before = stage.colours();
+    let second = "/api/cameras/cam2/grade";
+    let call = |stage: &Stage, mode: &str| {
+        let body = json!({ "mode": mode });
+        let rig = &stage.rig;
+        let (addr, body) = (rig.addr, body.to_string());
+        async move {
+            let put = reqwest::Client::new().put(format!("http://{addr}{second}"));
+            put.body(body).send().await.unwrap();
+        }
+    };
+    call(&stage, "off").await;
+    stage.press(PRESS).await;
+    stage.run(8).await;
+    call(&stage, "auto").await;
+    stage.run(30).await;
+    assert_ne!(stage.colours()[1], before[1], "it moved");
+    let answer = stage.press(UNDO).await;
+    assert_eq!(answer["reassess"]["state"], "undone", "{answer}");
+    assert_eq!(stage.colours(), before);
+}
+
+/// Nobody can say that the colours fit when nobody was measured.
+#[tokio::test]
+async fn a_face_that_is_gone_in_the_middle_is_not_done() {
+    let mut stage = Stage::open(LIVE, (4000, 5200), 1.0).await;
+    stage.press(PRESS).await;
+    stage.run(12).await;
+    stage.rig.nobody = true;
+    stage.run(40).await;
+    assert_eq!(stage.reassess().await["state"], "moving");
+    stage.run(12).await;
+    assert_eq!(stage.reassess().await["state"], "timeout");
+}
+
+/// The panel gives up after some seconds, a Companion button sooner.
+#[tokio::test]
+async fn the_way_back_goes_on_when_the_one_who_asked_is_gone() {
+    let mut stage = Stage::open(LIVE, (4000, 5200), 1.05).await;
+    let before = stage.colours();
+    stage.press(PRESS).await;
+    stage.run(70).await;
+    {
+        let undo = bkshading::grade::reassess::undo(&stage.rig.state, "test", stage.rig.now);
+        let mut undo = Box::pin(undo);
+        // Asked, and gone before anything went out.
+        std::future::poll_fn(|cx| {
+            assert!(undo.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert_eq!(stage.colours(), before);
+}
+
+#[tokio::test]
+async fn a_run_nobody_looks_after_does_not_stand_in_the_way_of_the_next() {
+    let mut stage = Stage::open(LIVE, (4000, 5200), 1.05).await;
+    let now = stage.rig.now;
+    bkshading::grade::reassess::press(&stage.rig.state, "test", now - 100_000).unwrap();
+    stage.press(PRESS).await;
+    stage.run(8).await;
+    assert_eq!(stage.reassess().await["state"], "moving");
 }

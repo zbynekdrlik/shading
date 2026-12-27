@@ -540,7 +540,18 @@ async fn colours_that_could_not_be_given_back_are_no_hand_on_the_saturation() {
         rig.run(1).await;
         keep(&rig).await;
     }
+    // Back from another power cycle it takes them.
     *rig.relay.broken.lock().unwrap() = false;
+    rig.relay.state.lock().unwrap().online = false;
+    rig.poll().await;
+    keep(&rig).await;
+    rig.run(3).await;
+    rig.relay.state.lock().unwrap().online = true;
+    rig.poll().await;
+    for _ in 0..10 {
+        rig.run(1).await;
+        keep(&rig).await;
+    }
     rig.run(400).await;
     assert_eq!(rig.state.grade.store.camera("cam1").saturation, None);
     assert!(knob(&rig) > 1.1, "{}", knob(&rig));
