@@ -96,7 +96,11 @@ pub fn place(id: &str, knowledge: TallyKnowledge, tally: Option<&TallyState>) ->
     }
 }
 
+/// The same now; with nobody watching no camera is shown.
 fn place_now(state: &AppState, id: &str) -> Place {
+    if !state.grade.venue.is_live() {
+        return Place::Off;
+    }
     place(id, tally_knowledge(state), state.agg.tally().as_ref())
 }
 
