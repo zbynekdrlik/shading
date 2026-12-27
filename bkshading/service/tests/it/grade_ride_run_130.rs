@@ -7,10 +7,8 @@ use bkshading::grade::ride_run;
 use bkshading::grade::run::{tick, Grader};
 use bkshading::grade::store::GradeStore;
 use bkshading::preview::store::{Demand, GRADE_DEMAND_MS};
-use bkshading_proto::color::{ColorSet, WheelSet};
 use bkshading_proto::grade::{GradeEvent, GradeMode, RideState};
 use bkshading_proto::skin::SkinReading;
-use bkshading_proto::wire::SetRequest;
 use serde_json::{json, Value};
 
 use crate::grade_live_129::companion;
@@ -97,6 +95,23 @@ impl Stage {
 
     fn ride(&self) -> Option<RideState> {
         bkshading::grade::run::report(&self.rig.state, "cam1", self.rig.now).ride
+    }
+
+    fn stopped(&self) -> bool {
+        self.rig
+            .state
+            .grade
+            .store
+            .camera("cam1")
+            .ride
+            .unwrap()
+            .stopped
+    }
+
+    async fn press(&self, color: Value) {
+        let body = json!({ "color": color });
+        let (status, _) = self.rig.call("PUT", "/api/cameras/cam1/params", body).await;
+        assert_eq!(status, 200);
     }
 
     fn hands(&self) -> usize {
@@ -220,10 +235,7 @@ async fn a_hand_on_the_wheel_ends_it_until_it_is_switched_on_again() {
         if at_the_camera {
             s.turn(-0.05);
         } else {
-            let mut body = json!({});
-            body["color"] = json!({ "gamma": { "luma": -0.05 } });
-            let (status, _) = s.rig.call("PUT", "/api/cameras/cam1/params", body).await;
-            assert_eq!(status, 200);
+            s.press(json!({ "gamma": { "luma": -0.05 } })).await;
             assert_eq!(s.ride(), Some(RideState::Stopped), "at once");
         }
         s.rig.poll().await;
@@ -241,32 +253,133 @@ async fn a_hand_on_the_wheel_ends_it_until_it_is_switched_on_again() {
     }
 }
 
+/// The ride went past these values a moment ago, or the press names no wheel at all.
 #[tokio::test]
-async fn a_whole_wheel_with_an_old_luma_of_its_own_is_no_hand_on_it() {
+async fn a_press_on_a_value_the_ride_had_a_moment_ago_is_a_hand() {
+    for reset in [false, true] {
+        let mut s = Stage::open("", riding()).await;
+        s.bare = Some(SHADOW);
+        s.run(2).await;
+        let had = s.wheel();
+        s.run(1).await;
+        assert!(had > 0.02 && s.wheel() > had + 0.02, "{had} {}", s.wheel());
+        let (body, to) = if reset {
+            (json!({ "reset": true }), 0.0)
+        } else {
+            (json!({ "gamma": { "luma": had } }), had)
+        };
+        s.press(body.clone()).await;
+        // This relay does not know the reset.
+        s.turn(to);
+        s.rig.poll().await;
+        s.run(1).await;
+        assert_eq!(
+            (s.wheel(), s.ride()),
+            (to, Some(RideState::Stopped)),
+            "{body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_recalled_preset_is_a_hand_on_the_wheel_too() {
     let mut s = Stage::open("", riding()).await;
-    s.bare = Some(SHADOW);
-    s.run(2).await;
-    let old = s.wheel();
     s.run(1).await;
-    assert!(s.wheel() > old);
-    let set = |gamma| SetRequest {
-        color: Some(Box::new(ColorSet {
-            gamma: Some(gamma),
-            ..ColorSet::default()
-        })),
-        ..SetRequest::default()
+    let body = json!({ "cameras": ["cam1"] });
+    let (_, v) = s.rig.call("PUT", "/api/presets/one", body).await;
+    assert!(v.get("error").is_none(), "{v}");
+    s.bare = Some(SHADOW);
+    s.run(3).await;
+    let body = json!({ "all": true });
+    let (_, v) = s.rig.call("POST", "/api/presets/one/recall", body).await;
+    assert_eq!(v["results"][0]["outcome"], "partial", "no iris: {v}");
+    s.run(1).await;
+    assert_eq!((s.wheel(), s.ride()), (0.0, Some(RideState::Stopped)));
+}
+
+/// The camera takes the gamma of a step and not its saturation, or takes it and the answer is lost.
+#[tokio::test]
+async fn a_step_that_landed_without_a_clean_answer_is_no_hands() {
+    for lost in [false, true] {
+        let mut s = Stage::live(riding()).await;
+        s.run(2).await;
+        if lost {
+            *s.rig.relay.loses.lock().unwrap() = true;
+        } else {
+            *s.rig.relay.gamma_only.lock().unwrap() = Some(true);
+        }
+        s.bare = Some(SHADOW);
+        s.run(8).await;
+        assert!(s.wheel() > 0.0, "lost: {lost}");
+        assert_eq!((s.hands(), s.stopped()), (0, false), "lost: {lost}");
+        *s.rig.relay.loses.lock().unwrap() = false;
+        s.run(12).await;
+        assert!(s.wheel() > 0.08, "lost: {lost}, {}", s.wheel());
+        assert_eq!((s.hands(), s.stopped()), (0, false), "lost: {lost}");
+    }
+}
+
+/// While live nobody takes a wrong saturation back.
+#[tokio::test]
+async fn a_hands_saturation_stays_whatever_begins_anew_and_none_goes_above_the_look() {
+    let saturate = |s: &Stage, v| {
+        let mut state = s.rig.relay.state.lock().unwrap();
+        state.color.as_mut().unwrap().saturation = Some(v);
     };
-    let gamma = WheelSet {
-        red: Some(0.02),
-        luma: Some(old),
-        ..WheelSet::default()
-    };
-    let body = serde_json::to_value(set(gamma)).unwrap();
-    s.rig.call("PUT", "/api/cameras/cam1/params", body).await;
+    let is = |s: &Stage| s.rig.relay.state.lock().unwrap().color.unwrap().saturation;
+    let mut s = Stage::live(riding()).await;
+    s.turn(-0.10);
     s.rig.poll().await;
-    s.run(4).await;
-    assert_ne!(s.ride(), Some(RideState::Stopped));
-    assert!(s.wheel() > 0.08, "{}", s.wheel());
+    s.run(20).await;
+    saturate(&s, 0.9);
+    s.rig.poll().await;
+    s.run(2).await;
+    assert_eq!(s.rig.state.grade.store.camera("cam1").saturation, Some(0.9));
+    // A camera that was gone for a moment, and the switch pressed again: a new ride.
+    s.rig.relay.state.lock().unwrap().online = false;
+    s.rig.poll().await;
+    s.run(1).await;
+    s.rig.relay.state.lock().unwrap().online = true;
+    s.rig.poll().await;
+    s.bare = Some(SHADOW);
+    s.run(8).await;
+    assert!(s.wheel() > -0.02, "{}", s.wheel());
+    assert_eq!(is(&s), Some(0.9));
+
+    // The look's own saturation at the look's own gamma is the most.
+    let own = bkshading::grade::look::live().at(100).corrector;
+    let own = own.get("saturation").unwrap();
+    let mut s = Stage::live(riding()).await;
+    saturate(&s, own);
+    s.rig.poll().await;
+    let mut last = own;
+    for bare in [0.85, SHADOW] {
+        s.bare = Some(bare);
+        for _ in 0..8 {
+            s.run(1).await;
+            let now = is(&s).unwrap();
+            assert!(now <= own + 1e-9, "{now} above {own}");
+            assert!((now - last).abs() <= 0.13, "{last} -> {now}");
+            last = now;
+        }
+    }
+}
+
+#[tokio::test]
+async fn pressed_on_again_while_it_runs_it_keeps_its_rest() {
+    let mut s = Stage::open("", riding()).await;
+    s.run(1).await;
+    s.bare = Some(SHADOW);
+    s.run(6).await;
+    let up = s.wheel();
+    assert!(up > 0.08);
+    s.put(json!({ "ride": true })).await;
+    s.run(8).await;
+    assert_eq!(
+        s.rig.state.grade.store.ride("cam1").unwrap().rest,
+        Some(0.0)
+    );
+    assert!((s.wheel() - up).abs() < 0.03, "{up} -> {}", s.wheel());
 }
 
 #[tokio::test]
@@ -275,7 +388,12 @@ async fn a_late_reading_of_its_own_values_is_no_hands() {
     s.bare = Some(0.66);
     s.run(2).await;
     let old = s.rig.relay.state.lock().unwrap().clone();
+    let wheel = s.wheel();
     s.run(1).await;
+    assert!(
+        (s.wheel() - wheel).abs() > 0.01,
+        "it has to be another value"
+    );
     // The pump asked before the last steps and publishes after them.
     let state = &s.rig.state;
     state

@@ -44,6 +44,8 @@ pub struct Relay {
     pub writes: Arc<Mutex<Vec<Value>>>,
     /// The next writes fail.
     pub broken: Arc<Mutex<bool>>,
+    /// The writes land and the answers are lost.
+    pub loses: Arc<Mutex<bool>>,
     /// The camera takes no colour (`Some(false)`), or only the gamma of it (`Some(true)`); the relay
     /// names the colour then.
     pub gamma_only: Arc<Mutex<Option<bool>>>,
@@ -130,6 +132,9 @@ impl Relay {
                 }
             }
         }
+        if *self.loses.lock().unwrap() {
+            return None;
+        }
         if *self.queues.lock().unwrap() {
             return Some(json!({ "applied": 0 }));
         }
@@ -142,6 +147,7 @@ impl Relay {
             state: Arc::new(Mutex::new(camera(kelvin, raw))),
             writes: Arc::default(),
             broken: Arc::default(),
+            loses: Arc::default(),
             gamma_only: Arc::default(),
             queues: Arc::default(),
             stuck: Arc::default(),
