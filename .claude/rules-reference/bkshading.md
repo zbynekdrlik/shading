@@ -1056,18 +1056,16 @@ goes onto one camera, all, or the cameras selected on the cards, each camera get
   protection is the narrow range around the look (`MIRED_LIMIT`), not a better reading.
 - **The goal is the professional look (`live`), never a picture of the moment** (owner, 27.12.2026). Do not
   save what the cameras show now as a look, or as a reference, to make a complaint go away.
-- **A camera that is shown is spared** (owner, 27.12.2026: every write is seen as a flicker). In program and in
-  preview nothing goes out for 30 s after a cut, then one correction of one thing in at most 10 steps, one a
-  second, then 30 s of quiet (`grade/window.rs`). Its mired step 3.4 = one 50 K step from 3850 K up; below
-  that kelvin holds there. No tally or program 0: nothing at all goes out, since a cut would not be seen.
-- `[venue] live_url` (Companion's variable `live`, read only) `0` lifts that: nobody watches. No answer = the last
-  value, none yet = live.
-- Off program the steps are small too (`STEP`: 100 K, gamma 0.02, saturation 0.015): the camera can be cut
-  to a second later. Only a proposal, written by a person's press, goes the whole way at once.
-- **Saturation** (`control/saturation.rs`, shading#129; the pastor in the shadow was red on air). Skin over 1.4 times
-  the look's for 4 s, or a face too dark to read for 10 s, lowers a limit, also in `too-dark` and
-  `coloured-light`, never below 0.85. It goes up again after a minute of good readings. A raised gamma is not
-  made up for by saturation: that put the knob at 1.359 for a look of 1.213.
+- **While the venue is live the colours of ALL cameras are locked** (owner, 27.12.2026, shading#90; every
+  write is seen as a flicker). `run::locked` decides, once before the decision and again right before the
+  write. `[venue] live_url` = Companion's variable `live`, read only; only a plain `0` is not live. No
+  answer = the last value, none yet = live. Without `[venue]` a camera is held in program, in preview,
+  without a tally and at program 0. Do not bring back corrections of the colour while live, not for a red
+  face in the shadow either (shading#129): that is the exposure's work (shading#130).
+- The steps are small (`STEP`: 100 K, gamma 0.02, saturation 0.015): the camera can be cut to a second later.
+  Only a proposal, written by a person's press, goes the whole way at once.
+- A raised gamma is not made up for by saturation (`wanted_saturation`): that put the knob at 1.359 for a look
+  of 1.213, and the preacher in the shadow was red on air.
 - A saturation set by hand is kept in `bkshading-grade.json` as the most the grader sets, until another hand, a
   chosen or saved look, another strength or a `stop`. A hand's 1.0 went back to 1.395 before that.
 - camera-box's rig test writes every camera's CURRENT kelvin through the params route each few seconds
