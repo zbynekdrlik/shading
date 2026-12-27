@@ -6,6 +6,8 @@ Subcommands (each exits non-zero with a message naming what is wrong):
                            (a BASE_REF without a Cargo.toml passes: the first release).
   binary-version BIN       BIN --version must print one line whose LAST word is the workspace
                            version (camera-box reads the relay's that way, docs/CONTRACT.md).
+  glibc BIN                refuse a Linux binary that needs a newer glibc than the oldest one
+                           promised in docs/CONTRACT.md: it would not start there.
   stage BUILD DIST         check the CI binaries in BUILD are built for their asset's machine
                            (ELF e_machine / PE), copy them into DIST under their
                            release asset names (executable), the Linux service as a tarball with
@@ -30,6 +32,8 @@ import tarfile
 import tomllib
 
 REPO = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+# Of Ubuntu 24.04, the oldest system the Linux binaries have to start on (docs/CONTRACT.md).
+OLDEST_GLIBC = (2, 39)
 SEMVER = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 
 # Release asset name -> path of its source file inside the CI download dir (BUILD).
@@ -97,6 +101,19 @@ def version_check(base_ref, repo=REPO):
             "[workspace.package].version in Cargo.toml"
         )
     return f"ok: {head} > {base} ({base_ref})"
+
+
+def glibc(binary):
+    # The names of the versions it needs stand alone in its string table, for every machine alike.
+    with open(binary, "rb") as f:
+        found = re.findall(rb"\0GLIBC_(\d+)\.(\d+)(?:\.\d+)?(?=\0)", f.read())
+    if not found:
+        raise ReleaseError(f"{binary} names no glibc version")
+    needs = max((int(major), int(minor)) for major, minor in found)
+    text = ".".join(map(str, needs))
+    if needs > OLDEST_GLIBC:
+        raise ReleaseError(f"{binary} needs glibc {text}, more than {'.'.join(map(str, OLDEST_GLIBC))}")
+    return f"ok: {binary} needs glibc {text}"
 
 
 def binary_version(binary, repo=REPO):
@@ -261,6 +278,7 @@ def main(argv):
     commands = {
         "version-check": (version_check, 1),
         "binary-version": (binary_version, 1),
+        "glibc": (glibc, 1),
         "stage": (stage, 2),
         "publish": (publish, 1),
     }
