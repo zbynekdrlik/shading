@@ -32,7 +32,12 @@ test("the panel says the scene and whether it is live, also an unknown one and n
   await says(request, { scena: "" });
   await expect(line(page)).toHaveText("Scéna: zatiaľ žiadna · nevysiela sa", { timeout: 10000 });
   await says(request, { scena: null });
-  await expect(line(page)).toHaveText("Scéna: neznáma, Companion neodpovedá · nevysiela sa", { timeout: 10000 });
+  await expect(line(page)).toHaveText("Scéna: neznáma, Companion neodpovedá", { timeout: 10000 });
+  // Switched off the service asks nobody, so there is nothing to say.
+  await request.put(`${SVC}/api/state`, { data: { state: "off" } });
+  await expect(line(page)).toBeHidden({ timeout: 10000 });
+  await request.put(`${SVC}/api/state`, { data: { state: "on" } });
+  await expect(line(page)).toBeVisible({ timeout: 10000 });
   gate.assertClean();
 });
 
@@ -41,8 +46,11 @@ test("without a scene address in the configuration there is no such line, consol
   await neutraliseServiceWorker(page);
   await page.goto(PANEL);
   await waitForApp(page);
-  // The service has answered.
-  await page.waitForResponse((r) => r.url().endsWith("/api/grade") && r.ok());
+  const answered = () => page.waitForResponse((r) => r.url().endsWith("/api/grade") && r.ok());
+  expect(await (await answered()).json()).not.toHaveProperty("venue");
+  // By the next answer the page has shown the first.
+  await answered();
+  await expect(line(page)).toHaveCount(1);
   await expect(line(page)).toBeHidden();
   gate.assertClean();
 });

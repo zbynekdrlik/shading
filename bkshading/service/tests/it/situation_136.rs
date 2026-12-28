@@ -25,9 +25,10 @@ fn lines(path: &Path) -> Vec<Value> {
 }
 
 /// Waits until the record has a line that `is` it, and gives all of them.
-fn until(path: &Path, is: impl Fn(&Value) -> bool) -> Vec<Value> {
+fn until(path: &Path, is: impl Fn(&Value) -> bool, meanwhile: impl Fn()) -> Vec<Value> {
     let end = Instant::now() + Duration::from_secs(20);
     loop {
+        meanwhile();
         let text = std::fs::read_to_string(path).unwrap_or_default();
         // The last line may be under way.
         if text.ends_with('\n') {
@@ -75,8 +76,15 @@ impl Recorded {
 
     /// Everything so far, once `mark`, a scene, is written behind it.
     fn all(&self, mark: &str) -> Vec<Value> {
-        self.scene(mark);
-        until(&self.path, |l| l["scene"]["word"] == mark)
+        self.rig.state.grade.venue.scene.says(mark);
+        until(
+            &self.path,
+            |l| l["scene"]["word"] == mark,
+            || {
+                // Again when the queue was full.
+                situation::look(&self.rig.state, self.rig.now);
+            },
+        )
     }
 }
 
@@ -166,10 +174,17 @@ async fn a_line_has_nothing_but_the_known_keys() {
     let mut r = Recorded::open(TALLY).await;
     r.set(json!({ "mode": "auto" })).await;
     r.rig.run(20).await;
+    let look = "/api/looks/Marienka";
+    let (_, v) = r.rig.call("PUT", look, json!({ "camera": "cam1" })).await;
+    assert!(v.get("error").is_none(), "{v}");
+    r.set(json!({ "look": "Marienka" })).await;
+    r.rig.run(20).await;
     r.rig.relay.turn_kelvin(6000);
     r.rig.poll().await;
     r.rig.run(2).await;
     let all = r.all("kazen");
+    let text = std::fs::read_to_string(&r.path).unwrap();
+    assert!(!text.contains("Marienka"));
     assert!(all.iter().any(|l| on(l, "hand")));
     let known = [
         "atMs", "on", "scene", "live", "tally", "version", "camera", "onAir", "preview", "mode",
@@ -209,6 +224,39 @@ async fn a_movement_of_the_exposure_ride_is_one_line() {
     let change = &moved[0]["changes"][0];
     assert_eq!(change["key"], "gamma.luma");
     assert!(change["to"].as_f64() > change["from"].as_f64(), "{change}");
+}
+
+/// Switched off in the middle, what the ride has done so far is in the record all the same.
+#[tokio::test]
+async fn a_movement_of_the_ride_that_breaks_off_is_a_line_too() {
+    let mut r = Recorded::open(TALLY).await;
+    r.set(json!({ "mode": "auto", "look": "live", "ride": true }))
+        .await;
+    let mut i = 0;
+    while r.rig.relay.written() < 3 {
+        i += 1;
+        assert!(i < 300, "the ride does not move");
+        r.rig.now += 100;
+        let light = if i < 60 { 0.54 } else { 0.30 };
+        let skins = r.rig.state.previews.skin();
+        skins.lit("cam1", r.rig.now, || Some(light));
+        ride_run::tick(&r.rig.state, &r.rig.cam, r.rig.now).await;
+        r.rig.poll().await;
+    }
+    let wheel = {
+        let state = r.rig.relay.state.lock().unwrap();
+        state.color.as_ref().unwrap().gamma.unwrap().luma
+    };
+    r.set(json!({ "ride": false })).await;
+    ride_run::tick(&r.rig.state, &r.rig.cam, r.rig.now).await;
+    let all = r.all("kazen");
+    let moved: Vec<&Value> = all.iter().filter(|l| on(l, "ride")).collect();
+    assert_eq!(moved.len(), 1, "{moved:?}");
+    let change = &moved[0]["changes"][0];
+    assert_eq!(
+        (&change["key"], &change["to"]),
+        (&json!("gamma.luma"), &json!(wheel))
+    );
 }
 
 /// What the grader said, wrote and kept in a play with everything in it.
@@ -372,10 +420,9 @@ async fn the_service_asks_for_the_scene_and_records_it() {
             .unwrap(),
     );
     let path = state.join(situation::DEFAULT_SITUATION_FILE);
-    until(&path, |l| {
-        l["scene"]["word"] == "chvaly" && l["live"] == true
-    });
+    let chvaly = |l: &Value| l["scene"]["word"] == "chvaly" && l["live"] == true;
+    until(&path, chvaly, || ());
     companion.says("scena", Says::Word("kazen"));
-    let all = until(&path, |l| l["scene"]["word"] == "kazen");
+    let all = until(&path, |l| l["scene"]["word"] == "kazen", || ());
     assert!(on(&all[0], "start") && on(all.last().unwrap(), "scene"));
 }

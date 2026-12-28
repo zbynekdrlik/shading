@@ -159,10 +159,14 @@ async fn a_scene_that_never_answers_does_not_hold_live_up() {
         let requests = companion.requests.lock().unwrap();
         requests.iter().filter(|r| r.contains(name)).count()
     };
-    while asked("/scena/") < 2 {
+    // Four more answers while the first question for the scene is still open.
+    let end = std::time::Instant::now() + Duration::from_secs(20);
+    let (before, scenes) = (asked("/live/"), asked("/scena/"));
+    while asked("/live/") < before + 4 {
+        assert!(std::time::Instant::now() < end, "live is not asked");
         tokio::time::sleep(OFTEN).await;
     }
-    assert!(asked("/live/") >= 10, "{} times", asked("/live/"));
+    assert!(asked("/scena/") <= scenes + 1, "live waits for the scene");
 }
 
 #[tokio::test]
