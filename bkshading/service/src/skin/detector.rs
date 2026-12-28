@@ -18,6 +18,9 @@ const STRIDES: [usize; 3] = [8, 16, 32];
 const SCORE: f32 = 0.6;
 /// Two boxes that share more than this part are the same face.
 pub const SAME: f64 = 0.3;
+/// A side of the four parts a wide picture is looked at in, in parts of its own. They share a fifth
+/// of the picture, so a face too small for the whole one is not cut by all of them.
+const PART: f64 = 0.6;
 
 static MODEL: &[u8] = include_bytes!("model/face_detection_yunet_2023mar.onnx");
 
@@ -109,14 +112,43 @@ impl Detector {
         Ok(Self { model, outputs })
     }
 
-    /// The faces in `frame`, the surest first.
+    /// The faces in `frame`, the surest first. One that shows none is looked at in four parts too: the
+    /// network gets it so small that a face of a wide shot is lost (shading#137).
     pub fn find(&self, frame: &RawFrame) -> Result<Vec<Face>, String> {
         if !frame.is_valid() {
             return Err(format!("face detector: invalid frame {frame:?}"));
         }
-        let (grey, scale) = shrink(frame);
-        self.run(&grey, scale)
-            .map_err(|e| format!("face detector: {e:#}"))
+        let whole = self.look(frame, (0, 0), (frame.width, frame.height))?;
+        let size = [frame.width, frame.height].map(|v| (f64::from(v) * PART) as u32);
+        if !whole.is_empty() || (size[0] as usize) < WIDTH {
+            return Ok(whole);
+        }
+        let (right, down) = (frame.width - size[0], frame.height - size[1]);
+        let mut found = Vec::new();
+        for corner in [(0, 0), (right, 0), (0, down), (right, down)] {
+            for face in self.look(frame, corner, (size[0], size[1]))? {
+                add(&mut found, face);
+            }
+        }
+        Ok(found)
+    }
+
+    /// The faces in the part of `frame` of this `size` at `corner`.
+    fn look(
+        &self,
+        frame: &RawFrame,
+        corner: (u32, u32),
+        size: (u32, u32),
+    ) -> Result<Vec<Face>, String> {
+        let (grey, scale) = shrink(frame, corner, size);
+        let mut faces = self
+            .run(&grey, scale)
+            .map_err(|e| format!("face detector: {e:#}"))?;
+        for face in &mut faces {
+            face.x += f64::from(corner.0);
+            face.y += f64::from(corner.1);
+        }
+        Ok(faces)
     }
 
     fn run(&self, grey: &[f32], scale: f64) -> TractResult<Vec<Face>> {
@@ -152,18 +184,25 @@ impl Detector {
         found.sort_by(|a, b| b.0.total_cmp(&a.0));
         let mut faces: Vec<Face> = Vec::new();
         for (_, face) in found {
-            if faces.iter().all(|f| f.shared(&face) < SAME) {
-                faces.push(face);
-            }
+            add(&mut faces, face);
         }
         Ok(faces)
     }
 }
 
-/// `frame` in grey, made smaller by averaging to fit [`WIDTH`] x [`HEIGHT`] (the rest stays
-/// black), and how many frame pixels one of its pixels is.
-fn shrink(frame: &RawFrame) -> (Vec<f32>, f64) {
-    let (w, h) = (frame.width as usize, frame.height as usize);
+/// Adds `face` unless it is one of `faces`.
+fn add(faces: &mut Vec<Face>, face: Face) {
+    if faces.iter().all(|f| f.shared(&face) < SAME) {
+        faces.push(face);
+    }
+}
+
+/// The part of `frame` of this `size` at `corner` in grey, made smaller by averaging to fit
+/// [`WIDTH`] x [`HEIGHT`] (the rest stays black), and how many frame pixels one of its pixels is.
+fn shrink(frame: &RawFrame, corner: (u32, u32), size: (u32, u32)) -> (Vec<f32>, f64) {
+    let (left, top) = (corner.0 as usize, corner.1 as usize);
+    let (w, h) = (size.0 as usize, size.1 as usize);
+    let line_of = frame.width as usize;
     let scale = (w as f64 / WIDTH as f64)
         .max(h as f64 / HEIGHT as f64)
         .max(1.0);
@@ -179,7 +218,8 @@ fn shrink(frame: &RawFrame) -> (Vec<f32>, f64) {
             }
             let mut sum = 0u32;
             for row in rows.clone() {
-                let line = &frame.rgb[(row * w + columns.start) * 3..(row * w + columns.end) * 3];
+                let start = (top + row) * line_of + left;
+                let line = &frame.rgb[(start + columns.start) * 3..(start + columns.end) * 3];
                 for p in line.as_chunks::<3>().0 {
                     // Rec.709 luma in 1/256.
                     sum += u32::from(p[0]) * 54 + u32::from(p[1]) * 183 + u32::from(p[2]) * 19;

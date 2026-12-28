@@ -193,16 +193,56 @@ fn a_locked_place_without_a_face_is_never_read() {
         assert_eq!(watch.source("cam1", t), Some(FaceSource::Autofocus));
         let (view, _) = seconds(&watch, &both(Some(0)), t, NEEDED);
         assert!(is(&steady(view), ANNA));
-        assert!(!watch.loaded());
     }
 }
 
 #[test]
-fn an_empty_stage_is_no_face_and_no_work_for_the_own_detector() {
+fn an_empty_stage_is_no_face_after_a_look_of_its_own() {
     let watch = listening();
-    let (view, _) = seconds(&watch, &nobody(), T0, 2);
+    let (view, t) = seconds(&watch, &nobody(), T0, 2);
     assert_eq!(view, View::Not(SkinStatus::NoFace));
-    assert!(!watch.loaded());
+    assert!(watch.loaded(), "looked for here too (shading#137)");
+    assert_eq!(watch.source("cam1", t), Some(FaceSource::Autofocus));
+}
+
+/// shading#137: autofocus lost the speaker for minutes while the face was plain in the picture.
+#[test]
+fn a_face_autofocus_does_not_see_is_looked_for_here() {
+    let watch = listening();
+    let mut now = T0;
+    for _ in 0..NEEDED {
+        second(&watch, &bluford(), &nobody(), now);
+        now += 1000;
+    }
+    assert!(watch.reading("cam1", now).is_some(), "the face is there");
+    assert_eq!(watch.source("cam1", now), Some(FaceSource::Own));
+    // The one autofocus sees again is the same person.
+    let view = second(&watch, &bluford(), &bluford_seen(), now);
+    steady(view);
+    assert_eq!(watch.source("cam1", now), Some(FaceSource::Autofocus));
+}
+
+/// shading#137
+#[test]
+fn a_person_only_kept_in_mind_is_read_at_their_place_and_nobody_else_is() {
+    for word in ["back", "held"] {
+        let here = with(bluford_seen(), word, json!(true));
+        let mut elsewhere = here.clone();
+        elsewhere["faces"][0]["x"] = json!(0);
+        elsewhere["faces"][0]["y"] = json!(0);
+        elsewhere["faces"][0]["width"] = json!(60);
+        elsewhere["faces"][0]["height"] = json!(60);
+        for (answer, there) in [(here, true), (elsewhere, false)] {
+            let watch = listening();
+            let mut now = T0;
+            for _ in 0..NEEDED {
+                second(&watch, &bluford(), &answer, now);
+                now += 1000;
+            }
+            let read = watch.reading("cam1", now).is_some();
+            assert_eq!(read, there, "{word}");
+        }
+    }
 }
 
 /// Bluford as autofocus would give him: the own detector's box, larger scale, by its corner.
