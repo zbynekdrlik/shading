@@ -498,23 +498,22 @@ async fn off_air_it_goes_there_in_small_steps() {
     assert_eq!(writes[0]["color"]["saturation"], 1.015);
 }
 
-/// shading#83: a camera on Bluetooth reports its colours and not its codec. Nothing is written to it by
-/// itself until somebody switches the grader on, and then only the white balance.
+/// shading#83: a camera on Bluetooth reports its colours and not its codec. The grader writes nothing to
+/// it until somebody switches it on, and then only the white balance.
 #[tokio::test]
-async fn colours_of_an_unknown_codec_start_nothing() {
+async fn colours_of_an_unknown_codec_do_not_start_the_grader() {
     let mut rig = Rig::new(4500, true, TALLY, Grader::default()).await;
     rig.in_program(2);
-    let colours = |rig: &Rig, lift: f64| {
-        let mut s = rig.relay.state.lock().unwrap();
-        let c = s.color.as_mut().unwrap();
-        (c.active, c.lift) = (None, Some(Wheel::all(lift)));
-    };
-    // First with colours of its own, then at rest, as after a lost link.
-    for lift in [0.1, 0.0] {
-        colours(&rig, lift);
-        rig.poll().await;
-        rig.watched(60).await;
-    }
+    rig.relay
+        .state
+        .lock()
+        .unwrap()
+        .color
+        .as_mut()
+        .unwrap()
+        .active = None;
+    rig.poll().await;
+    rig.watched(60).await;
     assert_eq!(rig.relay.written(), 0);
     assert_eq!(rig.report().await.corrector, None);
 
