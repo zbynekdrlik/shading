@@ -9,6 +9,7 @@
 //! - [`ride`]: the exposure follows the face of a speaker who walks, pure;
 //! - [`ride_run`]: its IO, the only writes while live;
 //! - [`reassess`]: one press opens the lock for all cameras for a moment;
+//! - [`scene_look`]: the same once by itself after a change of scene;
 //! - [`venue`]: whether the venue is live and its scene, asked of Companion;
 //! - [`situation`]: the record of what was seen, decided and written, which changes nothing;
 //! - [`store`]: mode, look, strength and the last known values per camera, kept over a restart;
@@ -23,6 +24,7 @@ pub mod reassess;
 pub mod ride;
 pub mod ride_run;
 pub mod run;
+pub mod scene_look;
 pub mod situation;
 pub mod store;
 pub mod values;

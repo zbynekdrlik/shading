@@ -1,5 +1,5 @@
 //! The automatic grader's routes (shading#90): `GET /api/grade` (every camera's mode and state, and the
-//! scene), `POST /api/grade/reassess` and `…/undo` (a new look at the locked colours),
+//! scene), `PUT /api/grade` (what holds for all cameras), `POST /api/grade/reassess` and `…/undo` (a new look at the locked colours),
 //! `GET` / `PUT /api/cameras/:id/grade`, `POST …/grade/{apply,undo,stop}`, and the looks. A refusal
 //! is 200 `{error}` (Chromium logs every 4xx as a console error); an unknown camera or press is
 //! 404, a failed file write 500 `{error: "write"}`.
@@ -9,11 +9,11 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Json, Response},
 };
-use bkshading_proto::grade::{GradePress, GradePut, GradeRefusal, LookPut};
+use bkshading_proto::grade::{GradeAllPut, GradePress, GradePut, GradeRefusal, LookPut};
 
 use super::{capped_body, post_client, AppState};
 use crate::config::CameraConfig;
-use crate::grade::{reassess, run};
+use crate::grade::{reassess, run, scene_look};
 use crate::preview::store::wall_clock_ms;
 
 pub(super) type Peer = ConnectInfo<std::net::SocketAddr>;
@@ -47,12 +47,36 @@ pub(super) async fn body_of<T: serde::de::DeserializeOwned>(
 
 pub(super) async fn badges(State(state): State<AppState>) -> Response {
     let view = reassess::view(&state);
-    let mut answer = serde_json::json!({ "cameras": state.grade.badges(), "reassess": view });
+    let mut answer = serde_json::json!({
+        "cameras": state.grade.badges(),
+        "reassess": view,
+        "sceneLook": state.grade.store.scene_look(),
+    });
     let venue = &state.config.venue;
     if venue.scene_url().is_some() {
         answer["venue"] = serde_json::json!(state.grade.venue.view(venue));
     }
     Json(answer).into_response()
+}
+
+/// `PUT /api/grade`: the switch for a look after a change of scene.
+pub(super) async fn put_all(
+    State(state): State<AppState>,
+    ConnectInfo(peer): Peer,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Body,
+) -> Response {
+    let client = post_client(peer, &headers);
+    let put: GradeAllPut = match body_of(&state, body, &client).await {
+        Ok(put) => put,
+        Err(answer) => return *answer,
+    };
+    if let Some(on) = put.scene_look {
+        if let Err(why) = scene_look::switch(&state, on, &client).await {
+            return refused(why);
+        }
+    }
+    badges(State(state)).await
 }
 
 /// `POST /api/grade/reassess`, without a body: a Companion button sends the same.

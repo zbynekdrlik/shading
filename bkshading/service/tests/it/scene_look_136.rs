@@ -4,7 +4,7 @@
 use bkshading::grade::reassess;
 use bkshading::grade::run::Grader;
 use bkshading::grade::situation::{Situation, DEFAULT_SITUATION_FILE};
-use bkshading::grade::store::GradeStore;
+use bkshading::grade::store::{GradeDoc, GradeStore};
 use bkshading::grade::venue::Variable;
 use bkshading_proto::skin::{SkinColor, SkinReading};
 use serde_json::{json, Value};
@@ -299,7 +299,9 @@ async fn the_switch_is_kept_over_a_restart_and_the_record_says_who_began() {
     let grader = Grader::new(store).with_situation(record);
     show.stage.rig.state.grade = grader;
     let state = show.stage.rig.state.clone();
-    state.grade.store.change(|d| Ok(*d = doc)).unwrap();
+    let store = &state.grade.store;
+    let take = |d: &mut GradeDoc| std::mem::replace(d, doc);
+    store.change(|d| Ok(take(d))).unwrap();
     assert_eq!(kept(&GradeStore::open(Some(file))), true);
 
     show.scene("chvaly");

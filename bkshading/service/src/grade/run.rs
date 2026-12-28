@@ -30,6 +30,7 @@ use super::control::{aim, Input, Memory, Scope};
 use super::look::{valid_name, Look, Offset};
 use super::reassess::{self, Course};
 use super::ride_run::{self, Rides};
+use super::scene_look::{self, SceneLook};
 use super::situation::{self, On, Situation};
 use super::store::{CameraGrade, GradeStore, RideSet};
 use super::values::{self, corrector_acts, neutral, Known, Values, KELVIN, SATURATION, TINT};
@@ -157,6 +158,7 @@ pub struct Grader {
     live: Arc<Mutex<HashMap<String, Live>>>,
     white: Arc<Mutex<White>>,
     course: Arc<Mutex<Course>>,
+    scene_look: Arc<Mutex<SceneLook>>,
     /// One write to a camera at a time.
     writes: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
 }
@@ -193,6 +195,11 @@ impl Grader {
 
     pub(super) fn course(&self) -> MutexGuard<'_, Course> {
         self.course.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Taken inside [`Self::course`], never the other way round.
+    pub(super) fn scene_look(&self) -> MutexGuard<'_, SceneLook> {
+        self.scene_look.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// What camera `id` steers to is another now.
@@ -317,6 +324,7 @@ pub async fn tick(state: &AppState, cam: &CameraConfig, now: u64) {
     let grader = &state.grade;
     let id = cam.id.as_str();
     reassess::ends(state);
+    scene_look::follow(state, now);
     let settings = grader.store.camera(id);
     let asked = grader.live(id, |l| {
         l.asked_ms
@@ -350,6 +358,7 @@ pub async fn tick(state: &AppState, cam: &CameraConfig, now: u64) {
         }
         situation::saw(state, id, &settings, status, None, now);
         reassess::saw(state, id, status, now);
+        scene_look::saw(state, id, status, now);
     };
     if !state.agg.power().is_on() {
         return wait(GradeStatus::ServiceOff);
@@ -472,6 +481,7 @@ pub async fn tick(state: &AppState, cam: &CameraConfig, now: u64) {
     situation::saw(state, id, &settings, decision.status, decided, now);
     if auto {
         reassess::saw(state, id, decision.status, now);
+        scene_look::saw(state, id, decision.status, now);
     }
     if auto && !decision.changes.is_empty() {
         automatic_step(state, cam, decision.changes, input.scope, now).await;
@@ -532,7 +542,11 @@ async fn automatic_step(
             .ok_or(GradeRefusal::NothingToDo)
     };
     // The next look at the camera shows what came of it.
-    let _ = write(state, cam, changes, GradeEvent::Step, now, go).await;
+    let done = write(state, cam, changes, GradeEvent::Step, now, go).await;
+    // One that failed may have reached the camera.
+    if decided == Scope::Colours && done != Err(GradeRefusal::NothingToDo) {
+        state.grade.scene_look().moved();
+    }
 }
 
 /// Takes over what the camera has after a write of `changes`, a `step` of the service's own or a

@@ -2,7 +2,7 @@
 //! press, for all cameras on automatic together. They are measured for some seconds, go in small steps
 //! to their common goal (white, tint and saturation only), and are locked again there or after
 //! [`MOST_MS`]. In coloured light, or when no camera is sure of a face, nothing changes. One press takes
-//! it back.
+//! it back. After a change of scene it can begin by itself ([`super::scene_look`]).
 //!
 //! [`Course`] is pure; the automatic's own tick feeds it. All of it lives in memory: a restart locks.
 
@@ -45,7 +45,7 @@ pub struct Course {
 }
 
 /// Whether it stands on a calm, readable face in an honest light.
-fn sure(status: GradeStatus) -> bool {
+pub(super) fn sure(status: GradeStatus) -> bool {
     use GradeStatus as S;
     matches!(status, S::InLook | S::Locked | S::AtLimit | S::NotHelping)
 }
@@ -87,12 +87,16 @@ impl Course {
         run.is_some_and(|r| now.saturating_sub(r.began) < MOST_MS)
     }
 
+    pub(super) fn under_way(&self) -> bool {
+        self.run.is_some()
+    }
+
     /// Nothing under way, nothing to say and nothing to take back.
     fn at_rest(&self) -> bool {
         self.run.is_none() && self.ended.is_none() && self.before.is_empty()
     }
 
-    fn begin(&mut self, now: u64) {
+    pub(super) fn begin(&mut self, now: u64) {
         // One that is older has no camera left to feed it.
         let goes_on = |r: &Run| now.abs_diff(r.began) < MOST_MS;
         if !self.run.as_ref().is_some_and(goes_on) {
@@ -158,7 +162,7 @@ impl Course {
 }
 
 /// The configured cameras on automatic: one that is gone can still be in the file.
-fn on_auto(state: &AppState) -> Vec<&CameraConfig> {
+pub(super) fn on_auto(state: &AppState) -> Vec<&CameraConfig> {
     let doc = state.grade.store.doc();
     let runs = |c: &&CameraConfig| doc.cameras.get(&c.id).is_some_and(|g| g.runs());
     let cameras = state.config.cameras.iter();
@@ -184,6 +188,11 @@ fn any_locked(state: &AppState, group: &[(String, Values)]) -> bool {
     group.iter().any(|(id, _)| locked(state, id))
 }
 
+/// Whether a camera on automatic is locked, so that a new look does something.
+pub(super) fn possible(state: &AppState) -> bool {
+    any_locked(state, &group(state))
+}
+
 /// Once the automatic is off everywhere, works on its own again or the service is off, the values from
 /// before are no way back for the next time.
 pub(super) fn ends(state: &AppState) {
@@ -207,7 +216,7 @@ pub(super) fn saw(state: &AppState, id: &str, status: GradeStatus, now: u64) {
 }
 
 pub fn view(state: &AppState) -> ReassessView {
-    let possible = any_locked(state, &group(state));
+    let possible = possible(state);
     let course = state.grade.course();
     ReassessView {
         state: course.state(),
@@ -218,10 +227,11 @@ pub fn view(state: &AppState) -> ReassessView {
 
 /// `POST /api/grade/reassess`. One that is under way goes on.
 pub fn press(state: &AppState, by: &str, now: u64) -> Result<(), GradeRefusal> {
-    if !any_locked(state, &group(state)) {
+    if !possible(state) {
         return Err(GradeRefusal::NothingToDo);
     }
     tracing::info!(by, "grader: the colours are looked at anew");
+    state.grade.scene_look().used(now);
     state.grade.course().begin(now);
     Ok(())
 }
@@ -230,7 +240,7 @@ pub fn press(state: &AppState, by: &str, now: u64) -> Result<(), GradeRefusal> {
 /// writes the values from before, each camera's in one write. It goes on when the one who asked is gone.
 /// What a camera did not take can be asked again.
 pub async fn undo(state: &AppState, by: &str, now: u64) -> Result<(), GradeRefusal> {
-    if !any_locked(state, &group(state)) {
+    if !possible(state) {
         return Err(GradeRefusal::NothingToDo);
     }
     let before = {
@@ -239,11 +249,13 @@ pub async fn undo(state: &AppState, by: &str, now: u64) -> Result<(), GradeRefus
             tracing::info!(by, "grader: no new look at the colours");
             // Nothing moved, so it is as after the run before.
             course.run = None;
+            state.grade.scene_look().used(now);
             return Ok(());
         }
         if course.before.is_empty() {
             return Err(GradeRefusal::NothingToDo);
         }
+        state.grade.scene_look().used(now);
         (course.run, course.ended) = (None, None);
         std::mem::take(&mut course.before)
     };
