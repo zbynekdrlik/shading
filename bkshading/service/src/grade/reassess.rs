@@ -120,12 +120,14 @@ impl Course {
         }
     }
 
-    /// A step goes out: from now on the way back is the one of this run.
-    pub(super) fn steps(&mut self) {
-        if let Some(run) = &mut self.run {
+    /// Whether a step may go out at `now`; if so, the way back is the one of this run from now on.
+    pub(super) fn steps(&mut self, now: u64) -> bool {
+        let may = self.moves(now);
+        if let Some(run) = self.run.as_mut().filter(|_| may) {
             run.stepped = true;
             self.before = run.before.clone();
         }
+        may
     }
 
     /// Ends a run that a change of scene began.
@@ -267,9 +269,9 @@ pub fn press(state: &AppState, by: &str, now: u64) -> Result<(), GradeRefusal> {
     Ok(())
 }
 
-/// `POST /api/grade/reassess/undo`: ends one that has sent no step yet; else, also in the middle of the steps,
-/// writes the values from before, each camera's in one write. It goes on when the one who asked is gone.
-/// What a camera did not take can be asked again.
+/// `POST /api/grade/reassess/undo`: ends one that has sent no step yet; else, also in the middle of
+/// the steps, writes the values from before, each camera's in one write. It goes on when the one who asked
+/// is gone. What a camera did not take can be asked again.
 pub async fn undo(state: &AppState, by: &str, now: u64) -> Result<(), GradeRefusal> {
     if !possible(state) {
         return Err(GradeRefusal::NothingToDo);

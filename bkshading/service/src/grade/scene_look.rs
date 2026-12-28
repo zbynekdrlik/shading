@@ -33,12 +33,19 @@ struct Due {
     begun: bool,
 }
 
+struct Next {
+    kind: SceneKind,
+    since: u64,
+    /// Switched on and live all the time since.
+    on: bool,
+}
+
 #[derive(Default)]
 pub struct SceneLook {
     /// The last one that stood, also while Companion is silent.
     kind: Option<SceneKind>,
-    /// Another one that has not stood for long enough, and since when.
-    next: Option<(SceneKind, u64)>,
+    /// Another one that has not stood for long enough.
+    next: Option<Next>,
     due: Option<Due>,
     /// When a person pressed or took back last.
     by_hand: Option<u64>,
@@ -54,19 +61,21 @@ impl SceneLook {
     /// The scene at `now`, `None` = not known, and whether a change is to be looked at: switched on and
     /// live.
     pub fn scene(&mut self, kind: Option<SceneKind>, on: bool, now: u64) {
-        let before = self.next.take().filter(|(k, _)| Some(*k) == kind);
+        // A clock that stepped back must not stretch the times.
+        self.by_hand = self.by_hand.map(|at| at.min(now));
+        let before = self.next.take().filter(|n| Some(n.kind) == kind);
         match kind {
             None => self.due = None,
             Some(kind) if self.kind.is_none() => self.kind = Some(kind),
             Some(kind) if self.kind != Some(kind) => {
-                // A clock that stepped back must not stretch the times.
-                let since = before.map_or(now, |(_, at)| at.min(now));
+                let since = before.as_ref().map_or(now, |n| n.since.min(now));
+                let on = on && before.is_none_or(|n| n.on);
                 if now - since < STANDS_MS {
-                    self.next = Some((kind, since));
+                    self.next = Some(Next { kind, since, on });
                 } else {
                     self.kind = Some(kind);
                     let by_hand = self.by_hand.is_some_and(|at| at + STANDS_MS >= since);
-                    self.due = (has_a_look(kind) && !by_hand).then_some(Due {
+                    self.due = (on && has_a_look(kind) && !by_hand).then_some(Due {
                         since,
                         not_before: now,
                         begun: false,
@@ -152,9 +161,10 @@ pub(super) fn saw(state: &AppState, id: &str, status: GradeStatus, now: u64) {
     let group = reassess::on_auto(state);
     let group: Vec<&str> = group.iter().map(|c| c.id.as_str()).collect();
     {
-        // Held across both: a person's undo comes before or after it.
+        // Held across all: a person's undo comes before or after it, and so does switching it off.
         let mut course = grader.course();
-        if !grader.scene_look().begins(&group, course.under_way(), now) {
+        let on = grader.store.scene_look();
+        if !on || !grader.scene_look().begins(&group, course.under_way(), now) {
             return;
         }
         course.begin(now, true);
@@ -167,22 +177,19 @@ pub(super) fn saw(state: &AppState, id: &str, status: GradeStatus, now: u64) {
 /// the failure. A look the scene began ends with it; what it moved can be taken back.
 pub async fn switch(state: &AppState, on: bool, by: &str) -> Result<(), GradeRefusal> {
     tracing::info!(by, on, "grader: a look after a change of scene");
-    let done = keep_switch(state, on).await;
-    if !on {
-        state.grade.course().end_the_scenes();
-    }
-    done
-}
-
-async fn keep_switch(state: &AppState, on: bool) -> Result<(), GradeRefusal> {
-    let store = state.grade.store.clone();
+    let state = state.clone();
+    // All of it in there: it goes on when the one who asked is gone.
     blocking(move || {
+        let store = &state.grade.store;
         let done = store.change(|doc| {
             doc.scene_look = on;
             Ok(())
         });
         if done.is_err() && !on {
             store.no_scene_look();
+        }
+        if !on {
+            state.grade.course().end_the_scenes();
         }
         done
     })

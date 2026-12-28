@@ -1043,15 +1043,16 @@ UseDomains=no
     `state`: `idle`, `measuring`, `moving`, `done`, `timeout`, `coloured-light`, `no-face`, `undone`, `not-undone`. The way
     back is lost with a restart of the service.
   - **New in v1.8.0 (shading#136):** `PUT /api/grade {"sceneLook": bool}` -> the same as `GET /api/grade`; kept in
-    `bkshading-grade.json`, `false` at first. When it is on, a change of the scene begins a `reassess` by itself, once per
-    scene, only while the venue is live and the colours are locked (without `live_url` it counts as live, and a camera is locked by the
-    tally): when the `kind` becomes another one, `singing` or `speech`, and has stood for 5 s (one that goes back sooner was
-    no change), as soon as a camera on `auto` stands on a sure face and none says
+    `bkshading-grade.json`, `false` at first. When it is on, a change of the scene begins a `reassess` by itself, once
+    per scene, only while the venue is live and the colours are locked (without `live_url` it counts as live, and a
+    camera is locked by the tally): when the `kind` becomes another one, `singing` or `speech`, and has stood for 5 s
+    (one that goes back sooner was no change), as soon as a camera on `auto` stands on a sure face and none says
     `coloured-light`, at most 3 minutes after the change. The first scene known after a start is no change, and
-    neither is the same kind after Companion was silent, or a change from before the venue is live. One that wrote nothing is tried again within the 3 minutes,
-    20 s after its end; one that wrote, a person's `POST /api/grade/reassess` (also up to 5 s before the change) and an
-    `undo` use the scene's look up. Another kind, or no answer from Companion, ends the waiting. `reassess/undo` takes
-    it back as after a press. `false` also ends one that a change of scene began, where it is; it can still be taken back.
+    neither is the same kind after Companion was silent, or a change from before the venue is live. One that wrote
+    nothing is tried again within the 3 minutes, 20 s after its end; one that wrote, a person's `POST
+    /api/grade/reassess` (also up to 5 s before the change) and an `undo` use the scene's look up. Another kind, or no
+    answer from Companion, ends the waiting. `reassess/undo` takes it back as after a press. `false` also ends one
+    that a change of scene began, where it is; it can still be taken back.
   - **Changed in v1.8.0:** a `reassess` that sent no step is no way back and leaves the one from before it.
   - **Changed in v1.8.0:** a face darker than 0.35 with a saturation over 0.39 and a hue under 127 is `coloured-light` too, in the
     grader and in the skin helper: only the coloured light of the stage is on it.

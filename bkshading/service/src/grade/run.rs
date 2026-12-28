@@ -544,7 +544,10 @@ async fn automatic_step(
         }
         // Before it is sent: also one that fails may reach the camera.
         if decided == Scope::Colours {
-            state.grade.course().steps();
+            // Somebody may have ended the look since the question above.
+            if !state.grade.course().steps(now) {
+                return Err(GradeRefusal::NothingToDo);
+            }
             state.grade.scene_look().moved();
         }
         Ok(air_now(state, &cam.id))

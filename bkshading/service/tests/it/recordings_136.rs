@@ -206,9 +206,9 @@ async fn in_white_light_the_skin_comes_nearer_to_the_look_and_the_minute_ends_it
     }
 }
 
-/// The scene may change anywhere in them: played from every twentieth look, 40 s apart. When another person comes after the look, the white made for
-/// the one before stays: in `cam5-5` from 100 to 140 that is up to 0.007 worse than no correction, about
-/// half of what two readings of one person differ by.
+/// The scene may change anywhere in them: played from every twentieth look, 40 s apart. When another
+/// person comes after the look, the white made for the one before stays: in `cam5-5` from 100 to 140 that
+/// is up to 0.007 worse than no correction, about half of what two readings of one person differ by.
 #[tokio::test]
 async fn wherever_the_scene_changes_no_picture_gets_visibly_worse() {
     /// By so much single readings of one person in one light differed on cam5.
