@@ -193,16 +193,16 @@ fn a_locked_place_without_a_face_is_never_read() {
         assert_eq!(watch.source("cam1", t), Some(FaceSource::Autofocus));
         let (view, _) = seconds(&watch, &both(Some(0)), t, NEEDED);
         assert!(is(&steady(view), ANNA));
-        assert!(!watch.loaded());
     }
 }
 
 #[test]
-fn an_empty_stage_is_no_face_and_no_work_for_the_own_detector() {
+fn an_empty_stage_is_no_face_after_a_look_of_its_own() {
     let watch = listening();
-    let (view, _) = seconds(&watch, &nobody(), T0, 2);
+    let (view, t) = seconds(&watch, &nobody(), T0, 2);
     assert_eq!(view, View::Not(SkinStatus::NoFace));
-    assert!(!watch.loaded());
+    assert!(watch.loaded(), "looked for here too (shading#137)");
+    assert_eq!(watch.source("cam1", t), Some(FaceSource::Autofocus));
 }
 
 /// shading#137: autofocus lost the speaker for minutes while the face was plain in the picture.
