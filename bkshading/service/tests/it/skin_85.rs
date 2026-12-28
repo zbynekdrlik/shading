@@ -305,3 +305,34 @@ fn a_step_is_limited_goes_in_the_camera_s_steps_and_stays_in_its_range() {
         (SkinStatus::NoWhiteBalance, None)
     );
 }
+
+/// shading#137: in cam3's wide picture of 27.12.2026 the preacher's face was 32 of 960 pixels wide and
+/// was found in 3 of 162 looks.
+#[test]
+fn a_small_face_in_a_wide_picture_is_found_wherever_it_is() {
+    let detector = Detector::new().unwrap();
+    let portrait = bluford();
+    let whole = detector.find(&portrait).unwrap()[0];
+    let part = 32.0 / whole.width;
+    let side = |v: u32| (f64::from(v) * part).round() as u32;
+    let small = resized(&portrait, side(portrait.width), side(portrait.height));
+    let (right, down) = (960 - small.width, 540 - small.height);
+    // The corners, the middle, where the parts meet.
+    for (x, y) in [
+        (0, 0),
+        (right, 0),
+        (0, down),
+        (right, down),
+        (right / 2, down / 2),
+        (400, 100),
+    ] {
+        let faces = detector
+            .find(&collage(960, 540, &[(&small, x, y)]))
+            .unwrap();
+        assert_eq!(faces.len(), 1, "{x} {y}: {faces:?}");
+        let middle = (f64::from(x) + whole.x * part, f64::from(y) + whole.y * part);
+        let off = (faces[0].x - middle.0).hypot(faces[0].y - middle.1);
+        assert!(off < 8.0, "{x} {y}: {off}");
+        assert!((faces[0].width - 32.0).abs() < 8.0, "{:?}", faces[0]);
+    }
+}
