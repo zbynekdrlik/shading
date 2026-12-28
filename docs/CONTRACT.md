@@ -671,7 +671,7 @@ UseDomains=no
 - **Service config `[venue] lights_url` (v1.9.0, shading#136, optional).** The address of BlinderKitten's read-only
   interface for the stage lights (zbynekdrlik/blinderkitten#45; SNV: `http://songs-snv.lan:42010/api/lights`), asked
   once a second with `GET`. It decides nothing: the lights are shown in the panel and recorded. No answer,
-  `live: false`, an unknown zone, a `null` or another shape is no error, those lights are then not known. At most 64 KB
+  a zone with `live: false`, an unknown one, a `null` or another shape is no error, those lights are then not known. At most 64 KB
   of an answer are read. Without the key nobody asks and the panel shows nothing; it shows them only with `scene_url` too.
   **For camera-box's seed:** services 1.4.0 to 1.8.x refuse the whole config with this key ("unknown field"), so
   add it only together with the pin to 1.9.0, and take it out before going back to an older one.
@@ -1035,7 +1035,7 @@ UseDomains=no
     `word` = no scene was pressed yet. `kind`: `singing`, `speech`, `film`, `collection`, `pause`, `other`.
     `lights` since v1.9.0, only with `lights_url`: by zone (`pastor`, `worship`, `backlight`, `backgroundBars`,
     `backgroundPars`, `beams`) `{strength, colour?, kelvin?, flashing?}`; `strength` 0 to 1 is the mean of 2 s of what the
-    desk sends, `colour` `[r, g, b]` with the brightest part 1, `flashing` only when `true`. A zone that is not known is absent,
+    desk sends, `colour` `[r, g, b]` with the brightest part 1 (absent for a white light, and for one that is dark at this moment), `flashing` only when `true`. A zone that is not known is absent,
     `{}` = none is known.
   - **New in v1.4.0 (shading#130), the exposure ride:** `ride: true` in the `PUT` makes the service follow the
     brightness of the face on that camera within about a second, by default off, only in `auto`. **It is the one

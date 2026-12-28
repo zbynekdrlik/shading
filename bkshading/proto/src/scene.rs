@@ -78,7 +78,8 @@ const KELVIN_MOVED: u32 = 300;
 pub struct ZoneLight {
     /// 0 to 1, the mean of the last 2 s.
     pub strength: f64,
-    /// Red, green and blue, 0 to 1, the brightest one 1. `None` = a white light, or not known.
+    /// Red, green and blue, 0 to 1, the brightest one 1. `None` = a white light, one that is
+    /// dark at this moment, or not known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub colour: Option<[f64; 3]>,
     /// Of a white light that tells it.
@@ -118,7 +119,7 @@ impl ZoneLight {
         self.strength >= LIT
     }
 
-    /// Whether `other` is clearly another light. The colour of one that is off is nothing to see.
+    /// Whether `other`, a later one, is clearly another light. The colour of one that is off is nothing to see.
     fn differs(&self, other: &Self) -> bool {
         let moved = |a: f64, b: f64, by: f64| (a - b).abs() > by - 0.001;
         if self.is_lit() != other.is_lit() || moved(self.strength, other.strength, STRENGTH_MOVED) {
@@ -129,7 +130,9 @@ impl ZoneLight {
         }
         let colour = match (self.colour, other.colour) {
             (Some(a), Some(b)) => a.iter().zip(b).any(|(a, b)| moved(*a, b, COLOUR_MOVED)),
-            (a, b) => a.is_some() != b.is_some(),
+            // White now, not only dark at this moment.
+            (Some(_), None) => other.kelvin.is_some(),
+            (None, colour) => colour.is_some(),
         };
         let white = self.kelvin.zip(other.kelvin);
         colour || white.is_some_and(|(a, b)| a.abs_diff(b) >= KELVIN_MOVED)
@@ -156,11 +159,9 @@ pub struct Lights {
 }
 
 impl Lights {
-    /// From the interface's answer. Whatever has another shape than expected is not known.
+    /// From the interface's answer. Whatever has another shape than expected is not known. Each zone says
+    /// itself whether it is live; the answer's own `live` is false as soon as one of them is not.
     pub fn of(answer: &Value) -> Self {
-        if answer["live"] != true {
-            return Self::default();
-        }
         let zone = |name: &str| ZoneLight::of(&answer["zones"][name]);
         Lights {
             pastor: zone("pastor"),
@@ -188,7 +189,7 @@ impl Lights {
         ]
     }
 
-    /// Whether a zone is clearly another one in `other`, or known in only one of the two.
+    /// Whether a zone is clearly another one in `other`, the later ones, or known in only one of the two.
     pub fn differs(&self, other: &Self) -> bool {
         let mut zones = self.zones().into_iter().zip(other.zones());
         zones.any(|pair| match pair {

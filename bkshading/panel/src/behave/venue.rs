@@ -107,8 +107,11 @@ fn person(name: &str, dark: &str, zone: &ZoneLight) -> String {
     }
 }
 
-/// `pozadie modré a červené, bliká`, of all the zones behind the people.
-fn background(zones: &[&ZoneLight]) -> String {
+/// `pozadie modré a červené, bliká`, of all the zones behind the people; `None` = nothing to say, as one
+/// that is not known may be lit.
+fn background(zones: [&Option<ZoneLight>; 2]) -> Option<String> {
+    let all_known = zones.iter().all(|z| z.is_some());
+    let zones: Vec<&ZoneLight> = zones.into_iter().flatten().collect();
     let mut words: Vec<&str> = Vec::new();
     let lit = || zones.iter().filter(|z| z.is_lit());
     for word in lit().filter_map(|z| colour_of(z)) {
@@ -116,15 +119,15 @@ fn background(zones: &[&ZoneLight]) -> String {
             words.push(word);
         }
     }
-    if words.is_empty() && lit().next().is_some() {
-        words.push("svieti");
-    }
+    let words = words.join(" a ");
     let flashing = zones.iter().any(|z| z.flashing);
     match (words.is_empty(), flashing) {
-        (true, true) => "pozadie bliká".into(),
-        (true, false) => "pozadie zhasnuté".into(),
-        (false, true) => format!("pozadie {}, bliká", words.join(" a ")),
-        (false, false) => format!("pozadie {}", words.join(" a ")),
+        (false, true) => Some(format!("pozadie {words}, bliká")),
+        (false, false) => Some(format!("pozadie {words}")),
+        // In its dark moment it has no colour.
+        (true, true) => Some("pozadie bliká".into()),
+        (true, false) if lit().next().is_some() => Some("pozadie svieti".into()),
+        (true, false) => all_known.then(|| "pozadie zhasnuté".into()),
     }
 }
 
@@ -144,11 +147,10 @@ pub fn lights_line(venue: Option<&VenueView>) -> String {
     if let Some(zone) = &lights.worship {
         parts.push(person("chváliči", "zhasnutí", zone));
     }
-    let behind = [&lights.background_bars, &lights.background_pars];
-    let behind: Vec<&ZoneLight> = behind.into_iter().flatten().collect();
-    if !behind.is_empty() {
-        parts.push(background(&behind));
-    }
+    parts.extend(background([
+        &lights.background_bars,
+        &lights.background_pars,
+    ]));
     if parts.is_empty() {
         parts.push("neznáme".into());
     }
