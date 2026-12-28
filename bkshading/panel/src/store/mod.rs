@@ -26,6 +26,7 @@ use std::time::Duration;
 use bkshading_proto::grade::{GradeBadge, ReassessView};
 use bkshading_proto::layout::{hidden_count, LayoutDoc};
 use bkshading_proto::preset::{Preset, RecallAnswer};
+use bkshading_proto::scene::VenueView;
 use bkshading_proto::settings::VenueSettings;
 use bkshading_proto::skin::WhiteBalance;
 use bkshading_proto::wire::{Aggregate, CameraView, ServerMsg, TlsStatus, ViewLink};
@@ -77,6 +78,8 @@ pub struct Store {
     pub grades: RwSignal<BTreeMap<String, GradeBadge>>,
     /// The new look at the locked colours (shading#90).
     pub reassess: RwSignal<ReassessView>,
+    /// The scene and whether it is live (shading#136); `None` = the service does not ask for the scene.
+    pub venue: RwSignal<Option<VenueView>>,
     /// How the cards stand (shading#24), remembered per device.
     pub card_layout: RwSignal<CardLayout>,
     /// The colour mode for the room (shading#24), remembered per device.
@@ -133,6 +136,7 @@ impl Store {
             chart_for: RwSignal::new(None),
             grades: RwSignal::new(BTreeMap::new()),
             reassess: RwSignal::new(ReassessView::default()),
+            venue: RwSignal::new(None),
             card_layout: RwSignal::new(CardLayout::default()),
             theme_mode: RwSignal::new(ThemeMode::default()),
             tls: RwSignal::new(None),

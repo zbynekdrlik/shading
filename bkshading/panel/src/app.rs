@@ -13,6 +13,7 @@ use crate::components::header::Header;
 use crate::components::presets::Presets;
 use crate::components::settings::Settings;
 use crate::components::skin::SkinHelper;
+use crate::components::venue::VenueLine;
 use crate::store::{conn, look_io, net, Store};
 
 /// The app.
@@ -66,6 +67,7 @@ pub fn App() -> impl IntoView {
             >
                 {move || banner().unwrap_or_default()}
             </div>
+            <VenueLine />
             <Reassess />
             <main id="camera-grid" class="grid" aria-live="polite">
                 <For each=ids key=|id: &String| id.clone() let:id>

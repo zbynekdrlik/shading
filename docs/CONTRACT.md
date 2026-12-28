@@ -659,7 +659,27 @@ UseDomains=no
   live. Without the table it holds cameras that are, or may be, in program or preview.
   **For camera-box:** the strih seed must add this table, else the automatic writes to cameras that are
   not shown also during a service. At the start the log says `venue: asking Companion whether it is live`.
-  Any other key in `[venue]` is refused, also by `--check-config`. An older service ignores the table.
+  Any other key in `[venue]` is refused, also by `--check-config`. A service before 1.4.0 ignores the table.
+- **Service config `[venue] scene_url` (v1.7.0, shading#136, optional).** The address of Companion's custom
+  variable `scena`, the word of the scene key pressed last, as plain text
+  (`http://companion.lan:8000/api/custom-variable/scena/value`), asked once a second with `GET` and never
+  written: a `POST` to that address changes the whole rig. It changes nothing on any camera. An unknown word is
+  no error (`other`), without an answer the scene is not known. Without the key nobody asks and the panel shows nothing.
+  **For camera-box's seed:** services 1.4.0 to 1.6.x refuse the whole config with this key ("unknown field"), so
+  add it only together with the pin to 1.7.0, and take it out before going back to an older one.
+- **The file `bkshading-situation.jsonl` (v1.7.0, shading#136)** lies beside `bkshading-grade.json`, also where
+  `--grade-file` moves that; with it `bkshading-situation.jsonl.1`, the one before, each at most 32 MB. Nothing to
+  provision, nothing reads it, it can be deleted at any time. One JSON object per line, numbers and fixed
+  words only, no picture and no look's name; only the scene's word is kept as Companion says it (at most 40 letters):
+  - every line: `atMs` (service wall clock, of the look or press it comes from: a write is a moment later), `on` (why there is a line), `scene` (`{word, kind}`, `null` = not known),
+    `live` (as in `GET /api/grade`), `tally` (`{pgm, pvw}`, `null` = no tally);
+  - `on` `start` (with `version`), `scene`, `live`, `tally` without a `camera`: a change at the venue;
+  - `on` `status`, `tally`, `decision`, `time` (every 5 s with a face) with a `camera`: `onAir`, `preview`, `mode`,
+    `strength`, `status`, `scope` (`all`, `colours`, `nothing`: what it might move), `advice`, `ride`, `values`
+    (exposure, white balance and corrector, from before the step), `skin`, `target`, `picture`, `changes` (what it decided);
+  - `on` `step`, `applied`, `undone`, `restored`, `matched`, `failed`, `hand`, `ride` (a whole movement of the exposure ride, not its
+    steps: from what the camera had to what was sent last; none when that is the same within 0.0015)
+    with a `camera`: `onAir` and `changes`, what was written, or changed by a hand.
 
 - **The service's own HTTPS, config `[tls]` (v0.2.18, shading#41, optional, additive).** Without
   `[tls]` nothing changes: no HTTPS listener, no ACME client, and `GET /api/cameras` / `/ws` carry
@@ -994,8 +1014,11 @@ UseDomains=no
     switches the grader off before anything else, also when the write of the look is then refused. `stop`
     and `undo` send every value of the look / from before, also those the last reading shows as right; when
     the relay answers `notApplied` they send it once more, then `not-written`.
-  - `GET /api/grade` -> `{cameras: {<id>: {mode, status}}, reassess: {state, possible, undo}}`, only cameras
-    not `off`; `reassess` since v1.4.0.
+  - `GET /api/grade` -> `{cameras: {<id>: {mode, status}}, reassess: {state, possible, undo}, venue?}`, only cameras
+    not `off`; `reassess` since v1.4.0. `venue` since v1.7.0 (shading#136), only with `[venue] scene_url`:
+    `{scene: {word, kind} | null, live: bool | null}`; `scene` `null` = Companion does not answer. `live` is what the lock counts: the last answer, `true` before the
+    first one and while the service is off, `null` without `live_url`. An empty
+    `word` = no scene was pressed yet. `kind`: `singing`, `speech`, `film`, `collection`, `pause`, `other`.
   - **New in v1.4.0 (shading#130), the exposure ride:** `ride: true` in the `PUT` makes the service follow the
     brightness of the face on that camera within about a second, by default off, only in `auto`. **It is the one
     thing that writes by itself while the venue is live, also in program:** `color.gamma.luma` and the

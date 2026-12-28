@@ -13,6 +13,7 @@ pub mod preview;
 pub mod settings;
 pub mod skin;
 pub mod stepper_row;
+pub mod venue;
 
 /// The word a status or mode has on the wire, for a `data-` attribute.
 pub fn word(v: &impl serde::Serialize) -> String {

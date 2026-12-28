@@ -30,6 +30,7 @@ use super::control::{aim, Input, Memory, Scope};
 use super::look::{valid_name, Look, Offset};
 use super::reassess::{self, Course};
 use super::ride_run::{self, Rides};
+use super::situation::{self, On, Situation};
 use super::store::{CameraGrade, GradeStore, RideSet};
 use super::values::{self, corrector_acts, neutral, Known, Values, KELVIN, SATURATION, TINT};
 use super::venue::Venue;
@@ -151,6 +152,7 @@ impl Live {
 pub struct Grader {
     pub store: GradeStore,
     pub venue: Venue,
+    pub(super) situation: Situation,
     pub(super) rides: Rides,
     live: Arc<Mutex<HashMap<String, Live>>>,
     white: Arc<Mutex<White>>,
@@ -165,6 +167,11 @@ impl Grader {
             store,
             ..Self::default()
         }
+    }
+
+    /// With a record of what it sees, decides and writes.
+    pub fn with_situation(self, situation: Situation) -> Self {
+        Grader { situation, ..self }
     }
 
     fn lock(&self) -> MutexGuard<'_, HashMap<String, Live>> {
@@ -316,13 +323,15 @@ pub async fn tick(state: &AppState, cam: &CameraConfig, now: u64) {
             .is_some_and(|at| at <= now && now - at <= DEMAND_MS)
     });
     match settings.mode {
-        GradeMode::Off => return,
+        GradeMode::Off => return situation::saw(state, id, &settings, GradeStatus::Off, None, now),
         GradeMode::Propose if !asked => {
             // The proposal of a closed panel is an old one.
             grader.live(id, |l| {
                 l.proposal = None;
                 l.status = None;
             });
+            // As the cards say it then.
+            situation::saw(state, id, &settings, GradeStatus::Measuring, None, now);
             return;
         }
         _ => {}
@@ -339,6 +348,7 @@ pub async fn tick(state: &AppState, cam: &CameraConfig, now: u64) {
         if before != Some(status) {
             tracing::info!(camera = id, ?status, "grader: waits");
         }
+        situation::saw(state, id, &settings, status, None, now);
         reassess::saw(state, id, status, now);
     };
     if !state.agg.power().is_on() {
@@ -378,7 +388,7 @@ pub async fn tick(state: &AppState, cam: &CameraConfig, now: u64) {
             (foreign, moved)
         });
         if !foreign.is_empty() {
-            by_hand(grader, id, foreign, now);
+            by_hand(state, id, foreign, now);
         }
         if moved {
             grader.save().await;
@@ -458,6 +468,8 @@ pub async fn tick(state: &AppState, cam: &CameraConfig, now: u64) {
     if let Some(wish) = grader.live(id, |l| l.memory.wish()) {
         grader.white().wish(id, wish, now);
     }
+    let decided = Some((&input, &decision));
+    situation::saw(state, id, &settings, decision.status, decided, now);
     if auto {
         reassess::saw(state, id, decision.status, now);
     }
@@ -467,12 +479,14 @@ pub async fn tick(state: &AppState, cam: &CameraConfig, now: u64) {
 }
 
 /// Somebody made the `changes` at camera `id`. They may lead anywhere, like a press.
-pub(super) fn by_hand(grader: &Grader, id: &str, changes: Vec<GradeChange>, now: u64) {
+fn by_hand(state: &AppState, id: &str, changes: Vec<GradeChange>, now: u64) {
+    let grader = &state.grade;
     tracing::info!(
         camera = id,
         ?changes,
         "grader: changed by hand, measures afresh"
     );
+    situation::wrote(state, id, On::Event(GradeEvent::Hand), None, &changes, now);
     grader.live(id, |l| l.memory = Memory::default());
     grader
         .store
@@ -549,7 +563,7 @@ pub(super) fn answered(
     });
     foreign.retain(|f| !own(&f.key));
     if !foreign.is_empty() {
-        by_hand(grader, id, foreign, now);
+        by_hand(state, id, foreign, now);
     }
     state.agg.publish_update(&state.live_tx, cam, rs);
     kept
@@ -633,6 +647,7 @@ pub(crate) async fn write(
     let done = if taken { event } else { GradeEvent::Failed };
     tracing::info!(camera = id, event = ?done, ?on_air,
         changes = %serde_json::to_string(&logged).unwrap_or_default(), "grader: wrote");
+    situation::wrote(state, id, On::Event(done), on_air, &logged, now);
     grader.live(id, |l| {
         l.proposal = None;
         l.retry_ms = (!taken).then_some(now + RETRY_MS);
@@ -659,6 +674,14 @@ pub(crate) async fn write(
     taken.then_some(()).ok_or(GradeRefusal::NotWritten)
 }
 
+/// What the exposure ride of camera `id` does; `None` = it is off.
+pub(super) fn ride_state(state: &AppState, id: &str, c: &CameraGrade) -> Option<RideState> {
+    c.ride.filter(|_| c.runs()).map(|r| match r.stopped {
+        true => RideState::Stopped,
+        false => state.grade.rides.state(id),
+    })
+}
+
 /// The state of camera `id` for a panel; asking keeps a proposing camera measured.
 pub fn report(state: &AppState, id: &str, now: u64) -> GradeReport {
     let c = state.grade.store.camera(id);
@@ -666,10 +689,7 @@ pub fn report(state: &AppState, id: &str, now: u64) -> GradeReport {
     let on_air = air_now(state, id).word();
     let skin = state.previews.skin();
     let (faces, face) = (skin.source(id, now), skin.square(id, now));
-    let ride = c.ride.filter(|_| c.runs()).map(|r| match r.stopped {
-        true => RideState::Stopped,
-        false => state.grade.rides.state(id),
-    });
+    let ride = ride_state(state, id, &c);
     state.grade.live(id, |l| {
         l.asked_ms = Some(now);
         let status = shown(&c, l.status);

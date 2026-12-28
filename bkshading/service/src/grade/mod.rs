@@ -9,7 +9,8 @@
 //! - [`ride`]: the exposure follows the face of a speaker who walks, pure;
 //! - [`ride_run`]: its IO, the only writes while live;
 //! - [`reassess`]: one press opens the lock for all cameras for a moment;
-//! - [`venue`]: whether the venue is live, asked of Companion;
+//! - [`venue`]: whether the venue is live and its scene, asked of Companion;
+//! - [`situation`]: the record of what was seen, decided and written, which changes nothing;
 //! - [`store`]: mode, look, strength and the last known values per camera, kept over a restart;
 //! - [`run`]: the IO of the grader itself: demand for pictures and writes.
 //!
@@ -22,6 +23,7 @@ pub mod reassess;
 pub mod ride;
 pub mod ride_run;
 pub mod run;
+pub mod situation;
 pub mod store;
 pub mod values;
 pub mod venue;
