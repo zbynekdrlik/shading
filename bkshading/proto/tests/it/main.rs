@@ -8,6 +8,7 @@
 //! with the reason in its header.
 
 mod ble_ccp_45;
+mod ble_color_83;
 mod bluetooth_45;
 mod chart_86;
 mod coalesce_1309;

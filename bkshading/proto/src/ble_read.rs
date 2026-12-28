@@ -78,6 +78,14 @@ impl BleModel {
         }
     }
 
+    /// The first `N` elements of a fixed16 parameter, `None` when it has fewer.
+    pub fn fixeds<const N: usize>(&self, p: Param) -> Option<[f64; N]> {
+        match self.get(p)? {
+            Value::Fixed16(v) => v.first_chunk::<N>().copied(),
+            _ => None,
+        }
+    }
+
     /// The `i`-th element of an integer parameter, whatever its width.
     pub fn int_at(&self, p: Param, i: usize) -> Option<i64> {
         match self.get(p)? {

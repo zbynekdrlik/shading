@@ -16,6 +16,7 @@ use bluer::gatt::remote::Characteristic;
 use bluer::{Address, DeviceEvent, DeviceProperty, Uuid};
 use futures::{pin_mut, FutureExt, StreamExt};
 
+use super::one_write::OneAtATime;
 use super::{BleLink, BleLinkError, BleSink};
 use crate::admin::LinkPause;
 
@@ -64,11 +65,19 @@ pub fn parse_passkey(raw: &str) -> Result<u32> {
     Ok(digits.parse()?)
 }
 
+/// Where the packets of one connection go. A write that was given up belongs to its connection: it
+/// holds nothing up on the next one.
+#[derive(Clone)]
+struct Outgoing {
+    ch: Characteristic,
+    writes: Arc<OneAtATime>,
+}
+
 /// The real link. Built with [`BluezLink::spawn`], which starts the connection loop on the
 /// relay's tokio runtime.
 pub struct BluezLink {
     handle: tokio::runtime::Handle,
-    outgoing: Arc<Mutex<Option<Characteristic>>>,
+    outgoing: Arc<Mutex<Option<Outgoing>>>,
     /// Wakes the connection loop to RECONNECT: the camera sends its whole state only on a new
     /// connection (live, shading#45 comment 7701821769; a re-subscribe sends nothing).
     refresh: Arc<tokio::sync::Notify>,
@@ -130,7 +139,7 @@ impl BleLink for BluezLink {
     }
 
     fn write_control(&self, packet: &[u8]) -> std::result::Result<(), BleLinkError> {
-        let ch = self
+        let Outgoing { ch, writes } = self
             .outgoing
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -139,21 +148,13 @@ impl BleLink for BluezLink {
         let packet = packet.to_vec();
         // Callers run in `spawn_blocking` (http.rs: every `submit`), where blocking on the handle is
         // allowed. Called from async code this would panic, so keep it out of async paths.
-        self.handle.block_on(async move {
-            match tokio::time::timeout(
-                WRITE_TIMEOUT,
-                ch.write_ext(&packet, &control_write_request()),
-            )
-            .await
-            {
-                Ok(Ok(())) => Ok(()),
-                Ok(Err(e)) => Err(BleLinkError::Write(e.to_string())),
-                Err(_) => Err(BleLinkError::Write(format!(
-                    "no answer in {} ms",
-                    WRITE_TIMEOUT.as_millis()
-                ))),
-            }
-        })
+        let write = async move {
+            let sent = ch.write_ext(&packet, &control_write_request()).await;
+            sent.map_err(|e| e.to_string())
+        };
+        self.handle
+            .block_on(writes.run(write, WRITE_TIMEOUT))
+            .map_err(BleLinkError::Write)
     }
 }
 
@@ -189,7 +190,7 @@ async fn run(
     address: Address,
     device_name: String,
     sink: BleSink,
-    outgoing: Arc<Mutex<Option<Characteristic>>>,
+    outgoing: Arc<Mutex<Option<Outgoing>>>,
     refresh: Arc<tokio::sync::Notify>,
     mut paused: tokio::sync::watch::Receiver<bool>,
 ) {
@@ -406,7 +407,7 @@ async fn disconnect(device: &bluer::Device, why: &str) {
 /// What a connection shares with the link: the write characteristic it publishes, and the two
 /// wake-ups that end it on purpose (a state dump = reconnect; a pairing = pause).
 struct Wakers<'a> {
-    outgoing: &'a Arc<Mutex<Option<Characteristic>>>,
+    outgoing: &'a Arc<Mutex<Option<Outgoing>>>,
     refresh: &'a tokio::sync::Notify,
     paused: &'a mut tokio::sync::watch::Receiver<bool>,
 }
@@ -496,7 +497,10 @@ async fn connect_once(
         ),
         None => None,
     };
-    *outgoing.lock().unwrap_or_else(|p| p.into_inner()) = Some(chars.outgoing.clone());
+    *outgoing.lock().unwrap_or_else(|p| p.into_inner()) = Some(Outgoing {
+        ch: chars.outgoing.clone(),
+        writes: Arc::default(),
+    });
     let rssi = device.rssi().await.ok().flatten();
     tracing::info!(
         %address, rssi = %rssi.map_or_else(|| "unknown (no scan)".into(), |r| format!("{r} dBm")),

@@ -32,7 +32,9 @@ pub const QUIET_MS: u64 = 15_000;
 /// How long the corrector must read neutral: a camera that just started may still be loading.
 pub const SETTLE_MS: u64 = 3_000;
 
-/// Writes to a camera that stays neutral, until it goes away or shows other colours.
+/// Writes to a camera that stays or goes neutral, until it goes away or shows colours that
+/// somebody set outside shading. A confirmed press does not start the count anew: over Bluetooth its
+/// answer is only what was written.
 pub const TRIES: u8 = 3;
 
 /// After a failed save.
@@ -348,8 +350,12 @@ impl Keeper {
         let Some(mut color) = read(state) else {
             return;
         };
+        let mut as_kept = false;
         if let Some(kept) = self.kept.as_ref().filter(|k| k.camera == state.camera) {
-            color = color_of(&self.filled(&numbers(&color), &numbers(&kept.color)));
+            let have = numbers(&kept.color);
+            color = color_of(&self.filled(&numbers(&color), &have));
+            let mut pairs = numbers(&color).into_iter().zip(have);
+            as_kept = pairs.all(|(v, k)| v.zip(k).is_none_or(|(v, k)| same(v, k)));
         }
         self.forget_presses();
         // Another model at rest under this id says nothing about the colours of the one before it.
@@ -357,7 +363,11 @@ impl Keeper {
         if at_rest(&color) && self.kept.as_ref().is_some_and(other) {
             return;
         }
+        // A relay on Bluetooth shows what it wrote until the camera says it did not take it
+        // (shading#83), so colours that only came back do not start the count anew.
+        let tries = if as_kept { self.tries } else { 0 };
         self.away();
+        self.tries = tries;
         self.owed = false;
         self.mixed = None;
         self.kept = Some(Kept {
