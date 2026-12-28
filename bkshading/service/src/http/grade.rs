@@ -1,8 +1,8 @@
 //! The automatic grader's routes (shading#90): `GET /api/grade` (every camera's mode and state, and the
-//! scene), `PUT /api/grade` (what holds for all cameras), `POST /api/grade/reassess` and `…/undo` (a new look at the locked colours),
-//! `GET` / `PUT /api/cameras/:id/grade`, `POST …/grade/{apply,undo,stop}`, and the looks. A refusal
-//! is 200 `{error}` (Chromium logs every 4xx as a console error); an unknown camera or press is
-//! 404, a failed file write 500 `{error: "write"}`.
+//! scene), `PUT /api/grade` (what holds for all cameras), `POST /api/grade/reassess` and `…/undo` (a
+//! new look at the locked colours), `GET` / `PUT /api/cameras/:id/grade`,
+//! `POST …/grade/{apply,undo,stop}`, and the looks. A refusal is 200 `{error}` (Chromium logs every 4xx
+//! as a console error); an unknown camera or press is 404, a failed file write 500 `{error: "write"}`.
 
 use axum::{
     extract::{ConnectInfo, Path, State},

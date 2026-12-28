@@ -1036,7 +1036,7 @@ UseDomains=no
     the press is meant for cameras on air) opens the lock for all cameras on `auto` together: 5 s of
     measuring (up to 15 s until a face is sure), then small steps of `kelvin`, `tint` and `saturation` to the
     common goal, locked again there or 60 s after the press. `POST /api/grade/reassess/undo` ends one that
-    still measures; else, also in the middle of the steps, it writes the three values from before to every
+    has sent no step yet; else, also in the middle of the steps, it writes the three values from before to every
     camera that took part, over whatever a hand set since and also to one switched `off` since. The way back
     ends when nothing is locked any more, when no camera is on `auto` and when the service is switched off. Both answer like `GET /api/grade`, or `nothing-to-do`
     when no camera on `auto` is locked (or nothing to take back), `undo` also `not-written` (ask again).
@@ -1044,15 +1044,17 @@ UseDomains=no
     back is lost with a restart of the service.
   - **New in v1.8.0 (shading#136):** `PUT /api/grade {"sceneLook": bool}` -> the same as `GET /api/grade`; kept in
     `bkshading-grade.json`, `false` at first. When it is on, a change of the scene begins a `reassess` by itself, once per
-    scene, only while the venue is live and the colours are locked: when the `kind` becomes another one, `singing` or
-    `speech`, and has stood for 5 s, as soon as a camera on `auto` stands on a sure face and none says
+    scene, only while the venue is live and the colours are locked (without `live_url` it counts as live, and a camera is locked by the
+    tally): when the `kind` becomes another one, `singing` or `speech`, and has stood for 5 s (one that goes back sooner was
+    no change), as soon as a camera on `auto` stands on a sure face and none says
     `coloured-light`, at most 3 minutes after the change. The first scene known after a start is no change, and
-    neither is the same kind after Companion was silent. One that wrote nothing is tried again within the 3 minutes,
+    neither is the same kind after Companion was silent, or a change from before the venue is live. One that wrote nothing is tried again within the 3 minutes,
     20 s after its end; one that wrote, a person's `POST /api/grade/reassess` (also up to 5 s before the change) and an
     `undo` use the scene's look up. Another kind, or no answer from Companion, ends the waiting. `reassess/undo` takes
-    it back as after a press.
-  - **Changed in v1.8.0:** a face darker than 0.35 with a saturation over 0.40 is `coloured-light` too, in the grader
-    and in the skin helper: only the coloured light of the stage is on it.
+    it back as after a press. `false` also ends one that a change of scene began, where it is; it can still be taken back.
+  - **Changed in v1.8.0:** a `reassess` that sent no step is no way back and leaves the one from before it.
+  - **Changed in v1.8.0:** a face darker than 0.35 with a saturation over 0.39 and a hue under 127 is `coloured-light` too, in the
+    grader and in the skin helper: only the coloured light of the stage is on it.
   - `GET /api/looks`, `PUT /api/looks/<name> {"camera": <id>}`, `DELETE /api/looks/<name>` ->
     `{looks: [{name, builtin, camera?, savedAtMs?}]}`. `DELETE` with `{"camera": <id>}` moves that camera
     to `film-warm` first; a look another graded camera uses is `in-use`. `film-warm`, `natural` and (since v0.2.49)

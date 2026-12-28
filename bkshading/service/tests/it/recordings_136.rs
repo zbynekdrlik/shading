@@ -12,7 +12,7 @@ use bkshading::grade::run::{tick, Grader};
 use bkshading::grade::values::{Values, CONTRAST, GAMMA_LUMA, KELVIN, LIFT_LUMA, SATURATION, TINT};
 use bkshading::grade::venue::Variable;
 use bkshading::skin::detector::Face;
-use bkshading::skin::propose::moved;
+use bkshading::skin::propose::{coloured_light, moved};
 use bkshading::skin::watch::Seen;
 use bkshading_proto::grade::{Picture, ReassessState};
 use bkshading_proto::skin::{SkinColor, SkinReading, SkinStatus};
@@ -97,15 +97,14 @@ struct Played {
     states: Vec<ReassessState>,
     writes: usize,
     kelvin: f64,
-    /// The middle distance of the lit faces from the look's skin after the last write, and what it would
-    /// have been without any.
-    after: f64,
-    without: f64,
+    /// The middle distance of the honest faces from the look's skin after the last write, and what it
+    /// would have been without any; `None` = no write, or nobody seen after it.
+    after: Option<(f64, f64)>,
 }
 
-fn middle(mut all: Vec<f64>) -> f64 {
+fn middle(mut all: Vec<f64>) -> Option<f64> {
     all.sort_by(f64::total_cmp);
-    all.get(all.len() / 2).copied().unwrap_or_default()
+    all.get(all.len() / 2).copied()
 }
 
 /// Plays `recording` from its look `start` on, to its end or until the scene has nothing left to begin
@@ -134,7 +133,7 @@ async fn play(recording: &str, start: usize) -> Played {
     let has = |rig: &Rig| Values::of(&rig.relay.state.lock().unwrap());
     let then = has(&rig);
     let (mut states, mut writes) = (Vec::new(), 0);
-    // The lit faces since the last write.
+    // The honest faces since the last write, as recorded.
     let mut since: Vec<SkinReading> = Vec::new();
     let seconds = looks(recording).into_iter().skip(start);
     let seconds = seconds.flat_map(|l| [l; EVERY]).take(4 * 60 + 10);
@@ -164,9 +163,9 @@ async fn play(recording: &str, start: usize) -> Played {
             since.clear();
             rig.poll().await;
         }
-        let lit = look.face.and_then(|f| f.1.ok());
-        let lit = lit.filter(|s| s.brightness >= 0.35 && second % EVERY == 0);
-        since.extend(lit);
+        let skin = look.face.and_then(|f| f.1.ok());
+        let honest = |s: &SkinReading| s.brightness >= 0.20 && !coloured_light(s);
+        since.extend(skin.filter(|s| honest(s) && second % EVERY == 0));
         let state = reassess::view(&rig.state).state;
         if state != ReassessState::Idle && states.last() != Some(&state) {
             states.push(state);
@@ -174,12 +173,13 @@ async fn play(recording: &str, start: usize) -> Played {
     }
     let (now, look) = (has(&rig), live().skin.color);
     let off = |s: &SkinReading| s.color.distance(&look);
+    let after = middle(since.iter().map(|s| off(&shown(*s, &then, &now))).collect());
+    let without = middle(since.iter().map(off).collect());
     Played {
         states,
         writes,
         kelvin: now.get(KELVIN).unwrap(),
-        after: middle(since.iter().map(|s| off(&shown(*s, &then, &now))).collect()),
-        without: middle(since.iter().map(off).collect()),
+        after: after.zip(without).filter(|_| writes > 0),
     }
 }
 
@@ -201,24 +201,32 @@ async fn in_white_light_the_skin_comes_nearer_to_the_look_and_the_minute_ends_it
     for (recording, end) in [("cam5-1", Timeout), ("cam5-5", Done), ("cam3-1", Timeout)] {
         let p = play(recording, 0).await;
         assert_eq!(p.states[..3], [Measuring, Moving, end], "{recording} {p:?}");
-        assert!(p.writes > 0 && p.after < p.without, "{recording} {p:?}");
+        let (after, without) = p.after.unwrap();
+        assert!(after < without, "{recording} {p:?}");
     }
 }
 
-/// The scene may change anywhere in them. When another person comes after the look, the white made for
+/// The scene may change anywhere in them: played from every twentieth look, 40 s apart. When another person comes after the look, the white made for
 /// the one before stays: in `cam5-5` from 100 to 140 that is up to 0.007 worse than no correction, about
 /// half of what two readings of one person differ by.
 #[tokio::test]
 async fn wherever_the_scene_changes_no_picture_gets_visibly_worse() {
     /// By so much single readings of one person in one light differed on cam5.
     const NOISE: f64 = 0.0124;
+    let mut compared = 0;
     for recording in ["cam5-1", "cam5-2", "cam5-3", "cam5-4", "cam5-5", "cam3-1"] {
         for start in (0..looks(recording).len()).step_by(20) {
             let p = play(recording, start).await;
             let what = format!("{recording} from {start}: {p:?}");
-            assert!(p.after <= p.without + NOISE, "{what}");
+            // Whoever is corrected is still there to be compared.
+            assert_eq!(p.after.is_some(), p.writes > 0, "{what}");
+            if let Some((after, without)) = p.after {
+                assert!(after <= without + NOISE, "{what}");
+                compared += 1;
+            }
             // The limits of a minute and of the grader hold.
             assert!((4000.0..=5700.0).contains(&p.kelvin), "{what}");
         }
     }
+    assert!(compared >= 20, "{compared}");
 }
