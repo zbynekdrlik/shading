@@ -34,13 +34,18 @@ struct Run {
     began: u64,
     moving: bool,
     seen: HashMap<String, Seen>,
+    /// The three values of each camera from before it, and whether a step went out since.
+    before: BTreeMap<String, Values>,
+    stepped: bool,
+    /// Begun by a change of scene and not by a person.
+    by_scene: bool,
 }
 
 #[derive(Default)]
 pub struct Course {
     run: Option<Run>,
     ended: Option<ReassessState>,
-    /// The three values of each camera from before the last one that moved something.
+    /// Those of the last one that sent a step.
     before: BTreeMap<String, Values>,
 }
 
@@ -96,15 +101,37 @@ impl Course {
         self.run.is_none() && self.ended.is_none() && self.before.is_empty()
     }
 
-    pub(super) fn begin(&mut self, now: u64) {
+    /// One that is under way goes on, and is a person's once a person presses.
+    pub(super) fn begin(&mut self, now: u64, by_scene: bool) {
         // One that is older has no camera left to feed it.
         let goes_on = |r: &Run| now.abs_diff(r.began) < MOST_MS;
-        if !self.run.as_ref().is_some_and(goes_on) {
-            self.run = Some(Run {
-                began: now,
-                moving: false,
-                seen: HashMap::new(),
-            });
+        match self.run.as_mut().filter(|r| goes_on(r)) {
+            Some(run) => run.by_scene &= by_scene,
+            None => {
+                self.run = Some(Run {
+                    began: now,
+                    moving: false,
+                    seen: HashMap::new(),
+                    before: BTreeMap::new(),
+                    stepped: false,
+                    by_scene,
+                });
+            }
+        }
+    }
+
+    /// A step goes out: from now on the way back is the one of this run.
+    pub(super) fn steps(&mut self) {
+        if let Some(run) = &mut self.run {
+            run.stepped = true;
+            self.before = run.before.clone();
+        }
+    }
+
+    /// Ends a run that a change of scene began.
+    pub(super) fn end_the_scenes(&mut self) {
+        if self.run.as_ref().is_some_and(|r| r.by_scene) {
+            self.end(ReassessState::Idle);
         }
     }
 
@@ -127,7 +154,10 @@ impl Course {
         let coloured = any(|s| s == GradeStatus::ColouredLight);
         if run.moving {
             // Also a camera that came only now.
-            self.before = remember(std::mem::take(&mut self.before), group);
+            run.before = remember(std::mem::take(&mut run.before), group);
+            if run.stepped {
+                self.before = run.before.clone();
+            }
             let settled = |s: &Option<&Seen>| {
                 let quiet = s.and_then(|s| s.quiet);
                 quiet.is_some_and(|at| now.saturating_sub(at) >= SETTLED_MS)
@@ -145,8 +175,8 @@ impl Course {
         } else if any(sure) {
             run.moving = true;
             run.seen.clear();
-            self.before = remember(BTreeMap::new(), group);
-            tracing::info!(before = ?self.before, "grader: the lock of the colours is open");
+            run.before = remember(BTreeMap::new(), group);
+            tracing::info!(before = ?run.before, "grader: the lock of the colours is open");
         } else if time >= FACE_MS {
             self.end(ReassessState::NoFace);
         }
@@ -231,12 +261,13 @@ pub fn press(state: &AppState, by: &str, now: u64) -> Result<(), GradeRefusal> {
         return Err(GradeRefusal::NothingToDo);
     }
     tracing::info!(by, "grader: the colours are looked at anew");
+    let mut course = state.grade.course();
     state.grade.scene_look().used(now);
-    state.grade.course().begin(now);
+    course.begin(now, false);
     Ok(())
 }
 
-/// `POST /api/grade/reassess/undo`: ends one that still measures; else, also in the middle of the steps,
+/// `POST /api/grade/reassess/undo`: ends one that has sent no step yet; else, also in the middle of the steps,
 /// writes the values from before, each camera's in one write. It goes on when the one who asked is gone.
 /// What a camera did not take can be asked again.
 pub async fn undo(state: &AppState, by: &str, now: u64) -> Result<(), GradeRefusal> {
@@ -245,7 +276,7 @@ pub async fn undo(state: &AppState, by: &str, now: u64) -> Result<(), GradeRefus
     }
     let before = {
         let mut course = state.grade.course();
-        if course.run.as_ref().is_some_and(|r| !r.moving) {
+        if course.run.as_ref().is_some_and(|r| !r.stepped) {
             tracing::info!(by, "grader: no new look at the colours");
             // Nothing moved, so it is as after the run before.
             course.run = None;

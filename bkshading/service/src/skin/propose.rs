@@ -9,8 +9,8 @@
 
 use bkshading_proto::mapping::{KELVIN_MAX_FALLBACK, KELVIN_MIN_FALLBACK, TINT_RANGE};
 use bkshading_proto::skin::{
-    cb_cr_of, SkinColor, SkinProposal, SkinReading, SkinReference, SkinReport, SkinStatus,
-    WhiteBalance, SKIN_LINE_HUE,
+    cb_cr_of, hue_past, SkinColor, SkinProposal, SkinReading, SkinReference, SkinReport,
+    SkinStatus, WhiteBalance, SKIN_LINE_HUE,
 };
 use bkshading_proto::wire::RelayState;
 
@@ -41,11 +41,13 @@ pub const NEAR_LINE: f64 = 0.038;
 pub const NEAR_REFERENCE: f64 = 0.014;
 /// Further than this no white balance error explains it: a coloured light.
 const COLOURED: f64 = 0.20;
-/// A face darker than this and stronger in colour than that is one the white light left: only the
-/// coloured light of the stage is on it (shading#136). In the recordings of 27.12.2026 those are 0.13 to
-/// 0.27 bright and at least 0.42 strong; a dim face in white light came up to 0.399.
+/// A face darker than this, stronger in colour and redder is one the white light left: only the coloured
+/// light of the stage is on it (shading#136). In the recordings of 27.12.2026 those have hue 108 to 121
+/// and a saturation of at least 0.42; dim faces in white light came up to 0.40 at hue 131 to 138, and to
+/// 0.36 below that.
 const UNLIT: f64 = 0.35;
-const UNLIT_SATURATION: f64 = 0.40;
+const UNLIT_SATURATION: f64 = 0.39;
+const UNLIT_HUE: f64 = 127.0;
 
 /// What the camera has now.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -83,11 +85,12 @@ fn ordinary(skin: &SkinColor) -> SkinColor {
     }
 }
 
-/// Whether this is a face in a coloured light: no white balance error takes skin so far, or it is dark
-/// and strong at once.
+/// Whether this is a face in a coloured light: no white balance error takes skin so far, or it is dark,
+/// strong and red at once.
 pub fn coloured_light(face: &SkinReading) -> bool {
     let skin = &face.color;
-    let unlit = face.brightness < UNLIT && skin.saturation > UNLIT_SATURATION;
+    let redder = hue_past(skin.hue, UNLIT_HUE) < 0.0;
+    let unlit = face.brightness < UNLIT && skin.saturation > UNLIT_SATURATION && redder;
     unlit || skin.distance(&ordinary(skin)) > COLOURED
 }
 

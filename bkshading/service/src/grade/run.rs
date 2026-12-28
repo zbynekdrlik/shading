@@ -539,15 +539,18 @@ async fn automatic_step(
     let go = || {
         // Live may have begun, or the operator cut to this camera, since the decision.
         let may = scope(state, &cam.id, now) == decided && state.grade.store.camera(&cam.id).runs();
-        may.then(|| air_now(state, &cam.id))
-            .ok_or(GradeRefusal::NothingToDo)
+        if !may {
+            return Err(GradeRefusal::NothingToDo);
+        }
+        // Before it is sent: also one that fails may reach the camera.
+        if decided == Scope::Colours {
+            state.grade.course().steps();
+            state.grade.scene_look().moved();
+        }
+        Ok(air_now(state, &cam.id))
     };
     // The next look at the camera shows what came of it.
-    let done = write(state, cam, changes, GradeEvent::Step, now, go).await;
-    // One that failed may have reached the camera.
-    if decided == Scope::Colours && done != Err(GradeRefusal::NothingToDo) {
-        state.grade.scene_look().moved();
-    }
+    let _ = write(state, cam, changes, GradeEvent::Step, now, go).await;
 }
 
 /// Takes over what the camera has after a write of `changes`, a `step` of the service's own or a
