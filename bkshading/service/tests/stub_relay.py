@@ -62,7 +62,8 @@ WITHOUT a camera or the real relay binary, so the E2E can drive the panel end-to
                          "obs_connected"}`), so a service's `[tally] url` can point here.
   * GET  /variable/N   -> shading#136: Companion's custom variable N (`live`, `scena`) as plain text,
                          so `[venue] live_url` and `scene_url` can point here; 500 when it is null.
-  * POST /__variable   -> sets them (`{"scena": "kazen"}`). Not touched by /__reset.
+  * POST /__variable   -> sets them (`{"scena": "kazen"}`). Not touched by /__reset. `lights` is the text
+                         of BlinderKitten's answer, for `[venue] lights_url`.
   * POST /__tally      -> sets that tally (`{"pgm": 1}` puts cam1 in program). Dropped by /__reset.
   * `color` (shading#83) -> absent until a test puts it in with /__state (an older relay sends
                          none). With `--apply-writes` a PUT's `color` parts land in it (`reset`
@@ -147,7 +148,7 @@ _apply_writes = False
 _apply_aperture = False
 TALLY = {"pgm": 0, "pvw": 0, "obs_connected": True}
 _tally = dict(TALLY)
-_variables = {"live": "0", "scena": ""}
+_variables = {"live": "0", "scena": "", "lights": None}
 _bluetooth = False
 _ble_recorded = []
 # Two Pockets in range by default: a paired 4K (strong) and an unpaired 6K (weaker).

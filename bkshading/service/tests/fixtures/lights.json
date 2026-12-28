@@ -1,0 +1,10 @@
+{
+ "version": "1.0.0", "now": "NOW", "live": true, "show": "example.olga", "problem": null,
+ "zones": {
+  "pastor": {"name": "Pastor", "live": true, "strength": 0.698, "strength_avg": 0.7012, "colour": null, "kelvin": 5293, "mix": {}, "flashing": false, "since": "2026-12-27T17:00:00.000+00:00", "steady_s": 4.0, "lights": {"Spot 2": 0.698, "PLL-panel 2": 0.698}},
+  "worship": {"name": "Chvaly", "live": true, "strength": 0.0, "strength_avg": 0.0, "colour": null, "kelvin": 5290, "mix": {}, "flashing": false, "since": "2026-12-27T17:00:00.000+00:00", "steady_s": 4.0, "lights": {"Spot 1": 0.0}},
+  "background_bars": {"name": "LED bary", "live": true, "strength": 1.0, "strength_avg": 0.998, "colour": [0.0, 0.157, 1.0], "kelvin": null, "mix": {"red": 0.0, "green": 0.157, "blue": 1.0, "white": 0.0, "amber": 0.0, "uv": 0.0}, "flashing": true, "since": "2026-12-27T17:00:00.000+00:00", "steady_s": 4.0, "lights": {"LED BAR 1": 1.0}},
+  "background_pars": {"name": "PARky", "live": false, "strength": null, "strength_avg": null, "colour": null, "kelvin": null, "mix": null, "flashing": null, "since": null, "steady_s": null, "lights": null},
+  "haze": {"name": "Hazer", "live": true, "strength": 0.2, "strength_avg": 0.2, "colour": null, "kelvin": null, "mix": {}, "flashing": false, "since": null, "steady_s": 4.0, "lights": {}}
+ }
+}
