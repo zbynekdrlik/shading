@@ -174,9 +174,14 @@ async fn a_line_has_nothing_but_the_known_keys() {
     let mut r = Recorded::open(TALLY).await;
     r.set(json!({ "mode": "auto" })).await;
     r.rig.run(20).await;
-    let look = "/api/looks/Marienka";
-    let (_, v) = r.rig.call("PUT", look, json!({ "camera": "cam1" })).await;
-    assert!(v.get("error").is_none(), "{v}");
+    // On air nothing is written, so the readings settle and a look can be taken from them.
+    r.rig.on_the_switcher(1, 2);
+    r.rig.run(15).await;
+    let (state, cam) = (&r.rig.state, &r.rig.cam);
+    bkshading::grade::run::save_look(state, "Marienka", cam, "test", r.rig.now)
+        .await
+        .unwrap();
+    r.rig.on_the_switcher(2, 3);
     r.set(json!({ "look": "Marienka" })).await;
     r.rig.run(20).await;
     r.rig.relay.turn_kelvin(6000);
