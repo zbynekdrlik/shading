@@ -220,7 +220,7 @@ mod tests {
             // As strong as it is, it is the same colour.
             assert_eq!(colour_name(rgb.map(|c| c / 2.0)), Some(name), "{rgb:?}");
         }
-        assert_eq!(colour_name([0.0; 3]), None, "ultraviolet alone");
+        assert_eq!(colour_name([0.0; 3]), None, "no colour at all");
     }
 
     fn zone(strength: f64, colour: Option<[f64; 3]>) -> Option<ZoneLight> {
@@ -260,10 +260,14 @@ mod tests {
         lights.background_pars = zone(0.3, None);
         assert_eq!(lit(lights.clone()), line, "one colour is known");
         lights.background_bars = zone(0.0, blue);
-        lights.background_pars = None;
+        lights.background_pars = zone(0.0, None);
         lights.worship = None;
         lights.pastor = zone(0.02, None);
-        assert_eq!(lit(lights), "Svetlá: pastor zhasnutý · pozadie zhasnuté");
+        let dark = "Svetlá: pastor zhasnutý · pozadie zhasnuté";
+        assert_eq!(lit(lights.clone()), dark);
+        // The other half may be lit.
+        lights.background_bars = None;
+        assert_eq!(lit(lights), "Svetlá: pastor zhasnutý");
     }
 
     #[test]
@@ -297,6 +301,19 @@ mod tests {
         };
         let line = "Svetlá: pastor bliká · chváliči 40 %, bliká · pozadie červené, bliká";
         assert_eq!(lit(lights), line);
+    }
+
+    #[test]
+    fn a_flashing_background_in_its_dark_moment_only_flashes() {
+        let bars = zone(0.5, None).map(|z| ZoneLight {
+            flashing: true,
+            ..z
+        });
+        let lights = Lights {
+            background_bars: bars,
+            ..Lights::default()
+        };
+        assert_eq!(lit(lights), "Svetlá: pozadie bliká");
     }
 
     #[test]

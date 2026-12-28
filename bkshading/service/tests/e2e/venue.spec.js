@@ -86,7 +86,10 @@ test("the panel says the stage lights in words, on a phone and on a wide screen,
 
   // The lighting program is off, then its computer.
   const unknown = "Svetlá: neznáme, ovládanie svetiel neodpovedá";
-  await shows((a) => { a.live = false; });
+  await shows((a) => {
+    a.live = false;
+    for (const zone of Object.values(a.zones)) Object.assign(zone, { live: false, strength_avg: null });
+  });
   await expect(lights(page)).toHaveText(unknown, { timeout: 10000 });
   await shows(() => {});
   await expect(lights(page)).toHaveText("Svetlá: pastor 70 % · chváliči zhasnutí · pozadie modré, bliká", { timeout: 10000 });

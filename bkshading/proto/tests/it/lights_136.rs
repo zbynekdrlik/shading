@@ -54,9 +54,7 @@ fn what_is_missing_null_or_of_another_shape_is_not_known() {
         json!({ "live": true, "zones": null }),
         json!({ "live": true, "zones": [zone] }),
         json!({ "live": true, "zones": { "pastor": 1, "dance_floor": zone } }),
-        json!({ "live": false, "zones": { "pastor": zone } }),
-        json!({ "live": "yes", "zones": { "pastor": zone } }),
-        json!({ "zones": { "pastor": zone } }),
+        json!({ "live": false, "zones": { "pastor": { "live": false, "strength_avg": null } } }),
     ] {
         let lights = Lights::of(&answer);
         assert!(!lights.known(), "{answer}");
@@ -84,6 +82,24 @@ fn what_is_missing_null_or_of_another_shape_is_not_known() {
         let rest = (zone.strength, zone.colour, zone.kelvin, zone.flashing);
         assert_eq!(rest, (0.7, None, None, false), "{part}");
     }
+}
+
+/// The interface says `live: false` for all as soon as one zone gets nothing, also when that is the haze.
+#[test]
+fn one_zone_without_a_signal_does_not_hide_the_others() {
+    let good = json!({ "live": true, "strength_avg": 0.5 });
+    let zones = json!({ "pastor": good, "haze": { "live": false } });
+    let lights = Lights::of(&json!({ "live": false, "zones": zones }));
+    assert_eq!(lights.pastor.unwrap().strength, 0.5);
+}
+
+/// A flashing light is asked for in its dark moment too, and has no colour then.
+#[test]
+fn a_colour_that_is_missing_for_a_moment_is_no_other_colour() {
+    let red = light(0.5, Some([1.0, 0.0, 0.0]), None);
+    let dark_now = light(0.5, None, None);
+    assert!(!red.differs(&dark_now));
+    assert!(dark_now.differs(&red), "now it is known");
 }
 
 #[test]
