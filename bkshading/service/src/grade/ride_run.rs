@@ -41,8 +41,15 @@ struct Riding {
     person: Option<u32>,
     /// No step before this time.
     next_ms: u64,
-    /// Where the wheel was when it began to move.
-    from: Option<f64>,
+    moving: Option<Movement>,
+}
+
+/// The steps from one rest of the wheel to the next.
+struct Movement {
+    /// What the camera had before them.
+    from: Values,
+    /// `from` with every step sent so far.
+    to: Values,
 }
 
 /// The rides of all cameras. Cheap to clone.
@@ -58,9 +65,9 @@ impl Rides {
         f(self.lock().entry(id.to_string()).or_default())
     }
 
-    /// It begins anew with whatever the camera has then.
-    fn forget(&self, id: &str) {
-        self.lock().remove(id);
+    /// It begins anew with whatever the camera has then. Gives the movement under way.
+    fn forget(&self, id: &str) -> Option<Movement> {
+        self.lock().remove(id)?.moving
     }
 
     /// The keys of `values` that the ride of `id` explains, however late the reading is.
@@ -90,6 +97,23 @@ impl Rides {
     }
 }
 
+/// The ride of `id` ends or begins anew.
+fn forget(state: &AppState, id: &str, now: u64) {
+    if let Some(movement) = state.grade.rides.forget(id) {
+        moved(state, id, &movement, now);
+    }
+}
+
+/// One line in the record for a whole movement, also for one that broke off. It says what was sent: what
+/// the camera has by now can be a hand's.
+fn moved(state: &AppState, id: &str, movement: &Movement, now: u64) {
+    let changes = movement.from.changes_to(&movement.to);
+    if !changes.is_empty() {
+        let on_air = air_now(state, id).word();
+        situation::wrote(state, id, On::Word("ride"), on_air, &changes, now);
+    }
+}
+
 /// Starts the task of `cam`. While its ride is off that is one look at the settings per tick.
 pub(super) fn start(state: &AppState, cam: &CameraConfig) {
     let (state, cam) = (state.clone(), cam.clone());
@@ -110,7 +134,7 @@ pub async fn tick(state: &AppState, cam: &CameraConfig, now: u64) {
     let grader = &state.grade;
     let id = cam.id.as_str();
     let Some(set) = grader.store.ride(id).filter(|r| !r.stopped) else {
-        return grader.rides.forget(id);
+        return forget(state, id, now);
     };
     state.previews.ride_wants(id, now);
     let turn = grader.write_turn(id);
@@ -121,7 +145,7 @@ pub async fn tick(state: &AppState, cam: &CameraConfig, now: u64) {
         state.agg.power().is_on() && !keep.restoring(id, s, now) && !keep.lost(id, s)
     });
     let Some(values) = relay.as_ref().map(Values::of) else {
-        return grader.rides.forget(id);
+        return forget(state, id, now);
     };
     let holds = || {
         grader
@@ -135,7 +159,7 @@ pub async fn tick(state: &AppState, cam: &CameraConfig, now: u64) {
         Some(rest) => rest,
         None => {
             // Just switched on, maybe again after a hand.
-            grader.rides.forget(id);
+            forget(state, id, now);
             grader.store.update(id, |c| {
                 if let Some(ride) = &mut c.ride {
                     ride.rest = Some(wheel);
@@ -172,22 +196,31 @@ pub async fn tick(state: &AppState, cam: &CameraConfig, now: u64) {
             tracing::info!(camera = id, state = ?d.state, ?place, wheel, "ride: state");
         }
         let ended = if d.state == RideState::Moving {
-            r.from.get_or_insert(wheel);
+            r.moving.get_or_insert_with(|| Movement {
+                from: values.clone(),
+                to: values.clone(),
+            });
             None
         } else {
-            r.from.take()
+            r.moving.take()
         };
         // A clock that stepped back does not hold it.
         let waits = r.next_ms > now && r.next_ms - now <= PAUSE_MS;
         let step = d.step.filter(|_| !waits);
         (step, d.state == RideState::Stopped, ended)
     });
+    if let Some(movement) = &ended {
+        moved(state, id, movement, now);
+    }
     if stopped {
         stop(state, id, wheel).await;
-    } else if let Some(from) = ended {
-        tracing::info!(camera = id, from, to = wheel, "ride: moved");
-        let moved = [change(GAMMA_LUMA, from, wheel)];
-        situation::wrote(state, id, On::Word("ride"), place.0.word(), &moved, now);
+    } else if let Some(Movement { from, .. }) = ended {
+        tracing::info!(
+            camera = id,
+            from = from.get(GAMMA_LUMA),
+            to = wheel,
+            "ride: moved"
+        );
         // The single steps are not saved.
         grader.save().await;
     }
@@ -268,7 +301,12 @@ async fn write(state: &AppState, cam: &CameraConfig, has: &Values, step: Step, n
     grader
         .store
         .update(id, |c| c.known.sent = c.known.sent.with(&changes));
-    grader.rides.with(id, |r| r.ride.sends(now, &step));
+    grader.rides.with(id, |r| {
+        r.ride.sends(now, &step);
+        if let Some(movement) = &mut r.moving {
+            movement.to = movement.to.with(&changes);
+        }
+    });
     let started = Instant::now();
     let answer = state.agg.forward_set(cam, &request).await;
     let took_ms = started.elapsed().as_millis() as u64;

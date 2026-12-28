@@ -68,6 +68,7 @@ impl Scene {
 pub struct VenueView {
     /// `None` = Companion does not answer.
     pub scene: Option<Scene>,
-    /// `None` = the service does not ask for it.
+    /// What the lock of the colours counts: the last answer, and live before the first one and while the
+    /// service is off. `None` = the service does not ask for it.
     pub live: Option<bool>,
 }

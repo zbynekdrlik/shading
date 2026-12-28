@@ -15,6 +15,7 @@ fn scene_text(word: &str) -> &str {
         "chvaly" => "chvály",
         "kosik" => "košík",
         "kazen" => "kázeň",
+        "party" => "párty",
         "host" => "hosť",
         "default" => "základná",
         "tyzden" => "týždeň",
@@ -27,10 +28,11 @@ pub fn venue_line(venue: Option<&VenueView>) -> String {
     let Some(venue) = venue else {
         return String::new();
     };
-    let scene = match &venue.scene {
-        Some(scene) => scene_text(&scene.word),
-        None => "neznáma, Companion neodpovedá",
+    let Some(scene) = &venue.scene else {
+        // Then `live` is an old answer, or none.
+        return "Scéna: neznáma, Companion neodpovedá".into();
     };
+    let scene = scene_text(&scene.word);
     let live = match venue.live {
         Some(true) => " · vysiela sa",
         Some(false) => " · nevysiela sa",
@@ -58,9 +60,10 @@ mod tests {
         assert_eq!(line("", None), "Scéna: zatiaľ žiadna");
         let silent = VenueView {
             scene: None,
-            live: None,
+            live: Some(true),
         };
-        assert!(venue_line(Some(&silent)).contains("neznáma"));
+        let unknown = "Scéna: neznáma, Companion neodpovedá";
+        assert_eq!(venue_line(Some(&silent)), unknown);
     }
 
     #[test]

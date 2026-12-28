@@ -670,14 +670,14 @@ UseDomains=no
 - **The file `bkshading-situation.jsonl` (v1.7.0, shading#136)** lies beside `bkshading-grade.json`, also where
   `--grade-file` moves that; with it `bkshading-situation.jsonl.1`, the one before, each at most 32 MB. Nothing to
   provision, nothing reads it, it can be deleted at any time. One JSON object per line, numbers and fixed
-  words only, no picture and no name:
-  - every line: `atMs` (service wall clock), `on` (why there is a line), `scene` (`{word, kind}`, `null` = not known),
-    `live` (`null` = not asked for), `tally` (`{pgm, pvw}`, `null` = no tally);
+  words only, no picture and no look's name; only the scene's word is kept as Companion says it (at most 40 letters):
+  - every line: `atMs` (service wall clock, of the look or press it comes from: a write is a moment later), `on` (why there is a line), `scene` (`{word, kind}`, `null` = not known),
+    `live` (as in `GET /api/grade`), `tally` (`{pgm, pvw}`, `null` = no tally);
   - `on` `start` (with `version`), `scene`, `live`, `tally` without a `camera`: a change at the venue;
   - `on` `status`, `tally`, `decision`, `time` (every 5 s with a face) with a `camera`: `onAir`, `preview`, `mode`,
     `strength`, `status`, `scope` (`all`, `colours`, `nothing`: what it might move), `advice`, `ride`, `values`
     (exposure, white balance and corrector, from before the step), `skin`, `target`, `picture`, `changes` (what it decided);
-  - `on` `step`, `applied`, `undone`, `restored`, `matched`, `failed`, `hand`, `ride` (a whole movement of the exposure ride)
+  - `on` `step`, `applied`, `undone`, `restored`, `matched`, `failed`, `hand`, `ride` (a whole movement of the exposure ride, not its steps)
     with a `camera`: `onAir` and `changes`, what was written, or changed by a hand.
 
 - **The service's own HTTPS, config `[tls]` (v0.2.18, shading#41, optional, additive).** Without
@@ -1015,7 +1015,8 @@ UseDomains=no
     the relay answers `notApplied` they send it once more, then `not-written`.
   - `GET /api/grade` -> `{cameras: {<id>: {mode, status}}, reassess: {state, possible, undo}, venue?}`, only cameras
     not `off`; `reassess` since v1.4.0. `venue` since v1.7.0 (shading#136), only with `[venue] scene_url`:
-    `{scene: {word, kind} | null, live: bool | null}`; `null` = Companion does not answer, or without `live_url`. An empty
+    `{scene: {word, kind} | null, live: bool | null}`; `scene` `null` = Companion does not answer. `live` is what the lock counts: the last answer, `true` before the
+    first one and while the service is off, `null` without `live_url`. An empty
     `word` = no scene was pressed yet. `kind`: `singing`, `speech`, `film`, `collection`, `pause`, `other`.
   - **New in v1.4.0 (shading#130), the exposure ride:** `ride: true` in the `PUT` makes the service follow the
     brightness of the face on that camera within about a second, by default off, only in `auto`. **It is the one

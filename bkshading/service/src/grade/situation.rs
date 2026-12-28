@@ -4,7 +4,8 @@
 //!
 //! `bkshading-situation.jsonl` beside the grader's file: a line at a change of the scene, of live, of
 //! the switcher or of a camera's status, at a decision and a write, and every [`EVERY_MS`] for a camera
-//! with a face. Numbers and words of its own only: no picture, no name.
+//! with a face. Numbers and words of its own only, no picture, not the name somebody gave a look; but the
+//! scene's word is Companion's.
 //!
 //! It only watches: nothing here gives the grader anything. The lines go through a bounded queue to a
 //! thread that writes them; when the disk is slower than that, lines are lost and the grader goes on.
@@ -83,6 +84,7 @@ impl Place {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Line<'a, T> {
+    /// Of the look or press it comes from, so a write is a moment later than its line says.
     at_ms: u64,
     on: &'a [On],
     #[serde(flatten)]

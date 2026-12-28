@@ -330,6 +330,8 @@ pub async fn tick(state: &AppState, cam: &CameraConfig, now: u64) {
                 l.proposal = None;
                 l.status = None;
             });
+            // As the cards say it then.
+            situation::saw(state, id, &settings, GradeStatus::Measuring, None, now);
             return;
         }
         _ => {}
