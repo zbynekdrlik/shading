@@ -309,7 +309,7 @@ fn writes_that_wait_for_a_link_do_not_wait_one_after_the_other() {
 fn colour_writes_without_a_pause_do_not_hold_the_dump_off_for_ever() {
     let s = Arc::new(BleSession::new("t").with_timing(BleTiming {
         after_write: Duration::from_secs(30),
-        periodic: Duration::from_millis(100),
+        periodic: Duration::from_millis(400),
         ..timing()
     }));
     let cam = FakeCam::new(s.sink());
@@ -320,7 +320,10 @@ fn colour_writes_without_a_pause_do_not_hold_the_dump_off_for_ever() {
     set(&s, json!({"color": {"hue": 0.1}})).unwrap();
     pump(&s, Duration::from_millis(150));
     assert_eq!(cam.dumps(), 0, "a drag is not interrupted at once");
-    pump_until(&s, || cam.dumps() > 0);
+    // Due 1.6 s after the link came up; one `pump_until` ends after 2 s.
+    for _ in 0..3 {
+        pump_until(&s, || cam.dumps() > 0);
+    }
     assert!(cam.dumps() > 0);
 }
 

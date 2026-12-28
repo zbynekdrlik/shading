@@ -435,8 +435,9 @@ UseDomains=no
     {adjust, pivot}, hue, saturation, lumaMix, active}`. A part the camera does not serve is `null`.
     **The whole field is `null` or absent** when the camera serves none of it (404/501), over Bluetooth
     when it reports none of it (before v1.6.0 always), while the camera is offline, and from an older
-    relay. `active`: `true` = the camera's codec is Blackmagic RAW, so the values show in the picture; `false` = another codec, which stores the
-    values and ignores them; `null` = the codec is not known.
+    relay. `active`: `true` = the camera's codec is Blackmagic RAW, so the values show in the
+    picture; `false` = another codec, which stores the values and ignores them; `null` = the codec
+    is not known.
   - Read at the read floor after the exposure read is done, never in it, and with the next state
     after a lost camera link or a value that could not be read back. A part that could not be
     read keeps its last value.

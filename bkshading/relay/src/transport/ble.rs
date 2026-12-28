@@ -83,7 +83,8 @@ use radio::Radio;
 pub struct BleTiming {
     /// A reconnect-dump this long after the last write of a burst confirms the written values the
     /// camera did not report; no reconnect of any kind starts sooner after a write (an operator's
-    /// presses are never held behind one, shading#45 line e2).
+    /// presses are never held behind one, shading#45 line e2), but for colours written without a
+    /// pause (`judge::COLOR_HOLDS_PERIODS`).
     pub after_write: Duration,
     /// A reconnect-dump this long after the last one when nothing asked for one.
     pub periodic: Duration,
