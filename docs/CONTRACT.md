@@ -660,6 +660,12 @@ UseDomains=no
   **For camera-box:** the strih seed must add this table, else the automatic writes to cameras that are
   not shown also during a service. At the start the log says `venue: asking Companion whether it is live`.
   Any other key in `[venue]` is refused, also by `--check-config`. A service before 1.4.0 ignores the table.
+- **Service config `[venue] stream_url` (v1.9.1, shading#141, optional, only beside `live_url`).** The status of the
+  venue's restreamer (`http://stream-snv.lan:8910/api/status`, in Poprad `stream-pp.lan`), asked once a second with
+  `GET`; only its `event_live` is read. `live` is a person's key that nothing puts back, so: while an event goes
+  out it is live whatever the key says; when the key says live and nothing has gone out for 30 minutes, it is a forgotten LIVE OFF
+  and not live. Without an answer, or without the field, the key alone counts.
+  **For camera-box's seed:** services 1.4.0 to 1.9.0 refuse the whole config with this key.
 - **Service config `[venue] scene_url` (v1.7.0, shading#136, optional).** The address of Companion's custom
   variable `scena`, the word of the scene key pressed last, as plain text
   (`http://companion.lan:8000/api/custom-variable/scena/value`), asked once a second with `GET` and never
@@ -1030,7 +1036,7 @@ UseDomains=no
     the relay answers `notApplied` they send it once more, then `not-written`.
   - `GET /api/grade` -> `{cameras: {<id>: {mode, status}}, reassess: {state, possible, undo}, sceneLook, venue?}`, only cameras
     not `off`; `reassess` since v1.4.0. `venue` since v1.7.0 (shading#136), only with `[venue] scene_url`:
-    `{scene: {word, kind} | null, live: bool | null}`; `scene` `null` = Companion does not answer. `live` is what the lock counts: the last answer, `true` before the
+    `{scene: {word, kind} | null, live: bool | null}`; `scene` `null` = Companion does not answer. `live` is what the lock counts: the last answer (with `stream_url` as said there), `true` before the
     first one and while the service is off, `null` without `live_url`. An empty
     `word` = no scene was pressed yet. `kind`: `singing`, `speech`, `film`, `collection`, `pause`, `other`.
     `lights` since v1.9.0, only with `lights_url`: by zone (`pastor`, `worship`, `backlight`, `backgroundBars`,

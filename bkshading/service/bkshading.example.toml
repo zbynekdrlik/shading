@@ -24,6 +24,9 @@ bind = "0.0.0.0:8770"
 # read once a second and never written. `1` or anything but `0` = live: the automatic grader writes
 # nothing to any camera. `0` = it works on all of them. Without an answer the last value counts,
 # before the first one the venue is live. Without this table it holds cameras in program and preview.
+# `stream_url` (shading#141) = the restreamer's status: an event that goes out is live whatever the key says, and a
+# key that says live while nothing goes out for 30 minutes is a forgotten one. A service before 1.9.1 refuses it.
+# stream_url = "http://stream-snv.lan:8910/api/status"
 # `scene_url` (shading#136) = its variable `scena`, the scene key pressed last: shown in the panel and
 # recorded, it changes nothing on any camera. A service before 1.7.0 refuses the key.
 # `lights_url` (shading#136) = the stage lights from BlinderKitten's read-only interface: recorded, and

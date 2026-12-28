@@ -11,10 +11,12 @@
 //!
 //! The stage lights (shading#136) come the same way from BlinderKitten's read-only interface. They are
 //! shown and recorded and decide nothing.
+//!
+//! A person's key sets `live` and nothing puts it back, so the program that sends the event is asked too, when
+//! the configuration names it (shading#141): [`LiveNow`].
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bkshading_proto::scene::{Lights, Scene, VenueView};
 use serde::Deserialize;
@@ -27,6 +29,10 @@ const POLL_TIMEOUT: Duration = Duration::from_millis(800);
 /// So much of an answer is read; the longest one, the lights', has a few KB.
 const MOST_BYTES: usize = 64 * 1024;
 
+/// The key says live and nothing goes out for so long: LIVE OFF was forgotten. It can be pressed well before
+/// the start, and a stream that breaks for a while must not free the colours.
+pub const FORGOTTEN: Duration = Duration::from_secs(30 * 60);
+
 /// The optional `[venue]` table.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -34,6 +40,10 @@ pub struct VenueConfig {
     /// Where Companion gives the value. Absent or empty = nobody says whether it is live.
     #[serde(default)]
     pub live_url: Option<String>,
+    /// The status of the restreamer, whose `event_live` says that an event goes out. Absent or empty =
+    /// Companion's value counts alone. Asked only beside `live_url`.
+    #[serde(default)]
+    pub stream_url: Option<String>,
     /// Where it gives the scene. Absent or empty = nobody asks for it.
     #[serde(default)]
     pub scene_url: Option<String>,
@@ -50,6 +60,10 @@ fn address(url: &Option<String>) -> Option<&str> {
 impl VenueConfig {
     pub fn poll_url(&self) -> Option<&str> {
         address(&self.live_url)
+    }
+
+    pub fn stream_url(&self) -> Option<&str> {
+        address(&self.stream_url)
     }
 
     pub fn scene_url(&self) -> Option<&str> {
@@ -76,18 +90,80 @@ pub trait Variable {
     fn forget(&self);
 }
 
+/// Whether it is live, from the key and from the program that sends; pure.
+#[derive(Debug, Default)]
+pub struct LiveNow {
+    /// What the key said last, and since when. `None` = nothing yet, which is live.
+    key: Option<(bool, Instant)>,
+    /// Whether an event goes out; `None` = not known.
+    sends: Option<bool>,
+    /// Since when none does. Kept while there is no answer.
+    stopped: Option<Instant>,
+}
+
+impl LiveNow {
+    pub fn key(&mut self, live: bool, now: Instant) {
+        if self.key.is_none_or(|k| k.0 != live) {
+            self.key = Some((live, now));
+        }
+    }
+
+    pub fn sends(&mut self, sends: Option<bool>, now: Instant) {
+        self.sends = sends;
+        match sends {
+            Some(true) => self.stopped = None,
+            Some(false) => self.stopped = self.stopped.or(Some(now)),
+            None => {}
+        }
+    }
+
+    /// Nobody asks any more.
+    pub fn forget(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Whether it counts as live at `now`.
+    pub fn counts(&self, now: Instant) -> bool {
+        if self.sends == Some(true) {
+            return true;
+        }
+        let Some((live, since)) = self.key else {
+            return true;
+        };
+        let stopped = self.stopped.filter(|_| self.sends == Some(false));
+        let forgotten =
+            stopped.is_some_and(|at| now.saturating_duration_since(at.max(since)) >= FORGOTTEN);
+        live && !forgotten
+    }
+}
+
+#[derive(Default)]
+struct Asked {
+    live: LiveNow,
+    /// What the log said last.
+    counted: Option<bool>,
+}
+
 /// What the grader knows of the venue. Cheap to clone.
 #[derive(Clone, Default)]
 pub struct Venue {
-    /// Companion said that nobody watches.
-    quiet: Arc<AtomicBool>,
+    asked: Arc<Mutex<Asked>>,
     pub scene: SceneNow,
     pub lights: LightsNow,
 }
 
 impl Venue {
+    fn lock(&self) -> MutexGuard<'_, Asked> {
+        self.asked.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     pub fn is_live(&self) -> bool {
-        !self.quiet.load(Ordering::Relaxed)
+        let mut asked = self.lock();
+        let live = asked.live.counts(Instant::now());
+        if asked.counted.replace(live) != Some(live) {
+            tracing::info!(live, from = ?asked.live, "venue: counts as live");
+        }
+        live
     }
 
     /// All of it, as far as `config` has them asked for.
@@ -106,12 +182,42 @@ impl Variable for Venue {
 
     fn says(&self, text: &str) {
         let live = says_live(text);
-        self.quiet.store(!live, Ordering::Relaxed);
+        self.lock().live.key(live, Instant::now());
         tracing::info!(live, said = %text.chars().take(40).collect::<String>(), "venue: live");
     }
 
     fn forget(&self) {
-        self.quiet.store(false, Ordering::Relaxed);
+        self.lock().live.forget();
+    }
+}
+
+/// The program that sends the event, asked for a [`Venue`].
+struct Sender(Venue);
+
+impl Sender {
+    fn tells(&self, sends: Option<bool>) {
+        self.0.lock().live.sends(sends, Instant::now());
+    }
+}
+
+impl Variable for Sender {
+    const WHO: &'static str = "the restreamer";
+    const ASKED: &'static str = "whether an event goes out";
+    const WITHOUT: &'static str = "Companion's value counts alone";
+
+    fn says(&self, text: &str) {
+        let answer: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
+        let sends = answer["event_live"].as_bool();
+        tracing::info!(?sends, "venue: the restreamer");
+        self.tells(sends);
+    }
+
+    fn silent(&self) {
+        self.tells(None);
+    }
+
+    fn forget(&self) {
+        self.0.lock().live.forget();
     }
 }
 
@@ -218,13 +324,22 @@ async fn read(client: &reqwest::Client, url: &str) -> reqwest::Result<String> {
     Ok(String::from_utf8_lossy(&read).into_owned())
 }
 
-/// Asks for what `config` names, each on its own: neither the scene nor the lights hold `live` up.
+/// Asks for what `config` names, each on its own: none of them holds `live` up.
 pub fn start(config: &VenueConfig, venue: &Venue, power: &Arc<ServicePower>, interval: Duration) {
     match config.poll_url() {
         Some(url) => {
             tokio::spawn(follow(venue.clone(), url.into(), interval, power.clone()));
         }
         None => tracing::info!("venue: no [venue] live_url in the config, the automatic holds cameras in program and preview"),
+    }
+    match config.poll_url().and(config.stream_url()) {
+        Some(url) => {
+            let sender = Sender(venue.clone());
+            tokio::spawn(follow(sender, url.into(), interval, power.clone()));
+        }
+        None => tracing::info!(
+            "venue: no [venue] stream_url beside live_url in the config, a forgotten key stays"
+        ),
     }
     match config.scene_url() {
         Some(url) => {
