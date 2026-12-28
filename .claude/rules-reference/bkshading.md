@@ -1068,6 +1068,8 @@ goes onto one camera, all, or the cameras selected on the cards, each camera get
   camera's face does not move. A look that ends in `timeout` is nearer to the look, not in it. Companion is asked
   with `GET` only: a `POST` to `/api/custom-variable/<name>/value` sets the variable and the whole rig follows. `live`
   and the scene are asked apart, so that a slow scene never holds the lock up.
+- **The stage lights** (`[venue] lights_url`, shading#136) are recorded and shown and decide nothing: the strength is
+  what the desk sends, not the light on a face. What the numbers mean comes from the record of a real service first.
 - `grade/situation.rs` (the record, `bkshading-situation.jsonl`) only watches. What `ytfast` and `ytslow` mean nobody has said
   yet (`other` in `proto/src/scene.rs`).
 - "Prehodnotiť farby" (`grade/reassess.rs`) opens that lock for all cameras together for at most a minute, and

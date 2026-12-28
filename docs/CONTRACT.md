@@ -668,13 +668,24 @@ UseDomains=no
   no error (`other`), without an answer the scene is not known. Without the key nobody asks and the panel shows nothing.
   **For camera-box's seed:** services 1.4.0 to 1.6.x refuse the whole config with this key ("unknown field"), so
   add it only together with the pin to 1.7.0, and take it out before going back to an older one.
+- **Service config `[venue] lights_url` (v1.9.0, shading#136, optional).** The address of BlinderKitten's read-only
+  interface for the stage lights (zbynekdrlik/blinderkitten#45; SNV: `http://songs-snv.lan:42010/api/lights`), asked
+  once a second with `GET`. It decides nothing: the lights are shown in the panel and recorded. No answer,
+  `live: false`, an unknown zone, a `null` or another shape is no error, those lights are then not known. At most 64 KB
+  of an answer are read. Without the key nobody asks and the panel shows nothing; it shows them only with `scene_url` too.
+  **For camera-box's seed:** services 1.4.0 to 1.8.x refuse the whole config with this key ("unknown field"), so
+  add it only together with the pin to 1.9.0, and take it out before going back to an older one.
 - **The file `bkshading-situation.jsonl` (v1.7.0, shading#136)** lies beside `bkshading-grade.json`, also where
   `--grade-file` moves that; with it `bkshading-situation.jsonl.1`, the one before, each at most 32 MB. Nothing to
   provision, nothing reads it, it can be deleted at any time. One JSON object per line, numbers and fixed
   words only, no picture and no look's name; only the scene's word is kept as Companion says it (at most 40 letters):
   - every line: `atMs` (service wall clock, of the look or press it comes from: a write is a moment later), `on` (why there is a line), `scene` (`{word, kind}`, `null` = not known),
-    `live` (as in `GET /api/grade`), `tally` (`{pgm, pvw}`, `null` = no tally);
+    `live` (as in `GET /api/grade`), `tally` (`{pgm, pvw}`, `null` = no tally), `lights` (v1.9.0, as in
+    `GET /api/grade`, only with `lights_url`);
   - `on` `start` (with `version`), `scene`, `live`, `tally` without a `camera`: a change at the venue;
+  - `on` `lights` without a `camera` (v1.9.0): since the last line without a camera a zone's strength moved by 0.1, it
+    was lit or went dark (0.05), a lit one has clearly another colour or white, or it became known or unknown. Alone at
+    most one a second;
   - `on` `look` without a `camera` (v1.8.0): the change of scene began a new look at the colours (`sceneLook`); its writes are
     `step` lines as for a press;
   - `on` `status`, `tally`, `decision`, `time` (every 5 s with a face) with a `camera`: `onAir`, `preview`, `mode`,
@@ -1022,6 +1033,10 @@ UseDomains=no
     `{scene: {word, kind} | null, live: bool | null}`; `scene` `null` = Companion does not answer. `live` is what the lock counts: the last answer, `true` before the
     first one and while the service is off, `null` without `live_url`. An empty
     `word` = no scene was pressed yet. `kind`: `singing`, `speech`, `film`, `collection`, `pause`, `other`.
+    `lights` since v1.9.0, only with `lights_url`: by zone (`pastor`, `worship`, `backlight`, `backgroundBars`,
+    `backgroundPars`, `beams`) `{strength, colour?, kelvin?, flashing?}`; `strength` 0 to 1 is the mean of 2 s of what the
+    desk sends, `colour` `[r, g, b]` with the brightest part 1, `flashing` only when `true`. A zone that is not known is absent,
+    `{}` = none is known.
   - **New in v1.4.0 (shading#130), the exposure ride:** `ride: true` in the `PUT` makes the service follow the
     brightness of the face on that camera within about a second, by default off, only in `auto`. **It is the one
     thing that writes by itself while the venue is live, also in program:** `color.gamma.luma` and the
