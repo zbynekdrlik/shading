@@ -276,6 +276,8 @@ fn a_dark_face_of_a_strong_colour_is_one_in_coloured_light() {
         judge(reading, None, &at(wb(4750, 0))).status
     };
     for dark in [
+        // The weakest one, on a camera set a little weaker.
+        (119.0, 0.40, 0.22),
         (112.0, 0.72, 0.22),
         (117.0, 0.47, 0.20),
         (118.0, 0.44, 0.21),
@@ -289,6 +291,9 @@ fn a_dark_face_of_a_strong_colour_is_one_in_coloured_light() {
         (125.0, 0.32, 0.49),
         (122.0, 0.36, 0.25),
         (131.0, 0.23, 0.19),
+        // The strongest dim one there was, and the same on a camera set a little stronger.
+        (135.0, 0.399, 0.29),
+        (135.0, 0.42, 0.29),
         // A white that is far off, in good light, is still corrected.
         (140.0, 0.45, 0.58),
     ] {

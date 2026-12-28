@@ -338,3 +338,89 @@ async fn the_switch_is_said_and_nonsense_is_refused() {
     put(json!({})).await;
     assert_eq!(get().await["sceneLook"], true);
 }
+
+#[tokio::test]
+async fn a_key_pressed_by_mistake_is_no_change_of_the_scene() {
+    for undone in [false, true] {
+        let mut show = Show::open().await;
+        show.scene("kazen");
+        show.until("done").await;
+        if undone {
+            let (state, now) = (show.stage.rig.state.clone(), show.stage.rig.now);
+            reassess::undo(&state, "test", now).await.unwrap();
+        }
+        for word in ["chvaly", "zbierka"] {
+            show.scene(word);
+            show.run(2).await;
+            show.scene("kazen");
+            show.stays(60, word).await;
+        }
+    }
+    // Neither does it end the waiting.
+    let mut show = Show::open().await;
+    show.see(UNLIT);
+    show.scene("kazen");
+    show.run(20).await;
+    show.scene("zbierka");
+    show.see(show.face);
+    show.stays(3, "it may be another scene").await;
+    show.scene("kazen");
+    show.until("measuring").await;
+}
+
+#[tokio::test]
+async fn switched_off_in_the_middle_it_stops_and_the_way_back_stays() {
+    for word in ["measuring", "moving"] {
+        let mut show = Show::open().await;
+        let before = show.stage.colours();
+        show.scene("kazen");
+        show.until(word).await;
+        show.run(2).await;
+        let answer = show.switch(false).await;
+        let moved = word == "moving";
+        let at_rest = json!({ "state": "idle", "possible": true, "undo": moved });
+        assert_eq!(answer["reassess"], at_rest);
+        assert_eq!(show.stage.colours() != before, moved);
+        show.stays(60, word).await;
+        if moved {
+            let (state, now) = (show.stage.rig.state.clone(), show.stage.rig.now);
+            reassess::undo(&state, "test", now).await.unwrap();
+            assert_eq!(show.stage.colours(), before);
+        }
+    }
+    // What a person asked for goes on.
+    let mut show = Show::open().await;
+    show.scene("kazen");
+    show.until("measuring").await;
+    let state = show.stage.rig.state.clone();
+    reassess::press(&state, "test", show.stage.rig.now).unwrap();
+    show.switch(false).await;
+    show.until("done").await;
+}
+
+/// Until then the automatic was free to work.
+#[tokio::test]
+async fn a_change_from_before_it_is_live_is_not_made_up_for() {
+    let mut show = Show::open().await;
+    show.stage.rig.state.grade.venue.says("0");
+    show.scene("kazen");
+    show.run(60).await;
+    show.stage.rig.state.grade.venue.says("1");
+    show.see(skin(112.0, 0.10));
+    show.stays(100, "live").await;
+}
+
+/// A look that finds everything right has nothing to take back, and leaves what there was.
+#[tokio::test]
+async fn a_look_without_a_step_keeps_the_way_back_of_the_one_before() {
+    let mut show = Show::open().await;
+    let before = show.stage.colours();
+    show.scene("kazen");
+    show.until("done").await;
+    show.scene("chvaly");
+    show.until("moving").await;
+    show.until("done").await;
+    let (state, now) = (show.stage.rig.state.clone(), show.stage.rig.now);
+    reassess::undo(&state, "test", now).await.unwrap();
+    assert_eq!(show.stage.colours(), before);
+}
