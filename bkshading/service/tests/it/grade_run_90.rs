@@ -498,6 +498,32 @@ async fn off_air_it_goes_there_in_small_steps() {
     assert_eq!(writes[0]["color"]["saturation"], 1.015);
 }
 
+/// shading#83: a camera on Bluetooth reports its colours and not its codec. The grader writes nothing to
+/// it until somebody switches it on, and then only the white balance.
+#[tokio::test]
+async fn colours_of_an_unknown_codec_do_not_start_the_grader() {
+    let mut rig = Rig::new(4500, true, TALLY, Grader::default()).await;
+    rig.in_program(2);
+    rig.relay
+        .state
+        .lock()
+        .unwrap()
+        .color
+        .as_mut()
+        .unwrap()
+        .active = None;
+    rig.poll().await;
+    rig.watched(60).await;
+    assert_eq!(rig.relay.written(), 0);
+    assert_eq!(rig.report().await.corrector, None);
+
+    rig.set(json!({ "mode": "auto" })).await;
+    rig.run(30).await;
+    let writes = rig.relay.writes.lock().unwrap().clone();
+    assert!(!writes.is_empty(), "the white balance goes on as before");
+    assert!(writes.iter().all(|w| w["color"].is_null()), "{writes:?}");
+}
+
 /// shading#100: the camera was switched off and on. Its neutral corrector is no change by hand.
 #[tokio::test]
 async fn a_power_cycle_is_no_hand() {

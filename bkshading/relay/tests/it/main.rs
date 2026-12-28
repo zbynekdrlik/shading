@@ -9,6 +9,7 @@
 
 mod ble_admin_45;
 mod ble_cam_fake;
+mod ble_color_83;
 mod ble_connection_45;
 mod ble_fakes;
 mod ble_iris_end_45;

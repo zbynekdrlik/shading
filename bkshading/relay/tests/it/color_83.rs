@@ -601,27 +601,3 @@ fn the_raw_codec_route_answers_200_with_a_word() {
     assert!(a.ok);
     assert!(a.state.unwrap().online);
 }
-
-#[test]
-fn a_bluetooth_camera_takes_the_params_and_names_the_colour() {
-    use bkshading_relay::transport::color::without_color;
-    let ok = |r: &SetRequest| {
-        assert_eq!(r.color, None);
-        Ok(ApplyOutcome::Applied {
-            count: 1,
-            state: Box::new(RelayState::offline("t")),
-        })
-    };
-    let (_, st) =
-        applied(without_color(&req(json!({"iso": 400, "color": {"hue": 0.1}})), ok).unwrap());
-    assert_eq!(st.not_applied, ["color"]);
-    let e = without_color(&req(json!({"color": {"hue": 0.1}})), |_| {
-        panic!("nothing to write")
-    })
-    .unwrap_err();
-    assert_eq!(bkshading_relay::http::set_error_status(&e), 422);
-    // Out of range refuses the whole request here too.
-    let set = req(json!({"iso": 400, "color": {"hue": 9}}));
-    let e = without_color(&set, |_| panic!("nothing may be written")).unwrap_err();
-    assert_eq!(bkshading_relay::http::set_error_status(&e), 422);
-}

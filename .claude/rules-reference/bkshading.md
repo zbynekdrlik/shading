@@ -401,7 +401,7 @@ USB-C, so that ONE handheld's Orange Pi relay talks to the camera over Bluetooth
   absolute aperture = 0.2 (AV) of the grid choice, ISO 1.14, shutter 1.12 or 1.11 by whichever the
   camera last reported, WB 1.2 `[kelvin, tint]` (tint alone repeats the camera's kelvin), auto WB
   1.3. fps (1.9) read-only: no choices, a SET is 422. Focus 0.0 read-only. ND 1.16 logged, not on
-  the wire. `irisRangePos` from 0.3 stays unused (0.3's meaning unverified).
+  the wire. `irisRangePos` from 0.3 stays unused (0.3's meaning unverified). Colours (group 8, shading#83, v1.6.0): `ble/color.rs`; whether a Pocket reports group 8 is UNVERIFIED, a part it never reported is not offered. BlueZ refuses a write while another one runs, so every packet goes through `ble/radio.rs`. A colour write asks for no confirm-reconnect.
 - **The lens's ends over BLE are LEARNED (shading#45 line e, v0.2.35; live cam4 18.12.2026: three
   "-" at f/4.0 wide open changed nothing and the panel never showed "min").** The session keeps a
   `LensMemory` (the REST relay's `transport/lens_memory.rs`, keyed by the 0.7 zoom mm, else one key)

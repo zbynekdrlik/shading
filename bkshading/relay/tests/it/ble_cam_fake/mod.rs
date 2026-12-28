@@ -4,12 +4,12 @@
 //! comments 7700327131, 7701821769): a write changes the camera but is NOT echoed; the camera
 //! reports its whole state (op 2, one packet per parameter) only on a NEW connection, so a state
 //! dump is a reconnect (`request_state`: link up again, then the dump); a link BlueZ kept up
-//! brings no state at all.
+//! brings no state at all. BlueZ in between refuses a write while another one runs.
 
 #![allow(dead_code)]
 
-use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -54,6 +54,28 @@ pub struct Body {
     /// Packets the camera keeps sending after its dump (live: the dump is followed by more
     /// traffic, so 150 ms of quiet rarely comes): this many repeats of the focus report.
     pub chatter: usize,
+    /// Group 8, the colour corrector, in the packets' order. Empty = a camera that reports none of it
+    /// (shading#83: whether a Pocket does is not known).
+    pub color: BTreeMap<Param, Vec<f64>>,
+    /// 10.0 Codec `[basic codec, variant]`, when the camera reports it.
+    pub codec: Option<[i8; 2]>,
+}
+
+/// The corrector at rest, as a camera that reports all of group 8 has it.
+pub fn color_at_rest() -> BTreeMap<Param, Vec<f64>> {
+    [
+        vec![0.0; 4],
+        vec![0.0; 4],
+        vec![1.0; 4],
+        vec![0.0; 4],
+        vec![0.5, 1.0],
+        vec![1.0],
+        vec![0.0, 1.0],
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, v)| (Param::new(8, i as u8), v))
+    .collect()
 }
 
 pub struct FakeCam {
@@ -65,6 +87,8 @@ pub struct FakeCam {
     pub done: Arc<AtomicUsize>,
     /// Set by [`FakeCam::release_writes`]: the writes held by `hold` go on.
     pub released: (Mutex<bool>, std::sync::Condvar),
+    /// A GATT write is running.
+    pub busy: AtomicBool,
 }
 
 pub fn av(f: f64) -> f64 {
@@ -98,6 +122,15 @@ impl Body {
             report(params::FOCUS, Value::Fixed16(vec![0.25])),
         ]
         .into_iter()
+        .chain(
+            self.color
+                .iter()
+                .map(|(p, v)| report(*p, Value::Fixed16(v.clone()))),
+        )
+        .chain(
+            self.codec
+                .map(|c| report(Param::new(10, 0), Value::I8(c.to_vec()))),
+        )
         .chain(std::iter::repeat_n(
             report(params::FOCUS, Value::Fixed16(vec![0.25])),
             self.chatter,
@@ -182,6 +215,12 @@ impl Body {
                     }
                 }
             }
+            (p, Operation::Assign, Value::Fixed16(v)) if p.category == 8 => {
+                let mut b = body.lock().unwrap();
+                let have = b.color.get_mut(&p).expect("a part it never reported");
+                assert_eq!(have.len(), v.len(), "{p} is written whole");
+                have.clone_from(v);
+            }
             other => panic!("the fake camera does not model {other:?}"),
         }
     }
@@ -221,11 +260,14 @@ impl FakeCam {
                 travel: None,
                 wb_settle: None,
                 chatter: 0,
+                color: BTreeMap::new(),
+                codec: None,
             })),
             written: Mutex::new(Vec::new()),
             dumps: AtomicUsize::new(0),
             done: Arc::new(AtomicUsize::new(0)),
             released: (Mutex::new(false), std::sync::Condvar::new()),
+            busy: AtomicBool::new(false),
         })
     }
 
@@ -275,8 +317,21 @@ impl FakeCam {
     }
 }
 
+struct Idle<'a>(&'a AtomicBool);
+
+impl Drop for Idle<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 impl BleLink for FakeCam {
     fn write_control(&self, packet: &[u8]) -> Result<(), BleLinkError> {
+        // BlueZ: org.bluez.Error.InProgress.
+        if self.busy.swap(true, Ordering::SeqCst) {
+            return Err(BleLinkError::Write("In Progress".into()));
+        }
+        let _done = Idle(&self.busy);
         {
             let b = self.body.lock().unwrap();
             let accepted = self.written.lock().unwrap().len();

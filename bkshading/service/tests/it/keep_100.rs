@@ -183,6 +183,26 @@ async fn a_camera_that_does_not_take_them_is_left_alone_until_it_was_away() {
     assert!(rig.tuned(), "{:?}", rig.color());
 }
 
+/// shading#83: over Bluetooth the relay shows what it wrote, until the camera reports after most of a
+/// minute that it did not take it.
+#[tokio::test]
+async fn colours_that_only_seem_to_come_back_are_not_written_for_ever() {
+    let mut rig = Rig::new(ColorKeep::default()).await;
+    rig.tune();
+    rig.run(2_000).await;
+    for _ in 0..TRIES + 3 {
+        rig.lose();
+        rig.run(45_000).await;
+    }
+    assert_eq!(rig.relay.written(), usize::from(TRIES));
+    // Another power cycle is a new loss.
+    rig.relay.state.lock().unwrap().online = false;
+    rig.run(2_000).await;
+    rig.relay.state.lock().unwrap().online = true;
+    rig.run(QUIET_MS).await;
+    assert!(rig.tuned(), "{:?}", rig.color());
+}
+
 #[tokio::test]
 async fn a_failed_press_is_not_made_up_for_later() {
     let mut rig = Rig::new(ColorKeep::default()).await;

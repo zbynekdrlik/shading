@@ -49,6 +49,8 @@ is served as an old page: whole and late.
   A machine with only the driver's compute packages has no Vulkan: it lacks the GL packages of the
   same driver version. Unpack them anywhere and set `LD_LIBRARY_PATH` and `VK_DRIVER_FILES`, the latter
   to a copy of the ICD file (`vulkan/icd.d`, not `vulkansc`) that names `libEGL_nvidia.so.0`: the GLX one finds no driver without a screen.
+- **A deploy brings both programs of the release**, the service and `/usr/local/bin/bkshading-picture`, also when
+  the latter's code did not change: camera-box's check on the strih compares their versions (1.5.0 forgot it, shading#133).
 - **Measure without vswitcher:** `bkshading-picture test-picture` in one terminal,
   `bkshading-picture serve --share bkshading/test --socket <file>` in another, then `/view?stats`, or
   `cargo run -p bkshading-picture --example film -- measure <file> 300`.
