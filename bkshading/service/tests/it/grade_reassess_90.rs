@@ -17,17 +17,17 @@ use crate::grade_live_129::companion;
 use crate::grade_run_90::{camera, skin, Relay, Rig, TALLY};
 
 /// Two cameras on "live", one in program and one in preview, at a venue that is live.
-struct Stage {
-    rig: Rig,
-    second: Relay,
+pub struct Stage {
+    pub rig: Rig,
+    pub second: Relay,
     /// What camera 2 sees.
-    other: SkinReading,
+    pub other: SkinReading,
 }
 
-const LIVE: &str = "[venue]\nlive_url = \"http://127.0.0.1:9/live\"\n";
+pub const LIVE: &str = "[venue]\nlive_url = \"http://127.0.0.1:9/live\"\n";
 
 impl Stage {
-    async fn open(extra: &str, kelvins: (i64, i64), saturation: f64) -> Stage {
+    pub async fn open(extra: &str, kelvins: (i64, i64), saturation: f64) -> Stage {
         let (second, address) = Relay::serve(kelvins.1, true).await;
         let beside = format!("{address}\"\nndi_preview = \"Y");
         let extra = format!("{TALLY}{extra}");
@@ -57,7 +57,7 @@ impl Stage {
         stage
     }
 
-    async fn run(&mut self, seconds: u64) {
+    pub async fn run(&mut self, seconds: u64) {
         for _ in 0..seconds {
             self.rig.run_both(1, self.other).await;
             self.rig.poll().await;
@@ -68,17 +68,17 @@ impl Stage {
         self.rig.call("POST", what, Value::Null).await.1
     }
 
-    async fn reassess(&self) -> Value {
+    pub async fn reassess(&self) -> Value {
         let v = self.rig.call("GET", "/api/grade", Value::Null).await.1;
         v["reassess"].clone()
     }
 
-    fn written(&self) -> usize {
+    pub fn written(&self) -> usize {
         self.rig.relay.written() + self.second.written()
     }
 
     /// Kelvin, tint and saturation of both cameras.
-    fn colours(&self) -> [(i64, i64, f64); 2] {
+    pub fn colours(&self) -> [(i64, i64, f64); 2] {
         [&self.rig.relay, &self.second].map(|r| {
             let s = r.state.lock().unwrap();
             let saturation = s.color.unwrap().saturation.unwrap();
@@ -192,6 +192,29 @@ async fn a_coloured_light_in_the_middle_of_it_stops_it() {
     let count = stage.written();
     stage.run(60).await;
     assert_eq!(stage.written(), count);
+}
+
+/// shading#136: what a camera reads of a person the white light left. As honest skin it is far too strong,
+/// and a camera alone would turn its white by it.
+#[tokio::test]
+async fn a_face_the_white_light_left_ends_it_without_a_further_write() {
+    let mut stage = Stage::open(LIVE, (4000, 5200), 1.14).await;
+    let off = json!({ "mode": "off" });
+    let second = "/api/cameras/cam2/grade";
+    stage.rig.call("PUT", second, off).await;
+    stage.rig.skin = skin(131.0, 0.13);
+    stage.run(30).await;
+    reassess::press(&stage.rig.state, "test", stage.rig.now).unwrap();
+    stage.run(8).await;
+    let count = stage.written();
+    assert!(count > 0);
+    stage.rig.skin = SkinReading {
+        brightness: 0.21,
+        ..skin(117.0, 0.47)
+    };
+    stage.run(50).await;
+    assert_eq!(stage.written(), count);
+    assert_eq!(stage.reassess().await["state"], "coloured-light");
 }
 
 #[tokio::test]

@@ -550,7 +550,7 @@ impl Memory {
                 return hold(why.into(), advice);
             }
         };
-        if coloured_light(&reading.color) {
+        if coloured_light(&reading) {
             self.unsettle();
             return hold(GradeStatus::ColouredLight, None);
         }

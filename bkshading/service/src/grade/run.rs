@@ -4,8 +4,9 @@
 //! **Who may write to a camera on air.** Only a person: every press goes through [`allowed`] first and
 //! needs a confirmation when the camera is, or may be, on air. The automatic mode's own steps go out
 //! through [`automatic_step`], and while the colours are locked ([`locked`]) only when a person has
-//! asked for a new look at them ([`super::reassess`]): that press, and the one that takes it back, need
-//! no confirmation, because they are made for cameras on air.
+//! asked for a new look at them ([`super::reassess`]) or, when that is switched on, once after a change of
+//! scene ([`super::scene_look`]): the press, and the one that takes it back, need no confirmation,
+//! because they are made for cameras on air.
 //!
 //! **A hand's change** shows as a value that neither the last reading nor the grader's last write
 //! explains ([`Known::foreign`]). It does not stop the automatic mode (owner, 26.12.2026: on auto it
@@ -30,6 +31,7 @@ use super::control::{aim, Input, Memory, Scope};
 use super::look::{valid_name, Look, Offset};
 use super::reassess::{self, Course};
 use super::ride_run::{self, Rides};
+use super::scene_look::{self, SceneLook};
 use super::situation::{self, On, Situation};
 use super::store::{CameraGrade, GradeStore, RideSet};
 use super::values::{self, corrector_acts, neutral, Known, Values, KELVIN, SATURATION, TINT};
@@ -157,6 +159,7 @@ pub struct Grader {
     live: Arc<Mutex<HashMap<String, Live>>>,
     white: Arc<Mutex<White>>,
     course: Arc<Mutex<Course>>,
+    scene_look: Arc<Mutex<SceneLook>>,
     /// One write to a camera at a time.
     writes: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
 }
@@ -193,6 +196,11 @@ impl Grader {
 
     pub(super) fn course(&self) -> MutexGuard<'_, Course> {
         self.course.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Taken inside [`Self::course`], never the other way round.
+    pub(super) fn scene_look(&self) -> MutexGuard<'_, SceneLook> {
+        self.scene_look.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// What camera `id` steers to is another now.
@@ -317,6 +325,7 @@ pub async fn tick(state: &AppState, cam: &CameraConfig, now: u64) {
     let grader = &state.grade;
     let id = cam.id.as_str();
     reassess::ends(state);
+    scene_look::follow(state, now);
     let settings = grader.store.camera(id);
     let asked = grader.live(id, |l| {
         l.asked_ms
@@ -350,6 +359,7 @@ pub async fn tick(state: &AppState, cam: &CameraConfig, now: u64) {
         }
         situation::saw(state, id, &settings, status, None, now);
         reassess::saw(state, id, status, now);
+        scene_look::saw(state, id, status, now);
     };
     if !state.agg.power().is_on() {
         return wait(GradeStatus::ServiceOff);
@@ -472,6 +482,7 @@ pub async fn tick(state: &AppState, cam: &CameraConfig, now: u64) {
     situation::saw(state, id, &settings, decision.status, decided, now);
     if auto {
         reassess::saw(state, id, decision.status, now);
+        scene_look::saw(state, id, decision.status, now);
     }
     if auto && !decision.changes.is_empty() {
         automatic_step(state, cam, decision.changes, input.scope, now).await;
@@ -528,8 +539,18 @@ async fn automatic_step(
     let go = || {
         // Live may have begun, or the operator cut to this camera, since the decision.
         let may = scope(state, &cam.id, now) == decided && state.grade.store.camera(&cam.id).runs();
-        may.then(|| air_now(state, &cam.id))
-            .ok_or(GradeRefusal::NothingToDo)
+        if !may {
+            return Err(GradeRefusal::NothingToDo);
+        }
+        // Before it is sent: also one that fails may reach the camera.
+        if decided == Scope::Colours {
+            // Somebody may have ended the look since the question above.
+            if !state.grade.course().steps(now) {
+                return Err(GradeRefusal::NothingToDo);
+            }
+            state.grade.scene_look().moved();
+        }
+        Ok(air_now(state, &cam.id))
     };
     // The next look at the camera shows what came of it.
     let _ = write(state, cam, changes, GradeEvent::Step, now, go).await;
@@ -959,7 +980,7 @@ pub async fn save_look(
     else {
         return Err(GradeRefusal::NoReading);
     };
-    if coloured_light(&reading.color) {
+    if coloured_light(&reading) {
         return Err(GradeRefusal::ColouredLight);
     }
     let relay = relay_state(state, &cam.id).ok_or(GradeRefusal::NoValues)?;

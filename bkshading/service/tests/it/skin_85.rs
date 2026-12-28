@@ -266,6 +266,41 @@ fn a_face_in_coloured_light_gets_no_proposal() {
     }
 }
 
+/// shading#136: readings of 27.12.2026, a person the white light left, between looks at the same person
+/// in it. The coloured light of a stage is weak and strong in colour at once.
+#[test]
+fn a_dark_face_of_a_strong_colour_is_one_in_coloured_light() {
+    let says = |(hue, saturation, brightness)| {
+        let color = SkinColor { hue, saturation };
+        let reading = SkinReading { color, brightness };
+        judge(reading, None, &at(wb(4750, 0))).status
+    };
+    for dark in [
+        // The weakest one, on a camera set a little weaker.
+        (119.0, 0.40, 0.22),
+        (112.0, 0.72, 0.22),
+        (117.0, 0.47, 0.20),
+        (118.0, 0.44, 0.21),
+        (120.0, 0.45, 0.22),
+        (116.0, 0.43, 0.20),
+    ] {
+        assert_eq!(says(dark), SkinStatus::ColouredLight, "{dark:?}");
+    }
+    for lit in [
+        (120.0, 0.38, 0.48),
+        (125.0, 0.32, 0.49),
+        (122.0, 0.36, 0.25),
+        (131.0, 0.23, 0.19),
+        // The strongest dim one there was, and the same on a camera set a little stronger.
+        (135.0, 0.399, 0.29),
+        (135.0, 0.42, 0.29),
+        // A white that is far off, in good light, is still corrected.
+        (140.0, 0.45, 0.58),
+    ] {
+        assert_ne!(says(lit), SkinStatus::ColouredLight, "{lit:?}");
+    }
+}
+
 #[test]
 fn a_step_is_limited_goes_in_the_camera_s_steps_and_stays_in_its_range() {
     // Far too yellow: the largest step, in the direction of less yellow.

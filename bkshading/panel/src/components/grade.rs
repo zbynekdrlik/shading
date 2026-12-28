@@ -14,8 +14,8 @@ use crate::behave::grade::{
     change_lines, explanation, headline, log_text, look_text, note, question, reassess_refusal,
     reassess_text, refusal_text, ride_runs, ride_text, APPLY_TEXT, CANCEL_TEXT, CONFIRM_TEXT,
     DELETE_TEXT, DELETE_TITLE, EMPTY_LOG, MODES, MODE_LABEL, NAME_HINT, REASSESS_TEXT,
-    REASSESS_TITLE, REASSESS_UNDO_TEXT, RIDE_TEXT, RIDE_TITLE, SAVE_TEXT, SAVE_TITLE, STOP_TEXT,
-    UNDO_TEXT,
+    REASSESS_TITLE, REASSESS_UNDO_TEXT, RIDE_TEXT, RIDE_TITLE, SAVE_TEXT, SAVE_TITLE,
+    SCENE_LOOK_HINT, SCENE_LOOK_TEXT, STOP_TEXT, UNDO_TEXT,
 };
 use crate::behave::skin::NO_ANSWER;
 use crate::components::color::focus;
@@ -220,6 +220,46 @@ pub fn Reassess() -> impl IntoView {
             <span role="status" data-role="reassess-text" data-state=move || super::word(&state())>
                 {move || failure.get().unwrap_or_else(|| reassess_text(state()))}
             </span>
+        </div>
+    }
+}
+
+/// In the settings: whether that begins by itself after a change of scene (shading#136), at a venue whose
+/// scene is known.
+#[component]
+pub fn SceneLook() -> impl IntoView {
+    let store = expect_context::<Store>();
+    let busy = RwSignal::new(false);
+    let failure = RwSignal::new(None::<&'static str>);
+    let on = move || store.scene_look.get() == Some(true);
+    let press = move |_| {
+        let next = !on();
+        busy.set(true);
+        failure.set(None);
+        spawn_local(async move {
+            let got = grade_io::set_scene_look(store, next).await;
+            busy.set(false);
+            failure.set(got.err().map(|why| why.map_or(NO_ANSWER, refusal_text)));
+        });
+    };
+    view! {
+        <div data-role="scene-look" hidden=move || store.venue.with(Option::is_none)>
+            <h3>"Farby"</h3>
+            <p class="hint">{SCENE_LOOK_HINT}</p>
+            <div class="pacts">
+                <button
+                    type="button"
+                    data-role="scene-look-switch"
+                    aria-pressed=move || on().to_string()
+                    disabled=move || busy.get() || store.scene_look.get().is_none()
+                    on:click=press
+                >
+                    {SCENE_LOOK_TEXT}
+                </button>
+            </div>
+            <p class="pnote" class:bad=true role="status" data-role="scene-look-note">
+                {move || failure.get().unwrap_or_default()}
+            </p>
         </div>
     }
 }

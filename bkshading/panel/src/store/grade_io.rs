@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use bkshading_proto::grade::{
-    GradeBadge, GradePress, GradePut, GradeRefusal, GradeReport, LookPut, LookView, ReassessView,
+    GradeAllPut, GradeBadge, GradePress, GradePut, GradeRefusal, GradeReport, LookPut, LookView,
+    ReassessView,
 };
 use bkshading_proto::scene::VenueView;
 use leptos::prelude::*;
@@ -26,6 +27,8 @@ struct Refused {
 struct Badges {
     cameras: BTreeMap<String, GradeBadge>,
     reassess: ReassessView,
+    #[serde(default, rename = "sceneLook")]
+    scene_look: Option<bool>,
     #[serde(default)]
     venue: Option<VenueView>,
 }
@@ -37,6 +40,9 @@ fn show(store: Store, b: Badges) {
     if store.reassess.get_untracked() != b.reassess {
         store.reassess.set(b.reassess);
     }
+    if store.scene_look.get_untracked() != b.scene_look {
+        store.scene_look.set(b.scene_look);
+    }
     if store.venue.with_untracked(|v| *v != b.venue) {
         store.venue.set(b.venue);
     }
@@ -46,6 +52,18 @@ fn show(store: Store, b: Badges) {
 pub async fn reassess(store: Store, tail: &str) -> Result<(), Failure> {
     let url = format!("/api/grade/reassess{tail}");
     show(store, call::<Badges>("POST", &url, None).await?);
+    Ok(())
+}
+
+/// Switches the look after a change of scene.
+pub async fn set_scene_look(store: Store, on: bool) -> Result<(), Failure> {
+    let put = GradeAllPut {
+        scene_look: Some(on),
+    };
+    show(
+        store,
+        call::<Badges>("PUT", "/api/grade", body(&put)).await?,
+    );
     Ok(())
 }
 
