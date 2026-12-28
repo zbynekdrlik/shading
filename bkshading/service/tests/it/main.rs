@@ -40,6 +40,7 @@ mod record_87;
 mod relay_register_808;
 mod rig_status_54;
 mod scene_136;
+mod scene_look_136;
 mod service;
 mod settings_98;
 mod shutter_alert_47;

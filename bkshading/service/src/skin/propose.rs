@@ -42,8 +42,8 @@ pub const NEAR_REFERENCE: f64 = 0.014;
 /// Further than this no white balance error explains it: a coloured light.
 const COLOURED: f64 = 0.20;
 /// A face darker than this and stronger in colour than that is one the white light left: only the
-/// coloured light of the stage is on it (shading#136). In the recordings of 27.12.2026 such faces are at
-/// most 0.27 bright and at least 0.42 strong, and among the lit ones none is over 0.40 below 0.35.
+/// coloured light of the stage is on it (shading#136). In the recordings of 27.12.2026 those are 0.13 to
+/// 0.27 bright and at least 0.42 strong; a dim face in white light came up to 0.399.
 const UNLIT: f64 = 0.35;
 const UNLIT_SATURATION: f64 = 0.40;
 

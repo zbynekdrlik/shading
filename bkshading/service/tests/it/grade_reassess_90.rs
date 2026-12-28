@@ -17,17 +17,17 @@ use crate::grade_live_129::companion;
 use crate::grade_run_90::{camera, skin, Relay, Rig, TALLY};
 
 /// Two cameras on "live", one in program and one in preview, at a venue that is live.
-struct Stage {
-    rig: Rig,
-    second: Relay,
+pub struct Stage {
+    pub rig: Rig,
+    pub second: Relay,
     /// What camera 2 sees.
-    other: SkinReading,
+    pub other: SkinReading,
 }
 
-const LIVE: &str = "[venue]\nlive_url = \"http://127.0.0.1:9/live\"\n";
+pub const LIVE: &str = "[venue]\nlive_url = \"http://127.0.0.1:9/live\"\n";
 
 impl Stage {
-    async fn open(extra: &str, kelvins: (i64, i64), saturation: f64) -> Stage {
+    pub async fn open(extra: &str, kelvins: (i64, i64), saturation: f64) -> Stage {
         let (second, address) = Relay::serve(kelvins.1, true).await;
         let beside = format!("{address}\"\nndi_preview = \"Y");
         let extra = format!("{TALLY}{extra}");
@@ -57,7 +57,7 @@ impl Stage {
         stage
     }
 
-    async fn run(&mut self, seconds: u64) {
+    pub async fn run(&mut self, seconds: u64) {
         for _ in 0..seconds {
             self.rig.run_both(1, self.other).await;
             self.rig.poll().await;
@@ -68,17 +68,17 @@ impl Stage {
         self.rig.call("POST", what, Value::Null).await.1
     }
 
-    async fn reassess(&self) -> Value {
+    pub async fn reassess(&self) -> Value {
         let v = self.rig.call("GET", "/api/grade", Value::Null).await.1;
         v["reassess"].clone()
     }
 
-    fn written(&self) -> usize {
+    pub fn written(&self) -> usize {
         self.rig.relay.written() + self.second.written()
     }
 
     /// Kelvin, tint and saturation of both cameras.
-    fn colours(&self) -> [(i64, i64, f64); 2] {
+    pub fn colours(&self) -> [(i64, i64, f64); 2] {
         [&self.rig.relay, &self.second].map(|r| {
             let s = r.state.lock().unwrap();
             let saturation = s.color.unwrap().saturation.unwrap();
