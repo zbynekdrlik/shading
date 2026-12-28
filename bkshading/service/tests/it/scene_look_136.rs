@@ -3,9 +3,12 @@
 
 use bkshading::grade::reassess;
 use bkshading::grade::run::Grader;
+use bkshading::grade::scene_look::SceneLook;
 use bkshading::grade::situation::{Situation, DEFAULT_SITUATION_FILE};
 use bkshading::grade::store::{GradeDoc, GradeStore};
 use bkshading::grade::venue::Variable;
+use bkshading_proto::grade::GradeStatus;
+use bkshading_proto::scene::SceneKind;
 use bkshading_proto::skin::{SkinColor, SkinReading};
 use serde_json::{json, Value};
 
@@ -402,12 +405,33 @@ async fn switched_off_in_the_middle_it_stops_and_the_way_back_stays() {
 #[tokio::test]
 async fn a_change_from_before_it_is_live_is_not_made_up_for() {
     let mut show = Show::open().await;
-    show.stage.rig.state.grade.venue.says("0");
-    show.scene("kazen");
-    show.run(60).await;
-    show.stage.rig.state.grade.venue.says("1");
-    show.see(skin(112.0, 0.10));
-    show.stays(100, "live").await;
+    // Also not for one that did not stand yet.
+    for (word, seconds) in [("kazen", 60), ("chvaly", 3)] {
+        show.stage.rig.state.grade.venue.says("0");
+        show.run(1).await;
+        show.scene(word);
+        show.run(seconds).await;
+        show.stage.rig.state.grade.venue.says("1");
+        show.see(skin(112.0, 0.10));
+        show.stays(100, word).await;
+    }
+}
+
+/// A press from before the clock stepped back is not one for every scene until then.
+#[test]
+fn a_clock_that_stepped_back_keeps_no_scene_from_its_look() {
+    let mut look = SceneLook::default();
+    look.scene(Some(SceneKind::Singing), true, 9_000_000);
+    look.used(9_000_000);
+    let mut begins = false;
+    for now in (1_000_000..1_060_000).step_by(1_000) {
+        let speech = now >= 1_030_000;
+        let kind = [SceneKind::Singing, SceneKind::Speech][usize::from(speech)];
+        look.scene(Some(kind), true, now);
+        look.saw("cam1", GradeStatus::Locked, now);
+        begins |= look.begins(&["cam1"], false, now);
+    }
+    assert!(begins);
 }
 
 /// A look that finds everything right has nothing to take back, and leaves what there was.
