@@ -959,7 +959,7 @@ pub async fn save_look(
     else {
         return Err(GradeRefusal::NoReading);
     };
-    if coloured_light(&reading.color) {
+    if coloured_light(&reading) {
         return Err(GradeRefusal::ColouredLight);
     }
     let relay = relay_state(state, &cam.id).ok_or(GradeRefusal::NoValues)?;

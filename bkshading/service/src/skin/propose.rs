@@ -41,6 +41,11 @@ pub const NEAR_LINE: f64 = 0.038;
 pub const NEAR_REFERENCE: f64 = 0.014;
 /// Further than this no white balance error explains it: a coloured light.
 const COLOURED: f64 = 0.20;
+/// A face darker than this and stronger in colour than that is one the white light left: only the
+/// coloured light of the stage is on it (shading#136). In the recordings of 27.12.2026 such faces are at
+/// most 0.27 bright and at least 0.42 strong, and among the lit ones none is over 0.40 below 0.35.
+const UNLIT: f64 = 0.35;
+const UNLIT_SATURATION: f64 = 0.40;
 
 /// What the camera has now.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -78,9 +83,12 @@ fn ordinary(skin: &SkinColor) -> SkinColor {
     }
 }
 
-/// Whether this is a face in a coloured light: no white balance error takes skin so far.
-pub fn coloured_light(skin: &SkinColor) -> bool {
-    skin.distance(&ordinary(skin)) > COLOURED
+/// Whether this is a face in a coloured light: no white balance error takes skin so far, or it is dark
+/// and strong at once.
+pub fn coloured_light(face: &SkinReading) -> bool {
+    let skin = &face.color;
+    let unlit = face.brightness < UNLIT && skin.saturation > UNLIT_SATURATION;
+    unlit || skin.distance(&ordinary(skin)) > COLOURED
 }
 
 /// The verdict on a steady reading, with the step when there is one.
@@ -107,7 +115,7 @@ pub fn judge(
         target: Some(target),
         ..SkinReport::only(status)
     };
-    if off > COLOURED || coloured_light(skin) {
+    if off > COLOURED || coloured_light(&reading) {
         return status(SkinStatus::ColouredLight);
     }
     if off <= near {

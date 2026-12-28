@@ -75,7 +75,7 @@ pub(super) async fn put_reference(
     let Some(reading) = state.previews.skin().reading(&camera, now) else {
         return refused(SkinRefusal::NoReading);
     };
-    if coloured_light(&reading.color) {
+    if coloured_light(&reading) {
         return refused(SkinRefusal::ColouredLight);
     }
     let next = SkinReference {
