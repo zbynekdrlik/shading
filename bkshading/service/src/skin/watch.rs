@@ -4,7 +4,7 @@
 //! The preview worker offers every raw frame ([`SkinWatch::look`]); it is measured only while a
 //! panel asks for that camera ([`SkinWatch::ask`]) and at most once in [`EVERY_MS`]. The network is
 //! loaded at the first measurement that needs it: a camera whose autofocus answers is read where
-//! that one sees the face ([`crate::skin::autofocus`]). All times are the previews' wall clock.
+//! that one sees the face ([`crate::skin::autofocus`]), and looked at here when it sees none. All times are the previews' wall clock.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -67,6 +67,8 @@ struct Camera {
     round: u64,
     /// The camera's autofocus, when it has one.
     autofocus: Option<Ear>,
+    /// Who was to give the faces last.
+    chosen: Option<FaceSource>,
     /// Whose faces the last measurement used, and when that was.
     source: Option<(u64, FaceSource)>,
     /// Where the face of the last measurement was, and when.
@@ -114,8 +116,7 @@ impl Camera {
                 }
             },
         };
-        let changed = self.source.map(|s| s.1) != Some(source);
-        self.source = Some((now_ms, source));
+        let changed = self.chosen.replace(source) != Some(source);
         Some((found, line.filter(|_| changed)))
     }
 
@@ -360,7 +361,7 @@ impl SkinWatch {
                 let from = due.size.unwrap_or(size);
                 (face.scaled(from, size), count)
             });
-            let (faces, locked, hidden) = match &due.found {
+            let (mut faces, mut locked, hidden) = match &due.found {
                 Some(_) if !frame.is_valid() => {
                     tracing::warn!(cam, ?frame, "skin: invalid frame");
                     (Err(format!("invalid frame {frame:?}")), None, false)
@@ -368,7 +369,25 @@ impl SkinWatch {
                 Some(found) => (Ok(found.on(frame)), found.locked, found.hidden),
                 None => (self.faces(frame), None, false),
             };
-            let seen = faces.as_ref().ok().filter(|_| !hidden);
+            let mut source = match &due.found {
+                Some(_) => FaceSource::Autofocus,
+                None => FaceSource::Own,
+            };
+            // Autofocus shows no face to read, which does not mean that there is none (shading#137).
+            let unseen = |f: &Vec<Face>| hidden || f.is_empty();
+            if source == FaceSource::Autofocus && faces.as_ref().is_ok_and(unseen) {
+                let place = locked.and_then(|i| faces.as_ref().ok()?.get(i).copied());
+                faces = self.faces(frame).map(|mut own| {
+                    // Nobody else is read in the place of the person it follows.
+                    own.retain(|f| place.is_none_or(|p| f.shared(&p) > SAME));
+                    own
+                });
+                locked = None;
+                if faces.as_ref().is_ok_and(|own| !own.is_empty()) {
+                    source = FaceSource::Own;
+                }
+            }
+            let seen = faces.as_ref().ok();
             let pick = seen.and_then(|f| follow(f, locked, followed.as_ref()));
             let square = pick.as_ref().map(|p| square(&p.face, frame));
             let seen = Seen {
@@ -381,7 +400,7 @@ impl SkinWatch {
                 faces,
                 picture: picture::measure(frame),
             };
-            (seen, square)
+            (seen, square, source)
         })
     }
 
@@ -393,7 +412,11 @@ impl SkinWatch {
         measure: impl FnOnce(Option<&(Face, usize)>) -> Seen,
     ) -> bool {
         self.measure(cam, now_ms, None, |due| {
-            (measure(due.followed.as_ref()), None)
+            let source = match due.found {
+                Some(_) => FaceSource::Autofocus,
+                None => FaceSource::Own,
+            };
+            (measure(due.followed.as_ref()), None, source)
         })
     }
 
@@ -403,18 +426,26 @@ impl SkinWatch {
         cam: &str,
         now_ms: u64,
         size: Option<(u32, u32)>,
-        measure: impl FnOnce(&Due) -> (Seen, Option<FaceBox>),
+        measure: impl FnOnce(&Due) -> (Seen, Option<FaceBox>, FaceSource),
     ) -> bool {
         let Some(due) = self.begin(cam, now_ms) else {
             return false;
         };
         let started = std::time::Instant::now();
-        let (seen, square) = measure(&due);
-        tracing::debug!(cam, skin = ?seen.skin, picture = ?seen.picture, took = ?started.elapsed(), "skin: measured");
+        let (seen, square, source) = measure(&due);
+        tracing::debug!(cam, ?source, skin = ?seen.skin, picture = ?seen.picture, took = ?started.elapsed(), "skin: measured");
         let mut cameras = self.lock();
         let Some(c) = cameras.get_mut(cam) else {
             return true;
         };
+        let before = c.source.replace((now_ms, source));
+        if due.found.is_some() && before.is_some_and(|b| b.1 != source) {
+            tracing::info!(
+                cam,
+                ?source,
+                "skin: autofocus answers, this is who found the face"
+            );
+        }
         // The square is true whatever became of the readings meanwhile.
         c.square = square.map(|s| (now_ms, s));
         if c.round != due.round {
