@@ -103,13 +103,19 @@ async fn every_change_and_every_write_is_a_line_and_a_face_one_every_five_second
     let all = r.all("kazen");
 
     let first = &all[0];
-    assert!(on(first, "start") && first["version"].is_string(), "{first}");
+    assert!(
+        on(first, "start") && first["version"].is_string(),
+        "{first}"
+    );
     let venue: Vec<&Value> = all.iter().filter(|l| l.get("camera").is_none()).collect();
     assert_eq!(venue.len(), 3, "start, a cut, a scene: {venue:?}");
     assert!(on(venue[1], "tally") && !on(venue[1], "scene"));
     assert_eq!(venue[1]["tally"], json!({ "pgm": 1, "pvw": 2 }));
     assert!(on(venue[2], "scene") && !on(venue[2], "tally"));
-    assert_eq!(venue[2]["scene"], json!({ "word": "kazen", "kind": "speech" }));
+    assert_eq!(
+        venue[2]["scene"],
+        json!({ "word": "kazen", "kind": "speech" })
+    );
     assert_eq!(venue[2]["live"], Value::Null, "nobody says it");
 
     // What the grader saw, what it decided and what it wrote, one after the other.
@@ -129,7 +135,10 @@ async fn every_change_and_every_write_is_a_line_and_a_face_one_every_five_second
     }
     let seen = all.iter().find(|l| on(l, "decision")).unwrap();
     assert_eq!(seen["scene"]["word"], "chvaly");
-    assert_eq!((&seen["camera"], &seen["mode"]), (&json!("cam1"), &json!("auto")));
+    assert_eq!(
+        (&seen["camera"], &seen["mode"]),
+        (&json!("cam1"), &json!("auto"))
+    );
     assert_eq!(seen["values"]["iso"], 800.0);
     assert_eq!(seen["scope"], "all");
     for part in ["skin", "target", "picture"] {
@@ -230,8 +239,8 @@ async fn play(now: u64, recorded: bool) -> (Vec<GradeStatus>, String, String) {
         };
         match second {
             60 => r.rig.relay.turn_kelvin(6000),
-            240 => r.rig.on_the_switcher(1, 2),
-            270 => r.rig.on_the_switcher(2, 3),
+            30 | 240 => r.rig.on_the_switcher(1, 2),
+            50 | 270 => r.rig.on_the_switcher(2, 3),
             _ => {}
         }
         *r.rig.relay.broken.lock().unwrap() = (100..104).contains(&second);
@@ -269,7 +278,11 @@ async fn with_the_scene_and_the_record_every_decision_is_byte_for_byte_the_same(
 fn a_disk_that_hangs_never_holds_the_grader_up() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("pipe");
-    assert!(Command::new("mkfifo").arg(&path).status().unwrap().success());
+    assert!(Command::new("mkfifo")
+        .arg(&path)
+        .status()
+        .unwrap()
+        .success());
     let (done, wait) = std::sync::mpsc::channel();
     // Its own thread, so that the test ends also when the grader does not.
     std::thread::spawn(move || {
@@ -298,14 +311,16 @@ fn a_disk_that_hangs_never_holds_the_grader_up() {
 fn the_file_is_limited_and_one_old_one_is_kept() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("s.jsonl");
-    let line = |i: usize| format!("{{\"line\":{i:03}}}");
+    let line = |i: usize| format!("{{\"line\":{}}}", i + 100);
     for i in 0..25 {
         append(&path, &line(i), 100).unwrap();
         assert!(std::fs::metadata(&path).unwrap().len() <= 100);
     }
     let numbers = |path: &Path| {
         let all = lines(path);
-        all.iter().map(|l| l["line"].as_u64().unwrap()).collect::<Vec<_>>()
+        all.iter()
+            .map(|l| l["line"].as_u64().unwrap() - 100)
+            .collect::<Vec<_>>()
     };
     let (before, now) = (numbers(&old(&path)), numbers(&path));
     let last: Vec<u64> = (25 - (before.len() + now.len()) as u64..25).collect();
@@ -357,7 +372,9 @@ async fn the_service_asks_for_the_scene_and_records_it() {
             .unwrap(),
     );
     let path = state.join(situation::DEFAULT_SITUATION_FILE);
-    until(&path, |l| l["scene"]["word"] == "chvaly" && l["live"] == true);
+    until(&path, |l| {
+        l["scene"]["word"] == "chvaly" && l["live"] == true
+    });
     companion.says("scena", Says::Word("kazen"));
     let all = until(&path, |l| l["scene"]["word"] == "kazen");
     assert!(on(&all[0], "start") && on(all.last().unwrap(), "scene"));

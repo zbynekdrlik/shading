@@ -1,5 +1,5 @@
-//! The automatic grader's routes (shading#90): `GET /api/grade` (every camera's mode and state),
-//! `POST /api/grade/reassess` and `…/undo` (a new look at the locked colours),
+//! The automatic grader's routes (shading#90): `GET /api/grade` (every camera's mode and state, and the
+//! scene), `POST /api/grade/reassess` and `…/undo` (a new look at the locked colours),
 //! `GET` / `PUT /api/cameras/:id/grade`, `POST …/grade/{apply,undo,stop}`, and the looks. A refusal
 //! is 200 `{error}` (Chromium logs every 4xx as a console error); an unknown camera or press is
 //! 404, a failed file write 500 `{error: "write"}`.
@@ -47,7 +47,12 @@ pub(super) async fn body_of<T: serde::de::DeserializeOwned>(
 
 pub(super) async fn badges(State(state): State<AppState>) -> Response {
     let view = reassess::view(&state);
-    Json(serde_json::json!({ "cameras": state.grade.badges(), "reassess": view })).into_response()
+    let mut answer = serde_json::json!({ "cameras": state.grade.badges(), "reassess": view });
+    let venue = &state.config.venue;
+    if venue.scene_url().is_some() {
+        answer["venue"] = serde_json::json!(state.grade.venue.view(venue));
+    }
+    Json(answer).into_response()
 }
 
 /// `POST /api/grade/reassess`, without a body: a Companion button sends the same.

@@ -7,6 +7,7 @@ use std::time::Duration;
 use bkshading_proto::grade::{
     GradeBadge, GradePress, GradePut, GradeRefusal, GradeReport, LookPut, LookView, ReassessView,
 };
+use bkshading_proto::scene::VenueView;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde::de::DeserializeOwned;
@@ -25,6 +26,8 @@ struct Refused {
 struct Badges {
     cameras: BTreeMap<String, GradeBadge>,
     reassess: ReassessView,
+    #[serde(default)]
+    venue: Option<VenueView>,
 }
 
 fn show(store: Store, b: Badges) {
@@ -33,6 +36,9 @@ fn show(store: Store, b: Badges) {
     }
     if store.reassess.get_untracked() != b.reassess {
         store.reassess.set(b.reassess);
+    }
+    if store.venue.with_untracked(|v| *v != b.venue) {
+        store.venue.set(b.venue);
     }
 }
 

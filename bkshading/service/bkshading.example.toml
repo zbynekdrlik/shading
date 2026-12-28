@@ -24,8 +24,11 @@ bind = "0.0.0.0:8770"
 # read once a second and never written. `1` or anything but `0` = live: the automatic grader writes
 # nothing to any camera. `0` = it works on all of them. Without an answer the last value counts,
 # before the first one the venue is live. Without this table it holds cameras in program and preview.
+# `scene_url` (shading#136) = its variable `scena`, the scene key pressed last: shown in the panel and
+# recorded, it changes nothing on any camera. A service before 1.7.0 refuses the key.
 # [venue]
 # live_url = "http://companion.lan:8000/api/custom-variable/live/value"
+# scene_url = "http://companion.lan:8000/api/custom-variable/scena/value"
 
 # The shutter every camera must run (shading#47), a denominator: 100 = 1/100 s (owner 16.12.2026:
 # 1/100 at both venues). Without it (and without a camera's own `expected_shutter`) the camera is

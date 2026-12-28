@@ -26,7 +26,10 @@ fn every_word_is_in_the_list_once_and_has_its_kind() {
 #[test]
 fn an_unknown_word_is_kept_and_is_other() {
     let scene = Scene::of(" krst\n");
-    assert_eq!((scene.word.as_str(), scene.kind), ("krst", SceneKind::Other));
+    assert_eq!(
+        (scene.word.as_str(), scene.kind),
+        ("krst", SceneKind::Other)
+    );
     // Empty = no scene was pressed yet.
     assert_eq!(Scene::of("\n").word, "");
     // Something that is no word at all, a page for example, does not fill the record.

@@ -407,13 +407,18 @@ async fn main() -> Result<()> {
         ));
 
     // shading#90: the automatic grader, beside the presets.
-    let grade = bkshading::grade::run::Grader::new(bkshading::grade::store::GradeStore::open(
-        bkshading::grade::store::grade_path(
-            args.grade_file.as_deref(),
-            args.layout_file.as_deref(),
-            args.config.as_deref(),
-        ),
-    ));
+    let grade_file = bkshading::grade::store::grade_path(
+        args.grade_file.as_deref(),
+        args.layout_file.as_deref(),
+        args.config.as_deref(),
+    );
+    // shading#136: the record of the situation lies beside its file.
+    let situation = grade_file
+        .as_ref()
+        .map(|f| f.with_file_name(bkshading::grade::situation::DEFAULT_SITUATION_FILE));
+    let grade =
+        bkshading::grade::run::Grader::new(bkshading::grade::store::GradeStore::open(grade_file))
+            .with_situation(bkshading::grade::situation::Situation::open(situation));
 
     // shading#86: the match of the cameras, beside the presets.
     let chart = bkshading::chart::store::ChartStore::open(bkshading::chart::store::chart_path(
@@ -445,17 +450,13 @@ async fn main() -> Result<()> {
     };
 
     // shading#129: while the venue is live the automatic writes nothing by itself.
-    match state.config.venue.poll_url() {
-        Some(url) => {
-            tokio::spawn(bkshading::grade::venue::follow(
-                state.grade.venue.clone(),
-                url.to_string(),
-                bkshading::grade::venue::POLL_INTERVAL,
-                state.agg.power().clone(),
-            ));
-        }
-        None => tracing::info!("venue: no [venue] live_url in the config, the automatic holds cameras in program and preview"),
-    }
+    bkshading::grade::venue::start(
+        &state.config.venue,
+        &state.grade.venue,
+        state.agg.power(),
+        bkshading::grade::venue::POLL_INTERVAL,
+    );
+    bkshading::grade::situation::start(&state);
     bkshading::grade::run::start(&state);
     bkshading::keep::start(
         state.agg.clone(),

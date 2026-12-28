@@ -17,6 +17,7 @@ use tokio::time::MissedTickBehavior;
 
 use super::ride::{Input, Ride, Step, TICK_MS};
 use super::run::{air_now, answered, in_preview, relay_state, Air};
+use super::situation::{self, On};
 use super::values::{self, change, same, Values, GAMMA_LUMA, SATURATION};
 use crate::config::CameraConfig;
 use crate::http::AppState;
@@ -185,6 +186,8 @@ pub async fn tick(state: &AppState, cam: &CameraConfig, now: u64) {
         stop(state, id, wheel).await;
     } else if let Some(from) = ended {
         tracing::info!(camera = id, from, to = wheel, "ride: moved");
+        let moved = [change(GAMMA_LUMA, from, wheel)];
+        situation::wrote(state, id, On::Word("ride"), place.0.word(), &moved, now);
         // The single steps are not saved.
         grader.save().await;
     }

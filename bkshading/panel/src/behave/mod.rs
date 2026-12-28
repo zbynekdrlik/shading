@@ -16,6 +16,7 @@
 //! - `usage`: which events are a use of a control, and the queue posted to the service (shading#43);
 //! - `lifecycle`: the page's transitions queued for the service, and the stall check (shading#44);
 //! - `skin`: the skin helper's sentences and its drawn scope, in Slovak (shading#85);
+//! - `venue`: the scene of the event and whether it is live, in Slovak (shading#136);
 //! - `grade`: what the automatic grader does and why it waits, in Slovak (shading#90);
 //! - `chart`: matching the cameras with the colour chart, step by step in Slovak (shading#86);
 //! - `presence`: the panel's name and its beat (shading#68);
@@ -49,6 +50,7 @@ pub mod slider;
 pub mod steppers;
 pub mod tls;
 pub mod usage;
+pub mod venue;
 pub mod view;
 pub mod view_layout;
 pub mod view_link;
