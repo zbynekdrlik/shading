@@ -19,7 +19,7 @@ use bkshading_proto::skin::{SkinColor, SkinReading, SkinStatus};
 use serde_json::{json, Value};
 
 use crate::grade_reassess_90::LIVE;
-use crate::grade_run_90::{Rig, TALLY};
+use crate::grade_run_90::{Relay, Rig, TALLY};
 
 /// The seconds between two looks of a recording.
 const EVERY: usize = 2;
@@ -90,6 +90,27 @@ fn shown(skin: SkinReading, then: &Values, now: &Values) -> SkinReading {
     }
 }
 
+/// Camera `id` shows `look`, recorded with the values `then`, now that it has `now`.
+fn see(rig: &Rig, id: &str, look: Look, then: &Values, now: &Values) {
+    let face = look.face.map(|(width, skin)| {
+        let face = Face {
+            x: 100.0,
+            y: 100.0,
+            width,
+            height: width * 1.3,
+        };
+        (face, skin.map(|s| shown(s, then, now)))
+    });
+    let previews = &rig.state.previews;
+    previews.put(id, vec![1], rig.now);
+    previews.skin().look_with(id, rig.now, |_| Seen {
+        faces: Ok(face.iter().map(|f| f.0).collect()),
+        skin: face.map_or(Err(SkinStatus::NoFace), |f| f.1),
+        face: face.map(|f| (f.0, true)),
+        picture: Some(look.picture),
+    });
+}
+
 /// What came of one play.
 #[derive(Debug)]
 struct Played {
@@ -140,23 +161,7 @@ async fn play(recording: &str, start: usize) -> Played {
     for (second, look) in seconds.enumerate() {
         rig.now += 1_000;
         let now = has(&rig);
-        let face = look.face.map(|(width, skin)| {
-            let face = Face {
-                x: 100.0,
-                y: 100.0,
-                width,
-                height: width * 1.3,
-            };
-            (face, skin.map(|s| shown(s, &then, &now)))
-        });
-        let previews = &rig.state.previews;
-        previews.put("cam1", vec![1], rig.now);
-        previews.skin().look_with("cam1", rig.now, |_| Seen {
-            faces: Ok(face.iter().map(|f| f.0).collect()),
-            skin: face.map_or(Err(SkinStatus::NoFace), |f| f.1),
-            face: face.map(|f| (f.0, true)),
-            picture: Some(look.picture),
-        });
+        see(&rig, "cam1", look, &then, &now);
         tick(&rig.state, &rig.cam, rig.now).await;
         if rig.relay.written() > writes {
             writes = rig.relay.written();
@@ -229,4 +234,69 @@ async fn wherever_the_scene_changes_no_picture_gets_visibly_worse() {
         }
     }
     assert!(compared >= 20, "{compared}");
+}
+
+/// Cameras 1 and 2 on automatic, far from each other in white, play a recording each to the end of the
+/// shorter one. Gives how much each was written and the white each ends at.
+async fn play_both(first: &str, second: &str, live: bool) -> [(usize, f64, f64); 2] {
+    let (relay, address) = Relay::serve(5600, true).await;
+    let beside = format!("{address}\"\nndi_preview = \"Y");
+    let extra = format!("{TALLY}{LIVE}");
+    let mut rig = Rig::build(&beside, 4100, true, &extra, Grader::default()).await;
+    rig.state.grade.venue.says(if live { "1" } else { "0" });
+    rig.poll().await;
+    rig.auto_on_both().await;
+    let relays = [rig.relay.clone(), relay];
+    let has = |r: &Relay| Values::of(&r.state.lock().unwrap());
+    let then = relays.each_ref().map(has);
+    let cameras = rig.state.config.cameras.clone();
+    for pair in looks(first).into_iter().zip(looks(second)) {
+        for _ in 0..EVERY {
+            rig.now += 1_000;
+            for (i, look) in [pair.0, pair.1].into_iter().enumerate() {
+                see(&rig, &cameras[i].id, look, &then[i], &has(&relays[i]));
+                tick(&rig.state, &cameras[i], rig.now).await;
+            }
+            rig.poll().await;
+        }
+    }
+    relays.each_ref().map(|r| {
+        let now = has(r);
+        (
+            r.written(),
+            now.get(KELVIN).unwrap(),
+            now.get(TINT).unwrap(),
+        )
+    })
+}
+
+/// shading#129: singers, coloured light, a face in the shadow, people who come and go.
+#[tokio::test]
+async fn while_live_the_whole_service_is_played_without_one_write() {
+    for (first, second) in [
+        ("cam5-1", "cam3-1"),
+        ("cam5-2", "cam5-5"),
+        ("cam5-3", "cam5-4"),
+    ] {
+        let [a, b] = play_both(first, second, true).await;
+        assert_eq!(
+            (a, b),
+            ((0, 4100.0, 0.0), (0, 5600.0, 0.0)),
+            "{first} {second}"
+        );
+    }
+}
+
+/// shading#90: the cameras of one hall have one white, whoever each of them sees.
+#[tokio::test]
+async fn while_nobody_watches_two_cameras_of_the_service_come_to_one_white() {
+    for (first, second) in [
+        ("cam5-1", "cam3-1"),
+        ("cam5-5", "cam3-1"),
+        ("cam5-2", "cam5-1"),
+    ] {
+        let [a, b] = play_both(first, second, false).await;
+        assert!(a.0 > 0 && b.0 > 0, "{first} {a:?} {second} {b:?}");
+        assert_eq!((a.1, a.2), (b.1, b.2), "{first} {second}");
+    }
 }
