@@ -292,6 +292,16 @@ pub struct LookView {
     pub saved_at_ms: Option<u64>,
 }
 
+/// `PUT /api/grade`: what holds for all cameras; only what is given changes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GradeAllPut {
+    /// While live, once after a change of scene, the automatic looks at the colours by itself
+    /// (shading#136).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scene_look: Option<bool>,
+}
+
 /// `PUT /api/cameras/<id>/grade`: only what is given changes.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]

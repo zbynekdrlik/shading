@@ -11,6 +11,7 @@ const line = (page) => page.locator('[data-role="venue"]');
 const says = (request, variables) => request.post(`${COMPANION}/__variable`, { data: variables });
 
 test.afterEach(async ({ request }) => {
+  await request.put(`${SVC}/api/grade`, { data: { sceneLook: false } });
   await says(request, { live: "0", scena: "" });
   await request.put(`${SVC}/api/state`, { data: { state: "on" } });
 });
@@ -55,5 +56,41 @@ test("without a scene address in the configuration there is no such line, consol
   await answered();
   await expect(line(page)).toHaveCount(1);
   await expect(line(page)).toBeHidden();
+  // And no scene that could change.
+  await expect(page.locator('[data-role="scene-look"]')).toHaveAttribute("hidden", "");
+  gate.assertClean();
+});
+
+test("the look at the colours after a change of scene is switched on in the settings, off at first and kept, console clean (shading#136)", async ({ page, request }, info) => {
+  const gate = consoleGate(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await neutraliseServiceWorker(page);
+  const role = (r) => page.locator(`[data-role="${r}"]`);
+  const kept = async () => (await (await request.get(`${SVC}/api/grade`)).json()).sceneLook;
+  const settings = async () => {
+    await page.goto(`${SVC}/`);
+    await waitForApp(page);
+    await expect(line(page)).toBeVisible({ timeout: 10000 });
+    // Behind the menu key on a phone.
+    await page.evaluate(() => document.querySelector('[data-role="settings-open"]').click());
+    await expect(role("settings")).toBeVisible();
+  };
+  await settings();
+  await expect(role("scene-look-switch")).toHaveText("Po zmene scény raz doladiť farby");
+  await expect(role("scene-look-switch")).toHaveAttribute("aria-pressed", "false");
+  expect(await kept()).toBe(false);
+  await role("scene-look-switch").click();
+  await expect(role("scene-look-switch")).toHaveAttribute("aria-pressed", "true");
+  expect(await kept()).toBe(true);
+  await role("scene-look").scrollIntoViewIfNeeded();
+  await page.screenshot({ path: info.outputPath("scene-look.png") });
+  const wide = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  expect(wide).toBeLessThanOrEqual(0);
+
+  await settings();
+  await expect(role("scene-look-switch")).toHaveAttribute("aria-pressed", "true", { timeout: 10000 });
+  await role("scene-look-switch").click();
+  await expect(role("scene-look-switch")).toHaveAttribute("aria-pressed", "false");
+  expect(await kept()).toBe(false);
   gate.assertClean();
 });

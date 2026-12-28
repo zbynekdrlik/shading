@@ -2,7 +2,7 @@
 //! press, for all cameras on automatic together. They are measured for some seconds, go in small steps
 //! to their common goal (white, tint and saturation only), and are locked again there or after
 //! [`MOST_MS`]. In coloured light, or when no camera is sure of a face, nothing changes. One press takes
-//! it back.
+//! it back. After a change of scene it can begin by itself ([`super::scene_look`]).
 //!
 //! [`Course`] is pure; the automatic's own tick feeds it. All of it lives in memory: a restart locks.
 
@@ -34,18 +34,23 @@ struct Run {
     began: u64,
     moving: bool,
     seen: HashMap<String, Seen>,
+    /// The three values of each camera from before it, and whether a step went out since.
+    before: BTreeMap<String, Values>,
+    stepped: bool,
+    /// Begun by a change of scene and not by a person.
+    by_scene: bool,
 }
 
 #[derive(Default)]
 pub struct Course {
     run: Option<Run>,
     ended: Option<ReassessState>,
-    /// The three values of each camera from before the last one that moved something.
+    /// Those of the last one that sent a step.
     before: BTreeMap<String, Values>,
 }
 
 /// Whether it stands on a calm, readable face in an honest light.
-fn sure(status: GradeStatus) -> bool {
+pub(super) fn sure(status: GradeStatus) -> bool {
     use GradeStatus as S;
     matches!(status, S::InLook | S::Locked | S::AtLimit | S::NotHelping)
 }
@@ -87,20 +92,48 @@ impl Course {
         run.is_some_and(|r| now.saturating_sub(r.began) < MOST_MS)
     }
 
+    pub(super) fn under_way(&self) -> bool {
+        self.run.is_some()
+    }
+
     /// Nothing under way, nothing to say and nothing to take back.
     fn at_rest(&self) -> bool {
         self.run.is_none() && self.ended.is_none() && self.before.is_empty()
     }
 
-    fn begin(&mut self, now: u64) {
+    /// One that is under way goes on, and is a person's once a person presses.
+    pub(super) fn begin(&mut self, now: u64, by_scene: bool) {
         // One that is older has no camera left to feed it.
         let goes_on = |r: &Run| now.abs_diff(r.began) < MOST_MS;
-        if !self.run.as_ref().is_some_and(goes_on) {
-            self.run = Some(Run {
-                began: now,
-                moving: false,
-                seen: HashMap::new(),
-            });
+        match self.run.as_mut().filter(|r| goes_on(r)) {
+            Some(run) => run.by_scene &= by_scene,
+            None => {
+                self.run = Some(Run {
+                    began: now,
+                    moving: false,
+                    seen: HashMap::new(),
+                    before: BTreeMap::new(),
+                    stepped: false,
+                    by_scene,
+                });
+            }
+        }
+    }
+
+    /// Whether a step may go out at `now`; if so, the way back is the one of this run from now on.
+    pub(super) fn steps(&mut self, now: u64) -> bool {
+        let may = self.moves(now);
+        if let Some(run) = self.run.as_mut().filter(|_| may) {
+            run.stepped = true;
+            self.before = run.before.clone();
+        }
+        may
+    }
+
+    /// Ends a run that a change of scene began.
+    pub(super) fn end_the_scenes(&mut self) {
+        if self.run.as_ref().is_some_and(|r| r.by_scene) {
+            self.end(ReassessState::Idle);
         }
     }
 
@@ -123,7 +156,10 @@ impl Course {
         let coloured = any(|s| s == GradeStatus::ColouredLight);
         if run.moving {
             // Also a camera that came only now.
-            self.before = remember(std::mem::take(&mut self.before), group);
+            run.before = remember(std::mem::take(&mut run.before), group);
+            if run.stepped {
+                self.before = run.before.clone();
+            }
             let settled = |s: &Option<&Seen>| {
                 let quiet = s.and_then(|s| s.quiet);
                 quiet.is_some_and(|at| now.saturating_sub(at) >= SETTLED_MS)
@@ -141,8 +177,8 @@ impl Course {
         } else if any(sure) {
             run.moving = true;
             run.seen.clear();
-            self.before = remember(BTreeMap::new(), group);
-            tracing::info!(before = ?self.before, "grader: the lock of the colours is open");
+            run.before = remember(BTreeMap::new(), group);
+            tracing::info!(before = ?run.before, "grader: the lock of the colours is open");
         } else if time >= FACE_MS {
             self.end(ReassessState::NoFace);
         }
@@ -158,7 +194,7 @@ impl Course {
 }
 
 /// The configured cameras on automatic: one that is gone can still be in the file.
-fn on_auto(state: &AppState) -> Vec<&CameraConfig> {
+pub(super) fn on_auto(state: &AppState) -> Vec<&CameraConfig> {
     let doc = state.grade.store.doc();
     let runs = |c: &&CameraConfig| doc.cameras.get(&c.id).is_some_and(|g| g.runs());
     let cameras = state.config.cameras.iter();
@@ -184,6 +220,11 @@ fn any_locked(state: &AppState, group: &[(String, Values)]) -> bool {
     group.iter().any(|(id, _)| locked(state, id))
 }
 
+/// Whether a camera on automatic is locked, so that a new look does something.
+pub(super) fn possible(state: &AppState) -> bool {
+    any_locked(state, &group(state))
+}
+
 /// Once the automatic is off everywhere, works on its own again or the service is off, the values from
 /// before are no way back for the next time.
 pub(super) fn ends(state: &AppState) {
@@ -207,7 +248,7 @@ pub(super) fn saw(state: &AppState, id: &str, status: GradeStatus, now: u64) {
 }
 
 pub fn view(state: &AppState) -> ReassessView {
-    let possible = any_locked(state, &group(state));
+    let possible = possible(state);
     let course = state.grade.course();
     ReassessView {
         state: course.state(),
@@ -218,32 +259,36 @@ pub fn view(state: &AppState) -> ReassessView {
 
 /// `POST /api/grade/reassess`. One that is under way goes on.
 pub fn press(state: &AppState, by: &str, now: u64) -> Result<(), GradeRefusal> {
-    if !any_locked(state, &group(state)) {
+    if !possible(state) {
         return Err(GradeRefusal::NothingToDo);
     }
     tracing::info!(by, "grader: the colours are looked at anew");
-    state.grade.course().begin(now);
+    let mut course = state.grade.course();
+    state.grade.scene_look().used(now);
+    course.begin(now, false);
     Ok(())
 }
 
-/// `POST /api/grade/reassess/undo`: ends one that still measures; else, also in the middle of the steps,
-/// writes the values from before, each camera's in one write. It goes on when the one who asked is gone.
-/// What a camera did not take can be asked again.
+/// `POST /api/grade/reassess/undo`: ends one that has sent no step yet; else, also in the middle of
+/// the steps, writes the values from before, each camera's in one write. It goes on when the one who asked
+/// is gone. What a camera did not take can be asked again.
 pub async fn undo(state: &AppState, by: &str, now: u64) -> Result<(), GradeRefusal> {
-    if !any_locked(state, &group(state)) {
+    if !possible(state) {
         return Err(GradeRefusal::NothingToDo);
     }
     let before = {
         let mut course = state.grade.course();
-        if course.run.as_ref().is_some_and(|r| !r.moving) {
+        if course.run.as_ref().is_some_and(|r| !r.stepped) {
             tracing::info!(by, "grader: no new look at the colours");
             // Nothing moved, so it is as after the run before.
             course.run = None;
+            state.grade.scene_look().used(now);
             return Ok(());
         }
         if course.before.is_empty() {
             return Err(GradeRefusal::NothingToDo);
         }
+        state.grade.scene_look().used(now);
         (course.run, course.ended) = (None, None);
         std::mem::take(&mut course.before)
     };

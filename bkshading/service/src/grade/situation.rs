@@ -317,6 +317,22 @@ pub fn look(state: &AppState, now: u64) {
     }
 }
 
+/// The change of scene began a new look at the colours.
+pub(super) fn looks(state: &AppState, now: u64) {
+    let record = &state.grade.situation;
+    if record.lines.is_none() {
+        return;
+    }
+    let place = Place::now(state);
+    let line = Line {
+        at_ms: now,
+        on: &[On::Word("look")],
+        place: &place,
+        what: Begins { version: None },
+    };
+    record.give(&mut record.last(), &line);
+}
+
 /// The grader looked at camera `id` and says `status`; `decided` = from what, and what it decided.
 pub(super) fn saw(
     state: &AppState,

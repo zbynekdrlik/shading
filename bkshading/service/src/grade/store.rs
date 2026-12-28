@@ -125,6 +125,9 @@ impl CameraGrade {
 pub struct GradeDoc {
     pub looks: Vec<Look>,
     pub cameras: BTreeMap<String, CameraGrade>,
+    /// After a change of scene the automatic looks at the colours once by itself (shading#136).
+    #[serde(rename = "sceneLook")]
+    pub scene_look: bool,
 }
 
 impl GradeDoc {
@@ -231,6 +234,15 @@ impl GradeStore {
 
     pub fn look(&self, name: &str) -> Option<Look> {
         self.lock().look(name)
+    }
+
+    pub fn scene_look(&self) -> bool {
+        self.lock().scene_look
+    }
+
+    /// Off in memory, when the file cannot be written.
+    pub(super) fn no_scene_look(&self) {
+        self.lock().scene_look = false;
     }
 
     /// Changes one camera in memory; [`Self::save`] writes the file.

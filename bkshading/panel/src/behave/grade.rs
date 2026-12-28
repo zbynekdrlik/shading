@@ -37,6 +37,13 @@ pub const REASSESS_TITLE: &str =
                                   Trvá to najviac minútu, potom farby znova zamkne.";
 pub const REASSESS_UNDO_TEXT: &str = "Vrátiť farby späť";
 
+/// The switch for the same by itself after a change of scene (shading#136).
+pub const SCENE_LOOK_TEXT: &str = "Po zmene scény raz doladiť farby";
+pub const SCENE_LOOK_HINT: &str =
+    "Keď sa počas vysielania začnú chvály alebo začne niekto hovoriť, automatika počká na \
+                                   tvár v bielom svetle, najviac minútu dolaďuje farby a znova \
+                                   ich zamkne. Tlačidlo Vrátiť farby späť to vráti.";
+
 /// Beside the button: where the new look at the colours is, or how the last one ended.
 pub fn reassess_text(state: ReassessState) -> &'static str {
     use ReassessState as S;
