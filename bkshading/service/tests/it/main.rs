@@ -26,6 +26,7 @@ mod grade_ride_run_130;
 mod grade_run_90;
 mod keep_100;
 mod layout_16;
+mod lights_136;
 mod lut_alert_47;
 mod memory_114;
 mod not_applied_reason_17;
