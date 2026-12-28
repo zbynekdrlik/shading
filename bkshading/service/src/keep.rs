@@ -33,8 +33,8 @@ pub const QUIET_MS: u64 = 15_000;
 pub const SETTLE_MS: u64 = 3_000;
 
 /// Writes to a camera that stays or goes neutral, until it goes away or shows colours that
-/// somebody set outside shading. A press does not start the count anew: over Bluetooth its answer is only
-/// what was written.
+/// somebody set outside shading. A confirmed press does not start the count anew: over Bluetooth its
+/// answer is only what was written.
 pub const TRIES: u8 = 3;
 
 /// After a failed save.
