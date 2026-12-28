@@ -19,6 +19,7 @@ mod grab_resolve;
 mod grade_90;
 mod layout_16;
 mod lifecycle_44;
+mod lights_136;
 mod lut_47;
 mod mapping;
 mod not_applied_1343;

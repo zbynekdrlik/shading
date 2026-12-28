@@ -13,11 +13,12 @@ use serde_json::{json, Value};
 
 use crate::grade_run_90::{Rig, TALLY};
 
-const OFTEN: Duration = Duration::from_millis(10);
+pub const OFTEN: Duration = Duration::from_millis(10);
 
 /// What a variable answers.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Says {
+    /// `NOW` in it is another number in every answer.
     Word(&'static str),
     Error,
     /// The connection stays open without an answer.
@@ -43,11 +44,15 @@ impl Companion {
         let app = axum::Router::new().fallback(
             move |method: axum::http::Method, uri: axum::http::Uri| async move {
                 let asked = format!("{method} {}", uri.path());
-                answers.requests.lock().unwrap().push(asked);
+                let count = {
+                    let mut requests = answers.requests.lock().unwrap();
+                    requests.push(asked);
+                    requests.len()
+                };
                 let name = uri.path().split('/').nth(3).unwrap_or_default();
                 let says = answers.says.lock().unwrap().get(name).copied();
                 match says.unwrap_or(Says::Error) {
-                    Says::Word(word) => Ok(word),
+                    Says::Word(word) => Ok(word.replace("NOW", &count.to_string())),
                     Says::Error => Err(axum::http::StatusCode::INTERNAL_SERVER_ERROR),
                     Says::Hangs => std::future::pending().await,
                 }
@@ -66,6 +71,13 @@ impl Companion {
         format!("http://{address}/api/custom-variable/{name}/value")
     }
 
+    /// How often variable `name` was asked for.
+    pub fn asked(&self, name: &str) -> usize {
+        let get = format!("GET /api/custom-variable/{name}/value");
+        let requests = self.requests.lock().unwrap();
+        requests.iter().filter(|r| **r == get).count()
+    }
+
     /// The `[venue]` table that names both.
     pub fn table(&self) -> String {
         let (live, scene) = (self.url("live"), self.url("scena"));
@@ -82,13 +94,13 @@ async fn at(companion: &Companion) -> Rig {
     rig
 }
 
-async fn venue_of(rig: &Rig) -> Value {
+pub async fn venue_of(rig: &Rig) -> Value {
     let (_, v) = rig.call("GET", "/api/grade", Value::Null).await;
     v["venue"].clone()
 }
 
 /// Waits until `GET /api/grade` says `wanted`.
-async fn until(rig: &Rig, wanted: Value) {
+pub async fn until(rig: &Rig, wanted: Value) {
     let mut last = Value::Null;
     for _ in 0..500 {
         last = venue_of(rig).await;
@@ -155,18 +167,17 @@ async fn a_scene_that_never_answers_does_not_hold_live_up() {
     companion.says("scena", Says::Hangs);
     let rig = at(&companion).await;
     until(&rig, json!({ "scene": null, "live": false })).await;
-    let asked = |name| {
-        let requests = companion.requests.lock().unwrap();
-        requests.iter().filter(|r| r.contains(name)).count()
-    };
     // Four more answers while the first question for the scene is still open.
     let end = std::time::Instant::now() + Duration::from_secs(20);
-    let (before, scenes) = (asked("/live/"), asked("/scena/"));
-    while asked("/live/") < before + 4 {
+    let (before, scenes) = (companion.asked("live"), companion.asked("scena"));
+    while companion.asked("live") < before + 4 {
         assert!(std::time::Instant::now() < end, "live is not asked");
         tokio::time::sleep(OFTEN).await;
     }
-    assert!(asked("/scena/") <= scenes + 1, "live waits for the scene");
+    assert!(
+        companion.asked("scena") <= scenes + 1,
+        "live waits for the scene"
+    );
 }
 
 #[tokio::test]

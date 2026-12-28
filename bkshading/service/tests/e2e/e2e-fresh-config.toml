@@ -7,6 +7,7 @@ bind = "127.0.0.1:8787"
 [venue]
 live_url = "http://127.0.0.1:8786/variable/live"
 scene_url = "http://127.0.0.1:8786/variable/scena"
+lights_url = "http://127.0.0.1:8786/variable/lights"
 
 [[camera]]
 id = "cam1"

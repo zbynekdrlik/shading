@@ -17,6 +17,7 @@ use bkshading_proto::skin::SkinReading;
 use serde_json::{json, Value};
 
 use crate::grade_run_90::{skin, Rig, TALLY};
+use crate::lights_136::{answer, zone};
 use crate::scene_136::{Companion, Says};
 
 fn lines(path: &Path) -> Vec<Value> {
@@ -72,6 +73,11 @@ impl Recorded {
 
     fn scene(&self, word: &str) {
         self.rig.state.grade.venue.scene.says(word);
+        situation::look(&self.rig.state, self.rig.now);
+    }
+
+    fn lights(&self, answer: &Value) {
+        self.rig.state.grade.venue.lights.says(&answer.to_string());
         situation::look(&self.rig.state, self.rig.now);
     }
 
@@ -173,7 +179,8 @@ async fn every_change_and_every_write_is_a_line_and_a_face_one_every_five_second
 /// Numbers and words of its own: no picture, no name, not even the one a person gave a look.
 #[tokio::test]
 async fn a_line_has_nothing_but_the_known_keys() {
-    let mut r = Recorded::open(TALLY).await;
+    let mut r = Recorded::open(&format!("{TALLY}{LIGHTS}")).await;
+    r.lights(&serde_json::from_str(crate::lights_136::EXAMPLE).unwrap());
     r.set(json!({ "mode": "auto" })).await;
     r.rig.run(20).await;
     // On air nothing is written, so the readings settle and a look can be taken from them.
@@ -194,14 +201,72 @@ async fn a_line_has_nothing_but_the_known_keys() {
     assert!(!text.contains("Marienka"));
     assert!(all.iter().any(|l| on(l, "hand")));
     let known = [
-        "atMs", "on", "scene", "live", "tally", "version", "camera", "onAir", "preview", "mode",
-        "strength", "status", "scope", "advice", "ride", "values", "faces", "skin", "target",
-        "picture", "changes",
+        "atMs", "on", "scene", "live", "lights", "tally", "version", "camera", "onAir", "preview",
+        "mode", "strength", "status", "scope", "advice", "ride", "values", "faces", "skin",
+        "target", "picture", "changes",
+    ];
+    let parts = [
+        "pastor",
+        "worship",
+        "backlight",
+        "backgroundBars",
+        "backgroundPars",
+        "beams",
     ];
     for line in &all {
         for key in line.as_object().unwrap().keys() {
             assert!(known.contains(&key.as_str()), "{key} in {line}");
         }
+        for (key, zone) in line["lights"].as_object().unwrap() {
+            assert!(parts.contains(&key.as_str()), "{key} in {line}");
+            for key in zone.as_object().unwrap().keys() {
+                let known = ["strength", "colour", "kelvin", "flashing"];
+                assert!(known.contains(&key.as_str()), "{key} in {line}");
+            }
+        }
+    }
+}
+
+const LIGHTS: &str = "[venue]\nlights_url = \"http://127.0.0.1:9/lights\"\n";
+
+/// A line of their own at a clear change, at most one a second, and in every other line too.
+#[tokio::test]
+async fn the_lights_are_in_every_line_and_a_clear_change_is_one_of_its_own() {
+    let mut r = Recorded::open(&format!("{TALLY}{LIGHTS}")).await;
+    let pastor = |strength: f64| answer(json!({ "pastor": zone(strength, Value::Null) }));
+    let strengths = |from: &[Value]| -> Vec<f64> {
+        let of = |l: &Value| l["lights"]["pastor"]["strength"].as_f64();
+        let lights = from.iter().filter(|l| on(l, "lights"));
+        lights.map(|l| of(l).unwrap_or(-1.0)).collect()
+    };
+    situation::look(&r.rig.state, r.rig.now);
+    // Noise is no change, and a slow one counts from the last line.
+    for strength in [0.5, 0.53, 0.5, 0.56, 0.62, 0.66, 0.04, 0.06] {
+        r.rig.now += 1_000;
+        r.lights(&pastor(strength));
+    }
+    // Faster than a second: the last one is said when the second is over.
+    for i in 1..=10 {
+        r.rig.now += 100;
+        r.lights(&pastor(if i % 2 == 0 { 0.9 } else { 0.3 }));
+    }
+    r.rig.now += 1_000;
+    // Not known any more is a change too.
+    r.lights(&answer(Value::Null));
+    r.set(json!({ "mode": "auto" })).await;
+    r.lights(&pastor(0.7));
+    r.rig.run(3).await;
+    let all = r.all("kazen");
+    assert_eq!(
+        strengths(&all),
+        [0.5, 0.62, 0.04, 0.06, 0.9, -1.0, 0.7],
+        "{all:?}"
+    );
+    assert_eq!(all[0]["lights"], json!({}), "not known before the first");
+    let cameras: Vec<&Value> = all.iter().filter(|l| l.get("camera").is_some()).collect();
+    assert!(!cameras.is_empty());
+    for line in cameras {
+        assert_eq!(line["lights"]["pastor"], json!({ "strength": 0.7 }));
     }
 }
 
@@ -275,8 +340,8 @@ async fn a_movement_of_the_ride_that_breaks_off_is_a_line_too() {
 
 /// What the grader said, wrote and kept in a play with everything in it.
 async fn play(now: u64, recorded: bool) -> (Vec<GradeStatus>, String, String) {
-    let table = "[venue]\nscene_url = \"http://127.0.0.1:9/scene\"\n";
-    let extra = if recorded { table } else { "" };
+    let table = format!("{LIGHTS}scene_url = \"http://127.0.0.1:9/scene\"\n");
+    let extra = if recorded { &table } else { "" };
     let mut r = Recorded::open(&format!("{TALLY}{extra}")).await;
     if !recorded {
         r.rig.state.grade = Grader::default();
@@ -287,6 +352,14 @@ async fn play(now: u64, recorded: bool) -> (Vec<GradeStatus>, String, String) {
     for second in 0..420 {
         if recorded {
             r.scene(SCENES[second / 3 % SCENES.len()].0);
+            r.lights(&match second % 7 {
+                0 => json!({ "live": false, "zones": null }),
+                1 => json!("no lights"),
+                i => answer(json!({
+                    "pastor": zone(i as f64 / 7.0, Value::Null),
+                    "background_bars": zone(1.0, json!([i % 2, 0.2, 1 - i % 2])),
+                })),
+            });
         }
         r.rig.nobody = (200..220).contains(&second);
         r.rig.skin = match second {
@@ -311,7 +384,9 @@ async fn play(now: u64, recorded: bool) -> (Vec<GradeStatus>, String, String) {
         said.push(r.rig.says());
     }
     if recorded {
-        assert!(r.all("end").len() > 100);
+        let all = r.all("end");
+        let lights = all.iter().filter(|l| on(l, "lights"));
+        assert!(all.len() > 100 && lights.count() > 200);
     }
     let writes = serde_json::to_string(&*r.rig.relay.writes.lock().unwrap()).unwrap();
     let kept = serde_json::to_string(&r.rig.state.grade.store.doc()).unwrap();
@@ -410,25 +485,29 @@ impl Drop for Service {
     }
 }
 
-/// The program itself: it asks Companion and keeps the record beside the grader's file.
+/// The program itself: it asks Companion and for the lights and keeps the record beside the grader's file.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_service_asks_for_the_scene_and_records_it() {
+async fn the_service_asks_for_the_scene_and_the_lights_and_records_them() {
     let companion = Companion::open().await;
     companion.says("live", Says::Word("1"));
     companion.says("scena", Says::Word("chvaly"));
+    companion.says("lights", Says::Word(crate::lights_136::EXAMPLE));
+    let lights = format!("lights_url = \"{}\"\n", companion.url("lights"));
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("bkshading.toml");
     let bind = "bind = \"127.0.0.1:0\"\n";
-    std::fs::write(&config, format!("{bind}{}", companion.table())).unwrap();
+    std::fs::write(&config, format!("{bind}{}{lights}", companion.table())).unwrap();
     let state = dir.path().join("state");
     std::fs::create_dir(&state).unwrap();
+    let log = dir.path().join("log");
     let _service = Service(
         Command::new(env!("CARGO_BIN_EXE_bkshading"))
             .arg("--config")
             .arg(&config)
             .arg("--grade-file")
             .arg(state.join("grade.json"))
-            .stdout(Stdio::null())
+            .env("RUST_LOG", "info")
+            .stdout(std::fs::File::create(&log).unwrap())
             .stderr(Stdio::null())
             .spawn()
             .unwrap(),
@@ -439,4 +518,17 @@ async fn the_service_asks_for_the_scene_and_records_it() {
     companion.says("scena", Says::Word("kazen"));
     let all = until(&path, |l| l["scene"]["word"] == "kazen", || ());
     assert!(on(&all[0], "start") && on(all.last().unwrap(), "scene"));
+    let bright = |l: &Value| l["lights"]["pastor"]["strength"] == 0.7;
+    until(&path, |l| bright(l) && l["scene"]["word"] == "kazen", || ());
+
+    // The clock in the answer is another one every time: no reason for a line in the log.
+    let asked = companion.asked("lights");
+    let end = Instant::now() + Duration::from_secs(30);
+    while companion.asked("lights") < asked + 4 {
+        assert!(Instant::now() < end, "the lights are not asked for");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let log = std::fs::read_to_string(&log).unwrap();
+    let lines: Vec<&str> = log.lines().filter(|l| l.contains("lights")).collect();
+    assert_eq!(lines.len(), 2, "the start and the first answer: {lines:?}");
 }
