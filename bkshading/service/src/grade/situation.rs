@@ -34,7 +34,7 @@ use crate::skin::watch::View;
 
 /// Beside the grader's file.
 pub const DEFAULT_SITUATION_FILE: &str = "bkshading-situation.jsonl";
-/// About ten hours of five cameras with a face; as much again is in the old file.
+/// About six hours of five cameras with a face, at 1.4 KB a line; as much again is in the old file.
 const MOST_BYTES: u64 = 32 * 1024 * 1024;
 /// The lines that wait for the disk.
 const QUEUE: usize = 256;
@@ -253,12 +253,12 @@ pub fn append(path: &Path, line: &str, most: u64) -> std::io::Result<()> {
         size = 0;
     }
     // A line that a power cut tore stays alone.
-    let mut end = [b'\n'];
+    let mut end = *b"\n";
     if size > 0 {
         file.seek(SeekFrom::End(-1))?;
         file.read_exact(&mut end)?;
     }
-    let lead = if end == [b'\n'] { "" } else { "\n" };
+    let lead = if end == *b"\n" { "" } else { "\n" };
     file.write_all(format!("{lead}{line}\n").as_bytes())
 }
 

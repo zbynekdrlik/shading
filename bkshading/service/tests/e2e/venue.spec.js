@@ -10,7 +10,10 @@ const COMPANION = "http://127.0.0.1:8786";
 const line = (page) => page.locator('[data-role="venue"]');
 const says = (request, variables) => request.post(`${COMPANION}/__variable`, { data: variables });
 
-test.afterEach(({ request }) => says(request, { live: "0", scena: "" }));
+test.afterEach(async ({ request }) => {
+  await says(request, { live: "0", scena: "" });
+  await request.put(`${SVC}/api/state`, { data: { state: "on" } });
+});
 
 test("the panel says the scene and whether it is live, also an unknown one and none, console clean (shading#136)", async ({ page, request }, info) => {
   const gate = consoleGate(page);

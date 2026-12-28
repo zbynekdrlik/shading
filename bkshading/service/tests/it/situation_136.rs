@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use bkshading::grade::ride_run;
 use bkshading::grade::run::{tick, Grader};
 use bkshading::grade::situation::{self, append, old, Situation};
+use bkshading::grade::values::{Values, SATURATION};
 use bkshading::grade::venue::Variable;
 use bkshading::preview::store::wall_clock_ms;
 use bkshading_proto::grade::GradeStatus;
@@ -231,37 +232,44 @@ async fn a_movement_of_the_exposure_ride_is_one_line() {
     assert!(change["to"].as_f64() > change["from"].as_f64(), "{change}");
 }
 
-/// Switched off in the middle, what the ride has done so far is in the record all the same.
+/// Switched off or stopped by a hand on the wheel, what the ride has sent so far is in the record all the
+/// same, and only that.
 #[tokio::test]
 async fn a_movement_of_the_ride_that_breaks_off_is_a_line_too() {
-    let mut r = Recorded::open(TALLY).await;
-    r.set(json!({ "mode": "auto", "look": "live", "ride": true }))
-        .await;
-    let mut i = 0;
-    while r.rig.relay.written() < 3 {
-        i += 1;
-        assert!(i < 300, "the ride does not move");
-        r.rig.now += 100;
-        let light = if i < 60 { 0.54 } else { 0.30 };
-        let skins = r.rig.state.previews.skin();
-        skins.lit("cam1", r.rig.now, || Some(light));
-        ride_run::tick(&r.rig.state, &r.rig.cam, r.rig.now).await;
+    for by_hand in [false, true] {
+        let mut r = Recorded::open(TALLY).await;
+        r.set(json!({ "mode": "auto", "look": "live", "ride": true }))
+            .await;
+        let camera = |r: &Recorded| Values::of(&r.rig.relay.state.lock().unwrap());
+        let before = camera(&r);
+        let mut i = 0;
+        while r.rig.relay.written() < 12 {
+            i += 1;
+            assert!(i < 300, "the ride does not move");
+            r.rig.now += 100;
+            let light = if i < 60 { 0.54 } else { 0.30 };
+            let skins = r.rig.state.previews.skin();
+            skins.lit("cam1", r.rig.now, || Some(light));
+            ride_run::tick(&r.rig.state, &r.rig.cam, r.rig.now).await;
+            r.rig.poll().await;
+        }
+        let sent = before.changes_to(&camera(&r));
+        assert!(sent.iter().any(|c| c.key == SATURATION), "{sent:?}");
+        if by_hand {
+            let mut state = r.rig.relay.state.lock().unwrap();
+            let gamma = &mut state.color.as_mut().unwrap().gamma;
+            gamma.as_mut().unwrap().luma = -0.3;
+        } else {
+            r.set(json!({ "ride": false })).await;
+        }
         r.rig.poll().await;
+        r.rig.now += 100;
+        ride_run::tick(&r.rig.state, &r.rig.cam, r.rig.now).await;
+        let all = r.all("kazen");
+        let moved: Vec<&Value> = all.iter().filter(|l| on(l, "ride")).collect();
+        assert_eq!(moved.len(), 1, "by hand {by_hand}: {moved:?}");
+        assert_eq!(moved[0]["changes"], json!(sent), "by hand {by_hand}");
     }
-    let wheel = {
-        let state = r.rig.relay.state.lock().unwrap();
-        state.color.as_ref().unwrap().gamma.unwrap().luma
-    };
-    r.set(json!({ "ride": false })).await;
-    ride_run::tick(&r.rig.state, &r.rig.cam, r.rig.now).await;
-    let all = r.all("kazen");
-    let moved: Vec<&Value> = all.iter().filter(|l| on(l, "ride")).collect();
-    assert_eq!(moved.len(), 1, "{moved:?}");
-    let change = &moved[0]["changes"][0];
-    assert_eq!(
-        (&change["key"], &change["to"]),
-        (&json!("gamma.luma"), &json!(wheel))
-    );
 }
 
 /// What the grader said, wrote and kept in a play with everything in it.

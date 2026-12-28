@@ -677,7 +677,8 @@ UseDomains=no
   - `on` `status`, `tally`, `decision`, `time` (every 5 s with a face) with a `camera`: `onAir`, `preview`, `mode`,
     `strength`, `status`, `scope` (`all`, `colours`, `nothing`: what it might move), `advice`, `ride`, `values`
     (exposure, white balance and corrector, from before the step), `skin`, `target`, `picture`, `changes` (what it decided);
-  - `on` `step`, `applied`, `undone`, `restored`, `matched`, `failed`, `hand`, `ride` (a whole movement of the exposure ride, not its steps)
+  - `on` `step`, `applied`, `undone`, `restored`, `matched`, `failed`, `hand`, `ride` (a whole movement of the exposure ride, not its
+    steps: from what the camera had to what was sent last; none when that is the same within 0.0015)
     with a `camera`: `onAir` and `changes`, what was written, or changed by a hand.
 
 - **The service's own HTTPS, config `[tls]` (v0.2.18, shading#41, optional, additive).** Without
