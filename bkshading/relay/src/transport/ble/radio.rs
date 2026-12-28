@@ -48,6 +48,11 @@ impl Radio {
         link.write_control(packet)
     }
 
+    /// The exposure packets that wait now.
+    pub fn exposure_waiting(&self) -> usize {
+        lock(&self.turn).exposure
+    }
+
     pub fn color(&self, link: &dyn BleLink, packet: &[u8]) -> Result<(), BleLinkError> {
         let _busy = self.wait_while(|t| t.busy || t.exposure > 0, false);
         link.write_control(packet)

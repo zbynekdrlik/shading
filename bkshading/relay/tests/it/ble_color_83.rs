@@ -10,7 +10,8 @@ use bkshading_proto::ccp::{params, Command, Param, Value};
 use bkshading_proto::color::{ColorState, Contrast, Wheel};
 use bkshading_proto::wire::{NotAppliedReason, RelayState, SetRequest};
 use bkshading_relay::http::{set_error_reason, set_error_status, Backend};
-use bkshading_relay::transport::ble::BleSession;
+use bkshading_relay::transport::ble::one_write::OneAtATime;
+use bkshading_relay::transport::ble::{BleSession, BleTiming};
 use serde_json::{json, Value as Json};
 
 use crate::ble_cam_fake::*;
@@ -276,6 +277,54 @@ fn a_colour_write_asks_for_no_reconnect_of_its_own() {
 }
 
 #[test]
+fn writes_that_wait_for_a_link_do_not_wait_one_after_the_other() {
+    // write_wait is 800 ms here: the second batch must not start another one.
+    let s = Arc::new(BleSession::new("t").with_timing(BleTiming {
+        periodic: Duration::from_millis(1),
+        refresh_stale: Duration::from_secs(60),
+        ..timing()
+    }));
+    let cam = FakeCam::new(s.sink());
+    s.set_link(cam.clone());
+    {
+        let mut b = cam.body.lock().unwrap();
+        (b.color, b.reconnect_hangs) = (color_at_rest(), true);
+    }
+    cam.power_up();
+    pump_until(&s, || cam.dumps() == 1); // the reconnect that hangs
+    let asked = Instant::now();
+    let write = |v: Json| {
+        let s = s.clone();
+        std::thread::spawn(move || set(&s, v).map(|a| a.0))
+    };
+    let first = write(json!({"color": {"hue": 0.1}}));
+    std::thread::sleep(Duration::from_millis(100));
+    let second = write(json!({"color": {"hue": 0.2}}));
+    assert!(first.join().unwrap().is_err() && second.join().unwrap().is_err());
+    let waited = asked.elapsed();
+    assert!(waited < Duration::from_millis(1_500), "{waited:?}");
+}
+
+#[test]
+fn colour_writes_without_a_pause_do_not_hold_the_dump_off_for_ever() {
+    let s = Arc::new(BleSession::new("t").with_timing(BleTiming {
+        after_write: Duration::from_secs(30),
+        periodic: Duration::from_millis(100),
+        ..timing()
+    }));
+    let cam = FakeCam::new(s.sink());
+    s.set_link(cam.clone());
+    cam.body.lock().unwrap().color = color_at_rest();
+    cam.power_up();
+    pump(&s, Duration::from_millis(60));
+    set(&s, json!({"color": {"hue": 0.1}})).unwrap();
+    pump(&s, Duration::from_millis(150));
+    assert_eq!(cam.dumps(), 0, "a drag is not interrupted at once");
+    pump_until(&s, || cam.dumps() > 0);
+    assert!(cam.dumps() > 0);
+}
+
+#[test]
 fn a_failed_colour_next_to_exposure_values_is_named_not_failed() {
     let (s, cam) = whole();
     cam.body.lock().unwrap().fail_after = Some(1);
@@ -306,7 +355,6 @@ fn an_exposure_press_goes_out_between_the_packets_of_a_colour_write() {
     {
         let mut b = cam.body.lock().unwrap();
         b.hold = vec![LIFT];
-        b.write_delay = Duration::from_millis(60);
     }
     let release = ReleaseOnDrop(cam.clone());
     let reset = {
@@ -320,15 +368,14 @@ fn an_exposure_press_goes_out_between_the_packets_of_a_colour_write() {
         let s = s.clone();
         std::thread::spawn(move || set(&s, json!({"iso": 800})).map(|a| a.1.params.iso))
     };
-    std::thread::sleep(Duration::from_millis(300)); // the press waits for the radio now
+    until("the press waits for the radio", || s.waiting().0 == 1);
     drop(release);
     assert_eq!(press.join().unwrap().unwrap(), Some(800));
     assert_eq!(reset.join().unwrap().unwrap(), 7, "nothing of it is lost");
     let written = cam.written();
     assert_eq!(written.len(), 8);
-    let at = written.iter().position(|c| c.param == params::ISO).unwrap();
-    // 1 on an idle machine; the rest is room for a press that came late.
-    assert!((1..=3).contains(&at), "the press waited for {at} packets");
+    let at = written.iter().position(|c| c.param == params::ISO);
+    assert_eq!(at, Some(1), "behind the one packet on its way");
 }
 
 #[test]
@@ -350,9 +397,9 @@ fn a_fast_drag_does_not_pile_up_and_its_last_value_wins() {
         ));
     }
     writes.push(drag(json!({"color": {"gamma": {"red": 0.5}}})));
-    std::thread::sleep(Duration::from_millis(300)); // they all wait
+    until("they all wait", || s.waiting().1 == 29);
     writes.push(drag(json!({"color": {"gamma": {"luma": 0.75}}})));
-    std::thread::sleep(Duration::from_millis(300));
+    until("the last one too", || s.waiting().1 == 30);
     drop(release);
     for w in writes {
         let (count, st) = w.join().unwrap().unwrap();
@@ -360,14 +407,29 @@ fn a_fast_drag_does_not_pile_up_and_its_last_value_wins() {
         assert!(st.not_applied.is_empty());
     }
     let written = colours(&cam);
-    // 2 when all of them were waiting: the one on its way, and one for all the others.
-    assert!((2..=5).contains(&written.len()), "{written:?}");
+    assert_eq!(written.len(), 2, "one for all that waited: {written:?}");
     let last = cam.body.lock().unwrap().color[&GAMMA].clone();
     assert!(last[0] == 0.5 && last[3] == 0.75, "{last:?}");
     assert!(close(
         s.read_state().color.unwrap().gamma.unwrap().luma,
         0.75
     ));
+}
+
+#[tokio::test]
+async fn a_packet_behind_one_that_was_given_up_waits_for_its_end() {
+    let writes = OneAtATime::default();
+    let limit = Duration::from_millis(100);
+    let (answer, camera) = tokio::sync::oneshot::channel::<()>();
+    let slow = async move { camera.await.map_err(|e| e.to_string()) };
+    assert!(writes.run(slow, limit).await.is_err(), "given up");
+    // It still runs, so the next one does not even start.
+    let e = writes.run(async { panic!("In Progress") }, limit).await;
+    assert!(e.unwrap_err().contains("before it"));
+    answer.send(()).unwrap();
+    assert_eq!(writes.run(async { Ok(()) }, limit).await, Ok(()));
+    let refused = async { Err("refused".to_string()) };
+    assert_eq!(writes.run(refused, limit).await, Err("refused".into()));
 }
 
 /// Releases the fake's held writes when dropped (a panicking test included).

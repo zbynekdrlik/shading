@@ -14,6 +14,10 @@ use bkshading_proto::ccp::{params, Param, Value};
 
 use super::{BleTiming, LinkState};
 
+/// Colour writes without a pause (a drag, the exposure ride) hold every reconnect off for this many
+/// periods; then one goes anyway, or nothing would ever be confirmed (shading#83).
+pub(super) const COLOR_HOLDS_PERIODS: u32 = 4;
+
 impl LinkState {
     /// An aperture step ended where it started (`dir`, the f-number `before`): one such step is an
     /// end candidate, a second the same way at the same stop learns the end (one alone may be a
@@ -176,7 +180,10 @@ pub(super) fn dump_due(s: &LinkState, now: Instant, t: &BleTiming) -> Option<&'s
         (Some(r), Some(u)) => Some(r.max(u)),
         (r, u) => r.or(u),
     };
-    let writes_quiet = since(s.last_write).is_none_or(|d| d >= t.after_write);
+    let quiet = since(last_dump).unwrap_or(Duration::MAX);
+    let writes_quiet = since(s.last_write).is_none_or(|d| d >= t.after_write)
+        && (since(s.last_color_write).is_none_or(|d| d >= t.after_write)
+            || quiet >= t.periodic.saturating_mul(COLOR_HOLDS_PERIODS));
     // A write since the last request the camera has not reported at all (an early aperture report
     // is a report: `settle_early_aperture` judges it, no reconnect needed). A colour write asks for
     // none (shading#83): the next exposure press would wait for it. The periodic one confirms it.
@@ -192,7 +199,6 @@ pub(super) fn dump_due(s: &LinkState, now: Instant, t: &BleTiming) -> Option<&'s
     {
         return Some("confirm the relay's writes");
     }
-    let quiet = since(last_dump).unwrap_or(Duration::MAX);
     if !s.has_state() && quiet >= t.no_state_retry {
         return Some("the link came up with no state");
     }

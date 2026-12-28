@@ -16,6 +16,7 @@ use bluer::gatt::remote::Characteristic;
 use bluer::{Address, DeviceEvent, DeviceProperty, Uuid};
 use futures::{pin_mut, FutureExt, StreamExt};
 
+use super::one_write::OneAtATime;
 use super::{BleLink, BleLinkError, BleSink};
 use crate::admin::LinkPause;
 
@@ -69,6 +70,7 @@ pub fn parse_passkey(raw: &str) -> Result<u32> {
 pub struct BluezLink {
     handle: tokio::runtime::Handle,
     outgoing: Arc<Mutex<Option<Characteristic>>>,
+    writes: OneAtATime,
     /// Wakes the connection loop to RECONNECT: the camera sends its whole state only on a new
     /// connection (live, shading#45 comment 7701821769; a re-subscribe sends nothing).
     refresh: Arc<tokio::sync::Notify>,
@@ -109,6 +111,7 @@ impl BluezLink {
         BluezLink {
             handle,
             outgoing,
+            writes: OneAtATime::default(),
             refresh,
             paused,
         }
@@ -139,21 +142,13 @@ impl BleLink for BluezLink {
         let packet = packet.to_vec();
         // Callers run in `spawn_blocking` (http.rs: every `submit`), where blocking on the handle is
         // allowed. Called from async code this would panic, so keep it out of async paths.
-        self.handle.block_on(async move {
-            match tokio::time::timeout(
-                WRITE_TIMEOUT,
-                ch.write_ext(&packet, &control_write_request()),
-            )
-            .await
-            {
-                Ok(Ok(())) => Ok(()),
-                Ok(Err(e)) => Err(BleLinkError::Write(e.to_string())),
-                Err(_) => Err(BleLinkError::Write(format!(
-                    "no answer in {} ms",
-                    WRITE_TIMEOUT.as_millis()
-                ))),
-            }
-        })
+        let write = async move {
+            let sent = ch.write_ext(&packet, &control_write_request()).await;
+            sent.map_err(|e| e.to_string())
+        };
+        self.handle
+            .block_on(self.writes.run(write, WRITE_TIMEOUT))
+            .map_err(BleLinkError::Write)
     }
 }
 

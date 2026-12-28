@@ -433,9 +433,9 @@ UseDomains=no
   changes; nothing for camera-box to change beyond the pin.
   - **State field `color`:** `{lift, gamma, gain, offset: {red, green, blue, luma}, contrast:
     {adjust, pivot}, hue, saturation, lumaMix, active}`. A part the camera does not serve is `null`.
-    **The whole field is `null` or absent** when the camera serves none of it (404/501), over Bluetooth when
-    it reports none of it (before v1.6.0 always), while the camera is offline, and from an older relay. `active`: `true` = the camera's codec is
-    Blackmagic RAW, so the values show in the picture; `false` = another codec, which stores the
+    **The whole field is `null` or absent** when the camera serves none of it (404/501), over Bluetooth
+    when it reports none of it (before v1.6.0 always), while the camera is offline, and from an older
+    relay. `active`: `true` = the camera's codec is Blackmagic RAW, so the values show in the picture; `false` = another codec, which stores the
     values and ignores them; `null` = the codec is not known.
   - Read at the read floor after the exposure read is done, never in it, and with the next state
     after a lost camera link or a value that could not be read back. A part that could not be
@@ -452,11 +452,13 @@ UseDomains=no
       `camera-kept-value`). A camera that refuses or does not answer fails a colour-only write with
       502 as for any key; next to exposure values, which are written, it is `notApplied: color`.
     - It is never listed in `outsideChanges`.
-    - **Over Bluetooth (since v1.6.0, additive):** the parts the camera reported on this link, `null` for the
-      others; `active` from the codec it reports, else `null`. Of a write only the reported parts go
-      out; another one it names is `notApplied: color` (`not-in-choices`), also next to exposure
-      values. A written value shows at once, unconfirmed; the camera's next state dump corrects it, with no
-      `notApplied`. Writes that wait for the radio are put together, the later value of each part wins.
+    - **Over Bluetooth (since v1.6.0, additive):** the parts the camera reported on this link, `null`
+      for the others; `active` from the codec it reports, else `null`. Of a write only the reported
+      parts go out; another one it names is `notApplied: color` (`not-in-choices`), also next to
+      exposure values. A written value shows at once, unconfirmed; the camera's next state dump
+      (within about a minute, a few minutes while colours are written without a pause) corrects it,
+      with no `notApplied`.
+      Writes that wait for the radio are put together, the later value of each part wins.
   - **`POST /api/color/raw-codec`** (no body): switches the camera to a Blackmagic RAW codec it
     lists for its current resolution, sensor area and frame rate (12:1 when offered) and changes nothing else of
     the format. Never a side effect of a colour write: it costs a few HDMI frames. Always 200:

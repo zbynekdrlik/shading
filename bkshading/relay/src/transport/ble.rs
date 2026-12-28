@@ -45,6 +45,7 @@
 pub mod bluez;
 mod color;
 mod judge;
+pub mod one_write;
 mod radio;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -260,6 +261,8 @@ struct LinkState {
     writing: bool,
     /// The same for a colour write, which has its own lane (`ble/color.rs`).
     writing_color: bool,
+    /// When the last colour packet went out: a drag holds reconnects off too, but not for ever.
+    last_color_write: Option<Instant>,
     /// Written values the camera has not reported since, per reported parameter.
     pending: BTreeMap<Param, Pending>,
     /// The lens's learned ends (and stops seen), per focal length; cleared with the link.
@@ -737,10 +740,11 @@ impl BleSession {
     /// value. A SET that arrives while a reconnect is in progress waits for the link (bounded); one
     /// during a state dump writes at once, and the dump's reports of what it wrote are dropped.
     fn submit_params(&self, req: &SetRequest) -> Result<ApplyOutcome> {
+        let asked = Instant::now();
         let _gate = lock(&self.write_gate);
         self.in_flight.store(true, Ordering::SeqCst);
         self.write_gen.fetch_add(1, Ordering::SeqCst);
-        let out = self.write(req);
+        let out = self.write(req, asked);
         {
             let mut s = lock(&self.shared.state);
             s.writing = false;
@@ -756,13 +760,16 @@ impl BleSession {
 
     /// Waits until the link is up (a reconnect in progress has no link to write to) and the camera
     /// has reported a shading value, bounded by [`BleTiming::write_wait`]. The caller marks its lane
-    /// writing under the returned lock. A state dump in progress is NOT waited for (shading#45 line e): its reports of a
-    /// value written meanwhile are dropped ([`LinkState::stale_dump_report`]).
+    /// writing under the returned lock. A state dump in progress is NOT waited for (shading#45
+    /// line e): its reports of a value written meanwhile are dropped
+    /// ([`LinkState::stale_dump_report`]). The time counts from `asked`, so a SET that waited for the
+    /// one before it gives up before the service does.
     fn wait_for_link(
         &self,
+        asked: Instant,
     ) -> std::result::Result<std::sync::MutexGuard<'_, LinkState>, BleLinkError> {
         let t = self.timing;
-        let deadline = Instant::now() + t.write_wait;
+        let deadline = asked + t.write_wait;
         let t0 = Instant::now();
         let mut s = lock(&self.shared.state);
         // What held the SET, for the log (shading#45 line e2: tells a confirm from a periodic one).
@@ -787,7 +794,12 @@ impl BleSession {
             s = self
                 .shared
                 .changed
-                .wait_timeout(s, (deadline - now).min(Duration::from_millis(50)))
+                .wait_timeout(
+                    s,
+                    deadline
+                        .saturating_duration_since(now)
+                        .min(Duration::from_millis(50)),
+                )
                 .unwrap_or_else(|p| p.into_inner())
                 .0;
         }
@@ -802,10 +814,10 @@ impl BleSession {
         Ok(s)
     }
 
-    fn write(&self, req: &SetRequest) -> Result<ApplyOutcome> {
+    fn write(&self, req: &SetRequest, asked: Instant) -> Result<ApplyOutcome> {
         let link = lock(&self.link).clone().ok_or(BleLinkError::NotConnected)?;
         let (basis, grid, at_end) = {
-            let mut s = self.wait_for_link()?;
+            let mut s = self.wait_for_link(asked)?;
             s.writing = true;
             let grid = s.grid();
             let dir = req.aperture_step.unwrap_or(0).signum();

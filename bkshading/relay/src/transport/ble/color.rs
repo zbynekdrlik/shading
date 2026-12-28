@@ -22,10 +22,32 @@ use super::{hex, lock, ApplyOutcome, BleLinkError, BleSession, Pending};
 type Written = std::result::Result<Option<ColorState>, BleLinkError>;
 
 /// Colour writes put together into one.
-#[derive(Default)]
 struct Batch {
     set: ColorSet,
+    /// How many writes are in it, and when the first one came.
+    writes: usize,
+    asked: Instant,
     result: Arc<OnceLock<Written>>,
+}
+
+impl Batch {
+    fn new() -> Self {
+        Batch {
+            set: ColorSet::default(),
+            writes: 0,
+            asked: Instant::now(),
+            result: Arc::default(),
+        }
+    }
+}
+
+/// Lets reconnects start again after a colour write, also when it panicked.
+struct Writing<'a>(&'a BleSession);
+
+impl Drop for Writing<'_> {
+    fn drop(&mut self) {
+        lock(&self.0.shared.state).writing_color = false;
+    }
 }
 
 #[derive(Default)]
@@ -106,6 +128,14 @@ impl BleSession {
         })
     }
 
+    /// The exposure packets that wait for the radio, and the colour writes put together so far (for
+    /// the tests).
+    #[doc(hidden)]
+    pub fn waiting(&self) -> (usize, usize) {
+        let colours = lock(&self.color.waiting).as_ref().map_or(0, |b| b.writes);
+        (self.radio.exposure_waiting(), colours)
+    }
+
     /// The corrector as it is known now, `None` while a link or its first dump is on its way.
     fn known_color(&self) -> Option<Option<ColorState>> {
         let s = lock(&self.shared.state);
@@ -121,8 +151,9 @@ impl BleSession {
         }
         let result = {
             let mut waiting = lock(&self.color.waiting);
-            let batch = waiting.get_or_insert_default();
+            let batch = waiting.get_or_insert_with(Batch::new);
             batch.set = batch.set.then(set);
+            batch.writes += 1;
             batch.result.clone()
         };
         let _gate = lock(&self.color.gate);
@@ -131,20 +162,22 @@ impl BleSession {
             // its own: the lock must be free while it is written, or nobody could join the next one.
             let batch = lock(&self.color.waiting).take();
             if let Some(batch) = batch {
-                let _ = batch.result.set(self.write_batch(&batch.set));
+                let _ = batch.result.set(self.write_batch(&batch));
             }
         }
         let known = match result.get() {
             Some(written) => written.clone()?,
+            // Only after a panic in the writer.
             None => return Err(BleLinkError::Write("the colour write broke off".into()).into()),
         };
         Ok(own_plan(set, known.as_ref())?)
     }
 
-    fn write_batch(&self, set: &ColorSet) -> Written {
+    fn write_batch(&self, batch: &Batch) -> Written {
+        let set = &batch.set;
         let link = lock(&self.link).clone().ok_or(BleLinkError::NotConnected)?;
         let known = {
-            let mut s = self.wait_for_link()?;
+            let mut s = self.wait_for_link(batch.asked)?;
             let Some(known) = ble_color(&s.model) else {
                 return Ok(None);
             };
@@ -153,12 +186,14 @@ impl BleSession {
         };
         let started = Instant::now();
         let plan = plan_ble_color(set, &known);
-        let sent = self.send_colors(&*link, &plan);
-        lock(&self.shared.state).writing_color = false;
+        let sent = {
+            let _writing = Writing(self);
+            self.send_colors(&*link, &plan)
+        };
         let ms = started.elapsed().as_millis() as u64;
         match &sent {
             Ok(()) => tracing::info!(
-                set = %set.summary(), writes = plan.writes.len(), left_out = plan.left_out, ms,
+                set = %set.summary(), asked = batch.writes, writes = plan.writes.len(), left_out = plan.left_out, ms,
                 "Bluetooth colour SET written, unconfirmed until the camera's next state dump"
             ),
             Err(e) => {
@@ -200,8 +235,7 @@ impl BleSession {
                     early: None,
                 },
             );
-            // No reconnect in the middle of a drag.
-            s.last_write = Some(now);
+            s.last_color_write = Some(now);
         }
         Ok(())
     }
