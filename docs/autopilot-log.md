@@ -72,3 +72,4 @@
 - 2026-12-27 #112 strih-pp: the previews on nstack 0.6.5, only on the production network. Open: a real camera picture there.
 - 2026-12-27 #82 strih-pp: `/view` works on vswitcher 1.9.2, `[preview] ndi = false` there as at SNV (way back `bkshading.toml.pre-ndi116`). Open: the notebook.
 - 2026-12-27 #112, #120 closed: no NDI on either strih, no `[tls]` on either strih, their last checks have nothing to look at.
+- 2026-12-28 #41, #44, #85, #94, #103, #126 closed: went through whether each has to wait. Their last looks are on #82 (notebook) and #83 (Poprad cameras). #83 Bluetooth corrector is built now, the camera's own report unlocks it.
