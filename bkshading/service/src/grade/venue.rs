@@ -2,8 +2,9 @@
 //! `scena` (shading#136), the word of the scene key pressed last.
 //!
 //! While it is live the automatic grader writes nothing to any camera by itself ([`super::run`]). Without an
-//! answer the last value counts, and until the first one the venue is live. The scene decides nothing: it is
-//! shown and recorded, and without an answer it is not known.
+//! answer the last value counts, and until the first one the venue is live. The scene is
+//! shown and recorded, its change can begin a look at the colours ([`super::scene_look`]), and without an
+//! answer it is not known.
 //!
 //! Companion is only ever read, with `GET`: a `POST` to the same address sets the variable, and the whole
 //! rig follows it.

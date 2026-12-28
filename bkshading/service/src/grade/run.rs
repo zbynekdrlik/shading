@@ -4,8 +4,9 @@
 //! **Who may write to a camera on air.** Only a person: every press goes through [`allowed`] first and
 //! needs a confirmation when the camera is, or may be, on air. The automatic mode's own steps go out
 //! through [`automatic_step`], and while the colours are locked ([`locked`]) only when a person has
-//! asked for a new look at them ([`super::reassess`]): that press, and the one that takes it back, need
-//! no confirmation, because they are made for cameras on air.
+//! asked for a new look at them ([`super::reassess`]) or, when that is switched on, once after a change of
+//! scene ([`super::scene_look`]): the press, and the one that takes it back, need no confirmation,
+//! because they are made for cameras on air.
 //!
 //! **A hand's change** shows as a value that neither the last reading nor the grader's last write
 //! explains ([`Known::foreign`]). It does not stop the automatic mode (owner, 26.12.2026: on auto it

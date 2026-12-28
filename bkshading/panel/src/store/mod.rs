@@ -78,6 +78,8 @@ pub struct Store {
     pub grades: RwSignal<BTreeMap<String, GradeBadge>>,
     /// The new look at the locked colours (shading#90).
     pub reassess: RwSignal<ReassessView>,
+    /// A look at the colours after a change of scene is switched on; `None` = not said yet.
+    pub scene_look: RwSignal<Option<bool>>,
     /// The scene and whether it is live (shading#136); `None` = the service does not ask for the scene.
     pub venue: RwSignal<Option<VenueView>>,
     /// How the cards stand (shading#24), remembered per device.
@@ -136,6 +138,7 @@ impl Store {
             chart_for: RwSignal::new(None),
             grades: RwSignal::new(BTreeMap::new()),
             reassess: RwSignal::new(ReassessView::default()),
+            scene_look: RwSignal::new(None),
             venue: RwSignal::new(None),
             card_layout: RwSignal::new(CardLayout::default()),
             theme_mode: RwSignal::new(ThemeMode::default()),

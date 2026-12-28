@@ -1062,7 +1062,10 @@ goes onto one camera, all, or the cameras selected on the cards, each camera get
   answer = the last value, none yet = live. Without `[venue]` a camera is held in program, in preview,
   without a tally and at program 0. Do not bring back corrections of the colour while live, not for a red
   face in the shadow either (shading#129): that is the exposure's work (shading#130).
-- **The scene** (`[venue] scene_url`, shading#136) decides nothing yet: it is shown and recorded. Companion is asked
+- **The scene** (`[venue] scene_url`, shading#136) is shown and recorded, and with `sceneLook` on (off at first) its
+  change begins one "Prehodnotiť farby" by itself (`grade/scene_look.rs`). `tests/it/recordings_136.rs` plays the
+  recordings of 27.12.2026 through it as numbers: what a camera ALONE does. In SNV the three share one white, which one
+  camera's face does not move. A look that ends in `timeout` is nearer to the look, not in it. Companion is asked
   with `GET` only: a `POST` to `/api/custom-variable/<name>/value` sets the variable and the whole rig follows. `live`
   and the scene are asked apart, so that a slow scene never holds the lock up.
 - `grade/situation.rs` (the record, `bkshading-situation.jsonl`) only watches. What `ytfast` and `ytslow` mean nobody has said

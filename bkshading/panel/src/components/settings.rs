@@ -1,10 +1,12 @@
-//! The settings sheet (shading#98): the venue's default shutter. Opened from the header's gear.
+//! The settings sheet (shading#98): the venue's default shutter, and the look at the colours after a
+//! change of scene (shading#136). Opened from the header's gear.
 
 use leptos::html;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
 use crate::behave::settings::{choices, label, own_cameras_line, SHUTTER_HINT};
+use crate::components::grade::SceneLook;
 use crate::store::{settings_io, Store};
 
 #[component]
@@ -104,6 +106,7 @@ pub fn Settings() -> impl IntoView {
             >
                 {move || store.settings_note.get().map(|n| n.0).unwrap_or_default()}
             </p>
+            <SceneLook />
             <form method="dialog">
                 <button type="submit" data-role="settings-close">"Zavrieť"</button>
             </form>
