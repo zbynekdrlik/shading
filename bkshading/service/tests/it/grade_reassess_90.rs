@@ -194,6 +194,29 @@ async fn a_coloured_light_in_the_middle_of_it_stops_it() {
     assert_eq!(stage.written(), count);
 }
 
+/// shading#136: what a camera reads of a person the white light left. As honest skin it is far too strong,
+/// and a camera alone would turn its white by it.
+#[tokio::test]
+async fn a_face_the_white_light_left_ends_it_without_a_further_write() {
+    let mut stage = Stage::open(LIVE, (4000, 5200), 1.14).await;
+    let off = json!({ "mode": "off" });
+    let second = "/api/cameras/cam2/grade";
+    stage.rig.call("PUT", second, off).await;
+    stage.rig.skin = skin(131.0, 0.13);
+    stage.run(30).await;
+    reassess::press(&stage.rig.state, "test", stage.rig.now).unwrap();
+    stage.run(8).await;
+    let count = stage.written();
+    assert!(count > 0);
+    stage.rig.skin = SkinReading {
+        brightness: 0.21,
+        ..skin(117.0, 0.47)
+    };
+    stage.run(50).await;
+    assert_eq!(stage.written(), count);
+    assert_eq!(stage.reassess().await["state"], "coloured-light");
+}
+
 #[tokio::test]
 async fn one_press_takes_it_back_at_the_end_and_in_the_middle() {
     for seconds in [70, 14] {
