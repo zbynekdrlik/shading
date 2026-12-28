@@ -60,6 +60,9 @@ WITHOUT a camera or the real relay binary, so the E2E can drive the panel end-to
                          the real relay's absolute write does; a preset recall reads it back.
   * GET  /tally        -> shading#69: a strih tally service `/state` (`{"pgm", "pvw",
                          "obs_connected"}`), so a service's `[tally] url` can point here.
+  * GET  /variable/N   -> shading#136: Companion's custom variable N (`live`, `scena`) as plain text,
+                         so `[venue] live_url` and `scene_url` can point here; 500 when it is null.
+  * POST /__variable   -> sets them (`{"scena": "kazen"}`). Not touched by /__reset.
   * POST /__tally      -> sets that tally (`{"pgm": 1}` puts cam1 in program). Dropped by /__reset.
   * `color` (shading#83) -> absent until a test puts it in with /__state (an older relay sends
                          none). With `--apply-writes` a PUT's `color` parts land in it (`reset`
@@ -144,6 +147,7 @@ _apply_writes = False
 _apply_aperture = False
 TALLY = {"pgm": 0, "pvw": 0, "obs_connected": True}
 _tally = dict(TALLY)
+_variables = {"live": "0", "scena": ""}
 _bluetooth = False
 _ble_recorded = []
 # Two Pockets in range by default: a paired 4K (strong) and an unpaired 6K (weaker).
@@ -287,6 +291,13 @@ class Handler(BaseHTTPRequestHandler):
             if delay_ms:
                 time.sleep(delay_ms / 1000.0)
             self._json(200, snap)
+        elif self.path.startswith("/variable/"):
+            with _lock:
+                text = _variables.get(self.path.removeprefix("/variable/"))
+            self.send_response(500 if text is None else 200)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.end_headers()
+            self.wfile.write((text or "").encode())
         elif self.path == "/tally":
             with _lock:
                 self._json(200, dict(_tally))
@@ -491,6 +502,11 @@ class Handler(BaseHTTPRequestHandler):
                 if "bluetooth" in patch:
                     _ble_phase_at = None
                 self._json(200, _state)
+        elif self.path == "/__variable":
+            patch = self._body()
+            with _lock:
+                _variables.update(patch)
+                self._json(200, dict(_variables))
         elif self.path == "/__tally":
             length = int(self.headers.get("Content-Length", "0"))
             patch = json.loads(self.rfile.read(length).decode("utf-8"))  # loud on malformed JSON

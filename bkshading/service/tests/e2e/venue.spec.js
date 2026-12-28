@@ -1,0 +1,48 @@
+// @ts-check
+// shading#136: one line under the header says the scene and whether it is live, at a venue whose
+// Companion is asked for them (the instance of e2e-fresh-config.toml; its stub relay plays Companion).
+const { test, expect } = require("@playwright/test");
+const { consoleGate, neutraliseServiceWorker, waitForApp, PANEL } = require("./next-helpers");
+
+const SVC = "http://127.0.0.1:8787";
+const COMPANION = "http://127.0.0.1:8786";
+
+const line = (page) => page.locator('[data-role="venue"]');
+const says = (request, variables) => request.post(`${COMPANION}/__variable`, { data: variables });
+
+test.afterEach(({ request }) => says(request, { live: "0", scena: "" }));
+
+test("the panel says the scene and whether it is live, also an unknown one and none, console clean (shading#136)", async ({ page, request }, info) => {
+  const gate = consoleGate(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await neutraliseServiceWorker(page);
+  await says(request, { live: "1", scena: "kazen" });
+  await page.goto(`${SVC}/`);
+  await waitForApp(page);
+  await expect(line(page)).toHaveText("Scéna: kázeň · vysiela sa", { timeout: 10000 });
+  await page.screenshot({ path: info.outputPath("venue.png") });
+  const wide = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  expect(wide).toBeLessThanOrEqual(0);
+
+  await says(request, { live: "0", scena: "chvaly" });
+  await expect(line(page)).toHaveText("Scéna: chvály · nevysiela sa", { timeout: 10000 });
+  // A word the service does not know is shown as it is.
+  await says(request, { scena: "krst" });
+  await expect(line(page)).toHaveText("Scéna: krst · nevysiela sa", { timeout: 10000 });
+  await says(request, { scena: "" });
+  await expect(line(page)).toHaveText("Scéna: zatiaľ žiadna · nevysiela sa", { timeout: 10000 });
+  await says(request, { scena: null });
+  await expect(line(page)).toHaveText("Scéna: neznáma, Companion neodpovedá · nevysiela sa", { timeout: 10000 });
+  gate.assertClean();
+});
+
+test("without a scene address in the configuration there is no such line, console clean (shading#136)", async ({ page }) => {
+  const gate = consoleGate(page);
+  await neutraliseServiceWorker(page);
+  await page.goto(PANEL);
+  await waitForApp(page);
+  // The service has answered.
+  await page.waitForResponse((r) => r.url().endsWith("/api/grade") && r.ok());
+  await expect(line(page)).toBeHidden();
+  gate.assertClean();
+});
