@@ -98,6 +98,22 @@ pub mod params {
     pub const DISPLAY_LUT: Param = Param::new(1, 15);
     /// 1.16 ND filter stop, fixed16 `[stop 0.0..15.0, display mode]`.
     pub const ND_FILTER: Param = Param::new(1, 16);
+    /// 8.0 Lift, 8.1 Gamma, 8.2 Gain, 8.3 Offset (shading#83): fixed16 `[red, green, blue, luma]`.
+    pub const COLOR_LIFT: Param = Param::new(COLOR_GROUP, 0);
+    pub const COLOR_GAMMA: Param = Param::new(COLOR_GROUP, 1);
+    pub const COLOR_GAIN: Param = Param::new(COLOR_GROUP, 2);
+    pub const COLOR_OFFSET: Param = Param::new(COLOR_GROUP, 3);
+    /// 8.4 Contrast, fixed16 `[pivot, adjust]`: the pivot is the first one.
+    pub const COLOR_CONTRAST: Param = Param::new(COLOR_GROUP, 4);
+    /// 8.5 Luma mix, fixed16.
+    pub const COLOR_LUMA_MIX: Param = Param::new(COLOR_GROUP, 5);
+    /// 8.6 Colour adjust, fixed16 `[hue, saturation]`.
+    pub const COLOR_ADJUST: Param = Param::new(COLOR_GROUP, 6);
+    /// 10.0 Codec, int8 `[basic codec, variant]`, basic codec 0 CinemaDNG / 1 DNxHD / 2 ProRes /
+    /// 3 Blackmagic RAW. Read only.
+    pub const CODEC: Param = Param::new(10, 0);
+    /// The group of the colour corrector.
+    pub const COLOR_GROUP: u8 = 8;
 }
 
 /// Recording format (1.9) flag bits.

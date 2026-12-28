@@ -698,7 +698,7 @@ pub enum RawCodecRefusal {
     CameraKeptCodec,
     CameraNotAnswering,
     CameraOffline,
-    /// This camera has no corrector shading drives (Bluetooth), or its relay is too old.
+    /// The relay does not switch the codec over Bluetooth, or it is too old.
     NotSupported,
     /// The service cannot reach the relay.
     RelayUnreachable,

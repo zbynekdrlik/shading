@@ -167,7 +167,7 @@ fn same_value(wrote: &Value, got: &Value) -> bool {
 /// first's `from`, so the first's landing also resolves the second; for a step that only clears
 /// the end candidate (the next report or dump shows the true stop).
 pub(super) fn dump_due(s: &LinkState, now: Instant, t: &BleTiming) -> Option<&'static str> {
-    if !s.connected || s.refresh.is_some() || s.dump.is_some() || s.writing {
+    if !s.connected || s.refresh.is_some() || s.dump.is_some() || s.writing || s.writing_color {
         return None;
     }
     let since = |at: Option<Instant>| at.map(|a| now.saturating_duration_since(a));
@@ -178,11 +178,13 @@ pub(super) fn dump_due(s: &LinkState, now: Instant, t: &BleTiming) -> Option<&'s
     };
     let writes_quiet = since(s.last_write).is_none_or(|d| d >= t.after_write);
     // A write since the last request the camera has not reported at all (an early aperture report
-    // is a report: `settle_early_aperture` judges it, no reconnect needed).
-    let unreported = s
-        .pending
-        .values()
-        .any(|w| w.early.is_none() && s.last_request.is_none_or(|r| w.at >= r));
+    // is a report: `settle_early_aperture` judges it, no reconnect needed). A colour write asks for
+    // none (shading#83): the next exposure press would wait for it. The periodic one confirms it.
+    let unreported = s.pending.iter().any(|(p, w)| {
+        p.category != params::COLOR_GROUP
+            && w.early.is_none()
+            && s.last_request.is_none_or(|r| w.at >= r)
+    });
     if s.write_since_request
         && writes_quiet
         && unreported

@@ -43,7 +43,9 @@
 
 #[cfg(all(feature = "ble", target_os = "linux"))]
 pub mod bluez;
+mod color;
 mod judge;
+mod radio;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -52,6 +54,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
+use bkshading_proto::ble_color::ble_color;
 use bkshading_proto::ble_read::{
     ble_fnumber_grid, ble_fps_supported, ble_has_shading_state, ble_params_and_caps,
     plan_ble_writes, BleModel, BleWrite, BleWriteBasis,
@@ -66,7 +69,9 @@ use super::drift::{self, DriftTracker, Unsettled};
 use super::reads::wall_clock_ms;
 use super::ApplyOutcome;
 use super::{FocalKey, LensMemory};
+use color::ColorLane;
 use judge::dump_due;
+use radio::Radio;
 
 /// When the relay asks the camera for a fresh state dump (shading#45, live test comment
 /// 7701821769). The camera sends its whole state ONLY on a NEW connection (a re-subscribe on a live
@@ -253,6 +258,8 @@ struct LinkState {
     write_since_request: bool,
     /// A SET is writing: no reconnect starts under it.
     writing: bool,
+    /// The same for a colour write, which has its own lane (`ble/color.rs`).
+    writing_color: bool,
     /// Written values the camera has not reported since, per reported parameter.
     pending: BTreeMap<Param, Pending>,
     /// The lens's learned ends (and stops seen), per focal length; cleared with the link.
@@ -526,8 +533,11 @@ pub struct BleSession {
     timing: BleTiming,
     shared: Arc<Shared>,
     link: Mutex<Option<Arc<dyn BleLink>>>,
-    /// One write at a time.
+    /// One exposure write at a time.
     write_gate: Mutex<()>,
+    color: ColorLane,
+    /// Every packet to the camera goes through it.
+    radio: Radio,
     in_flight: AtomicBool,
     /// Bumped at the start and the end of every write, so a read can tell a write ran meanwhile.
     write_gen: AtomicU64,
@@ -550,6 +560,8 @@ impl BleSession {
             }),
             link: Mutex::new(None),
             write_gate: Mutex::new(()),
+            color: ColorLane::default(),
+            radio: Radio::default(),
             in_flight: AtomicBool::new(false),
             write_gen: AtomicU64::new(0),
             drift: Mutex::new(DriftTracker::default()),
@@ -623,6 +635,8 @@ impl BleSession {
         st.fps_supported = ble_fps_supported(&s.model);
         // shading#47: 1.15 Display LUT, as the camera last reported it.
         st.lut = bkshading_proto::ble_read::ble_lut(&s.model);
+        // shading#83: only what this camera reported of its corrector.
+        st.color = ble_color(&s.model);
         st
     }
 
@@ -715,13 +729,14 @@ impl BleSession {
         self.shared.changed.notify_all();
     }
 
-    /// Writes a SET over BLE — the entry point of `PUT /api/params`. One write at a time. The
+    /// Writes the exposure and white balance values of a SET over BLE ([`Self::submit`] is the entry
+    /// point, its colours go through their own lane). One write at a time. The
     /// camera does not echo a write, so the written values go into the model at once ("written,
     /// unconfirmed") and the answer does not wait for the camera; the next reconnect-dump confirms
     /// them, and a value the camera did not take then reads as an outside change from the written
     /// value. A SET that arrives while a reconnect is in progress waits for the link (bounded); one
     /// during a state dump writes at once, and the dump's reports of what it wrote are dropped.
-    pub fn submit(&self, req: &SetRequest) -> Result<ApplyOutcome> {
+    fn submit_params(&self, req: &SetRequest) -> Result<ApplyOutcome> {
         let _gate = lock(&self.write_gate);
         self.in_flight.store(true, Ordering::SeqCst);
         self.write_gen.fetch_add(1, Ordering::SeqCst);
@@ -740,8 +755,8 @@ impl BleSession {
     }
 
     /// Waits until the link is up (a reconnect in progress has no link to write to) and the camera
-    /// has reported a shading value, bounded by [`BleTiming::write_wait`], then marks the session
-    /// writing. A state dump in progress is NOT waited for (shading#45 line e): its reports of a
+    /// has reported a shading value, bounded by [`BleTiming::write_wait`]. The caller marks its lane
+    /// writing under the returned lock. A state dump in progress is NOT waited for (shading#45 line e): its reports of a
     /// value written meanwhile are dropped ([`LinkState::stale_dump_report`]).
     fn wait_for_link(
         &self,
@@ -784,14 +799,14 @@ impl BleSession {
                 "a SET waited for the Bluetooth reconnect"
             );
         }
-        s.writing = true;
         Ok(s)
     }
 
     fn write(&self, req: &SetRequest) -> Result<ApplyOutcome> {
         let link = lock(&self.link).clone().ok_or(BleLinkError::NotConnected)?;
         let (basis, grid, at_end) = {
-            let s = self.wait_for_link()?;
+            let mut s = self.wait_for_link()?;
+            s.writing = true;
             let grid = s.grid();
             let dir = req.aperture_step.unwrap_or(0).signum();
             let at = s.model.fnumber();
@@ -820,7 +835,7 @@ impl BleSession {
         for (i, w) in plan.iter().enumerate() {
             let packet = w.command().encode()?;
             let t0 = Instant::now();
-            if let Err(e) = link.write_control(&packet) {
+            if let Err(e) = self.radio.exposure(&*link, &packet) {
                 tracing::warn!(write = ?w, packet = %hex(&packet), error = %e, "Bluetooth write failed");
                 return Err(match e {
                     // Part of the SET went out: never "nothing written".

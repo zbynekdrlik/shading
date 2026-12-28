@@ -6,6 +6,8 @@
 //! of truth (the owner explicitly flagged the MVP's Python-vs-Kotlin duplicate-truth
 //! drift). Nothing here does process IO or networking:
 //!   - [`bluetooth`] — the Orange's Bluetooth controls: transport switch + web pairing (shading#45).
+//!   - [`ble_color`] — the colour corrector over Bluetooth LE: reports to state, a write to packets
+//!     (shading#83).
 //!   - [`ble_read`] — live state from the camera's Bluetooth LE notifications + BLE write planning
 //!     (shading#45).
 //!   - [`ccp`] — the Blackmagic Camera Control Protocol packet codec (BLE, shading#45).
@@ -26,6 +28,7 @@
 //!   - [`read`] — pure assembly of live state from the REST answers + pure write planning.
 //!   - [`wire`] — the serde JSON types exchanged between web panel, service, and relay.
 
+pub mod ble_color;
 pub mod ble_read;
 pub mod bluetooth;
 pub mod ccp;

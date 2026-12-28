@@ -28,7 +28,6 @@ use bkshading_proto::wire::{
 use crate::admin::BleAdmin;
 use crate::power::{RelayPower, RigInfo};
 use crate::transport::ble::{BleLinkError, BleSession};
-use crate::transport::color::without_color;
 use crate::transport::rest::{CameraOffline, RestError};
 use crate::transport::{ApplyOutcome, CameraSession};
 
@@ -80,7 +79,7 @@ impl Backend {
     pub fn submit(&self, req: &SetRequest) -> anyhow::Result<ApplyOutcome> {
         match self {
             Backend::Rest(s) => s.submit(req),
-            Backend::Ble(s) => without_color(req, |r| s.submit(r)),
+            Backend::Ble(s) => s.submit(req),
         }
     }
 

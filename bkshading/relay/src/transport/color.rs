@@ -19,8 +19,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use bkshading_proto::color::{
-    is_raw, raw_codec_for, ColorRefused, ColorResource, ColorSet, ColorState, RawCodecAnswer,
-    RawCodecRefusal, COLOR_KEY,
+    is_raw, raw_codec_for, ColorResource, ColorSet, ColorState, RawCodecAnswer, RawCodecRefusal,
+    COLOR_KEY,
 };
 use bkshading_proto::preset::write_is_empty;
 use bkshading_proto::rest::{self, Format, Record, SupportedFormats};
@@ -454,37 +454,6 @@ impl CameraSession {
             std::thread::sleep(CODEC_POLL);
         }
     }
-}
-
-/// A Bluetooth camera has no corrector shading writes yet (shading#83): its colour part of a SET is
-/// left out of the write and named, a colour-only SET is refused.
-pub fn without_color(
-    req: &SetRequest,
-    submit: impl FnOnce(&SetRequest) -> Result<ApplyOutcome>,
-) -> Result<ApplyOutcome> {
-    if req.color.is_none() {
-        return submit(req);
-    }
-    if let Some(color) = &req.color {
-        color.validate()?;
-    }
-    let params = SetRequest {
-        color: None,
-        ..req.clone()
-    };
-    if write_is_empty(&params) {
-        return Err(ColorRefused::NoCorrector.into());
-    }
-    Ok(match submit(&params)? {
-        ApplyOutcome::Applied { count, mut state } => {
-            state.not_applied.push(COLOR_KEY.into());
-            state
-                .not_applied_reason
-                .insert(COLOR_KEY.into(), NotAppliedReason::NotInChoices);
-            ApplyOutcome::Applied { count, state }
-        }
-        queued => queued,
-    })
 }
 
 const _: () = assert!(COLOR_READ_TIMEOUT.as_millis() < REST_TIMEOUT.as_millis());
