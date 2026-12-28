@@ -8,12 +8,15 @@
 //!
 //! Companion is only ever read, with `GET`: a `POST` to the same address sets the variable, and the whole
 //! rig follows it.
+//!
+//! The stage lights (shading#136) come the same way from BlinderKitten's read-only interface. They are
+//! shown and recorded and decide nothing.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use bkshading_proto::scene::{Scene, VenueView};
+use bkshading_proto::scene::{Lights, Scene, VenueView};
 use serde::Deserialize;
 
 use crate::power::ServicePower;
@@ -21,6 +24,8 @@ use crate::power::ServicePower;
 pub const POLL_INTERVAL: Duration = Duration::from_secs(1);
 /// Companion is on the same network: a slower answer is none.
 const POLL_TIMEOUT: Duration = Duration::from_millis(800);
+/// So much of an answer is read; the longest one, the lights', has a few KB.
+const MOST_BYTES: usize = 64 * 1024;
 
 /// The optional `[venue]` table.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -32,6 +37,9 @@ pub struct VenueConfig {
     /// Where it gives the scene. Absent or empty = nobody asks for it.
     #[serde(default)]
     pub scene_url: Option<String>,
+    /// Where BlinderKitten's read-only interface gives the stage lights. Absent or empty = nobody asks.
+    #[serde(default)]
+    pub lights_url: Option<String>,
 }
 
 fn address(url: &Option<String>) -> Option<&str> {
@@ -47,17 +55,22 @@ impl VenueConfig {
     pub fn scene_url(&self) -> Option<&str> {
         address(&self.scene_url)
     }
+
+    pub fn lights_url(&self) -> Option<&str> {
+        address(&self.lights_url)
+    }
 }
 
-/// A variable of Companion that [`follow`] asks for.
+/// A variable of Companion, or the lights, that [`follow`] asks for.
 pub trait Variable {
-    /// For the log: what is asked, and what counts without an answer.
+    /// For the log: who is asked, what is asked, and what counts without an answer.
+    const WHO: &'static str = "Companion";
     const ASKED: &'static str;
     const WITHOUT: &'static str;
 
     /// It has another value now, or one again.
     fn says(&self, text: &str);
-    /// Companion does not answer.
+    /// There is no answer.
     fn silent(&self) {}
     /// Nobody asks any more.
     fn forget(&self);
@@ -69,6 +82,7 @@ pub struct Venue {
     /// Companion said that nobody watches.
     quiet: Arc<AtomicBool>,
     pub scene: SceneNow,
+    pub lights: LightsNow,
 }
 
 impl Venue {
@@ -76,11 +90,12 @@ impl Venue {
         !self.quiet.load(Ordering::Relaxed)
     }
 
-    /// Both, as far as `config` has them asked for.
+    /// All of it, as far as `config` has them asked for.
     pub fn view(&self, config: &VenueConfig) -> VenueView {
         VenueView {
             scene: self.scene.get(),
             live: config.poll_url().map(|_| self.is_live()),
+            lights: config.lights_url().map(|_| self.lights.get()),
         }
     }
 }
@@ -133,17 +148,77 @@ impl Variable for SceneNow {
     }
 }
 
+/// The stage lights; empty = not known. Cheap to clone.
+#[derive(Clone, Default)]
+pub struct LightsNow(Arc<Mutex<Told>>);
+
+#[derive(Default)]
+struct Told {
+    lights: Lights,
+    /// What the log said last: known or not.
+    known: Option<bool>,
+}
+
+impl LightsNow {
+    fn lock(&self) -> MutexGuard<'_, Told> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn get(&self) -> Lights {
+        self.lock().lights.clone()
+    }
+}
+
+impl Variable for LightsNow {
+    const WHO: &'static str = "BlinderKitten";
+    const ASKED: &'static str = "for the lights";
+    const WITHOUT: &'static str = "the lights are not known";
+
+    /// Comes with every answer, because the time is in it.
+    fn says(&self, text: &str) {
+        let answer: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
+        let lights = Lights::of(&answer);
+        let known = lights.known();
+        let mut told = self.lock();
+        if told.known != Some(known) {
+            let problem = answer["problem"].as_str().unwrap_or_default();
+            let problem: String = problem.chars().take(80).collect();
+            tracing::info!(known, %problem, "venue: the lights");
+        }
+        *told = Told {
+            lights,
+            known: Some(known),
+        };
+    }
+
+    fn silent(&self) {
+        *self.lock() = Told::default();
+    }
+
+    fn forget(&self) {
+        self.silent();
+    }
+}
+
 /// Only a plain `0` says that the venue is not live.
 fn says_live(text: &str) -> bool {
     text.trim() != "0"
 }
 
 async fn read(client: &reqwest::Client, url: &str) -> reqwest::Result<String> {
-    let answer = client.get(url).send().await?.error_for_status()?;
-    answer.text().await
+    let mut answer = client.get(url).send().await?.error_for_status()?;
+    let mut read = Vec::new();
+    while let Some(chunk) = answer.chunk().await? {
+        read.extend_from_slice(&chunk);
+        if read.len() > MOST_BYTES {
+            read.truncate(MOST_BYTES);
+            break;
+        }
+    }
+    Ok(String::from_utf8_lossy(&read).into_owned())
 }
 
-/// Asks for what `config` names, each on its own: the scene never holds `live` up.
+/// Asks for what `config` names, each on its own: neither the scene nor the lights hold `live` up.
 pub fn start(config: &VenueConfig, venue: &Venue, power: &Arc<ServicePower>, interval: Duration) {
     match config.poll_url() {
         Some(url) => {
@@ -158,6 +233,15 @@ pub fn start(config: &VenueConfig, venue: &Venue, power: &Arc<ServicePower>, int
         }
         None => tracing::info!("venue: no [venue] scene_url in the config, the scene is not known"),
     }
+    match config.lights_url() {
+        Some(url) => {
+            let lights = venue.lights.clone();
+            tokio::spawn(follow(lights, url.into(), interval, power.clone()));
+        }
+        None => {
+            tracing::info!("venue: no [venue] lights_url in the config, the lights are not known")
+        }
+    }
 }
 
 /// Reads `variable` at `url` every `interval` as long as the service runs; nothing while it is switched
@@ -171,11 +255,11 @@ pub async fn follow<V: Variable>(
     let client = match reqwest::Client::builder().timeout(POLL_TIMEOUT).build() {
         Ok(client) => client,
         Err(e) => {
-            tracing::error!(error = %e, "venue: no HTTP client, Companion is not asked {}", V::ASKED);
+            tracing::error!(error = %e, "venue: no HTTP client, {} is not asked {}", V::WHO, V::ASKED);
             return;
         }
     };
-    tracing::info!(%url, "venue: asking Companion {}", V::ASKED);
+    tracing::info!(%url, "venue: asking {} {}", V::WHO, V::ASKED);
     let mut ticker = tokio::time::interval(interval);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut said: Option<String> = None;
@@ -191,7 +275,7 @@ pub async fn follow<V: Variable>(
         match read(&client, &url).await {
             Ok(text) => {
                 if !answers {
-                    tracing::info!(%url, "venue: Companion answers again");
+                    tracing::info!(%url, "venue: {} answers again", V::WHO);
                 }
                 answers = true;
                 if said.as_ref() != Some(&text) {
@@ -201,7 +285,7 @@ pub async fn follow<V: Variable>(
             }
             Err(e) => {
                 if answers {
-                    tracing::warn!(error = %e, "venue: no answer from Companion, {}", V::WITHOUT);
+                    tracing::warn!(error = %e, "venue: no answer from {}, {}", V::WHO, V::WITHOUT);
                     said = None;
                     variable.silent();
                 }

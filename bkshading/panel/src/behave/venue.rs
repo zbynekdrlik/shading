@@ -1,6 +1,6 @@
-//! The line that says the scene of the event and whether it is live (shading#136), pure.
+//! The lines that say the scene of the event, whether it is live, and the stage lights (shading#136), pure.
 
-use bkshading_proto::scene::VenueView;
+use bkshading_proto::scene::{VenueView, ZoneLight};
 
 pub const VENUE_TITLE: &str =
     "Scéna a vysielanie, ako ich hlási Companion. Farby sa podľa scény zatiaľ nemenia.";
@@ -39,6 +39,120 @@ pub fn venue_line(venue: Option<&VenueView>) -> String {
         None => "",
     };
     format!("Scéna: {scene}{live}")
+}
+
+pub const LIGHTS_TITLE: &str =
+    "Svetlá na pódiu, ako ich posiela ovládanie svetiel. Farby kamier sa podľa nich nemenia.";
+
+/// A light of fewer kelvin is a warm white.
+const WARM_KELVIN: u32 = 4_000;
+
+/// The colour in words, as "pozadie" takes them; `None` = no colour at all.
+pub fn colour_name(rgb: [f64; 3]) -> Option<&'static str> {
+    let [r, g, b] = rgb;
+    let most = r.max(g).max(b);
+    if most <= 0.0 {
+        return None;
+    }
+    let range = most - r.min(g).min(b);
+    let saturation = range / most;
+    if saturation < 0.15 {
+        return Some("biele");
+    }
+    // The colour circle in degrees: red 0, green 120, blue 240.
+    let hue = if most == r {
+        60.0 * (g - b) / range
+    } else if most == g {
+        60.0 * (b - r) / range + 120.0
+    } else {
+        60.0 * (r - g) / range + 240.0
+    };
+    let hue = hue.rem_euclid(360.0);
+    let name = match hue {
+        15.0..65.0 if saturation < 0.55 => "teplé biele",
+        _ if saturation < 0.3 => "biele",
+        15.0..45.0 => "oranžové",
+        45.0..70.0 => "žlté",
+        70.0..160.0 => "zelené",
+        160.0..200.0 => "tyrkysové",
+        200.0..255.0 => "modré",
+        255.0..295.0 => "fialové",
+        295.0..345.0 => "ružové",
+        // A pale red.
+        _ if saturation < 0.6 => "ružové",
+        _ => "červené",
+    };
+    Some(name)
+}
+
+/// The colour of a lit zone; `None` = nobody knows it.
+fn colour_of(zone: &ZoneLight) -> Option<&'static str> {
+    match (zone.colour, zone.kelvin) {
+        (Some(rgb), _) => colour_name(rgb),
+        (None, Some(kelvin)) if kelvin < WARM_KELVIN => Some("teplé biele"),
+        (None, Some(_)) => Some("biele"),
+        (None, None) => None,
+    }
+}
+
+/// `pastor 70 %, bliká`; `dark` = the word for one whose light is off.
+fn person(name: &str, dark: &str, zone: &ZoneLight) -> String {
+    let percent = (zone.strength * 100.0).round();
+    match (zone.is_lit(), zone.flashing) {
+        (true, false) => format!("{name} {percent} %"),
+        (true, true) => format!("{name} {percent} %, bliká"),
+        // Short flashes have a dark mean.
+        (false, true) => format!("{name} bliká"),
+        (false, false) => format!("{name} {dark}"),
+    }
+}
+
+/// `pozadie modré a červené, bliká`, of all the zones behind the people.
+fn background(zones: &[&ZoneLight]) -> String {
+    let mut words: Vec<&str> = Vec::new();
+    let lit = || zones.iter().filter(|z| z.is_lit());
+    for word in lit().filter_map(|z| colour_of(z)) {
+        if !words.contains(&word) {
+            words.push(word);
+        }
+    }
+    if words.is_empty() && lit().next().is_some() {
+        words.push("svieti");
+    }
+    let flashing = zones.iter().any(|z| z.flashing);
+    match (words.is_empty(), flashing) {
+        (true, true) => "pozadie bliká".into(),
+        (true, false) => "pozadie zhasnuté".into(),
+        (false, true) => format!("pozadie {}, bliká", words.join(" a ")),
+        (false, false) => format!("pozadie {}", words.join(" a ")),
+    }
+}
+
+/// `Svetlá: pastor 70 % · chváliči zhasnutí · pozadie modré`; empty at a venue whose lights are not
+/// asked for.
+pub fn lights_line(venue: Option<&VenueView>) -> String {
+    let Some(lights) = venue.and_then(|v| v.lights.as_ref()) else {
+        return String::new();
+    };
+    if !lights.known() {
+        return "Svetlá: neznáme, ovládanie svetiel neodpovedá".into();
+    }
+    let mut parts = Vec::new();
+    if let Some(zone) = &lights.pastor {
+        parts.push(person("pastor", "zhasnutý", zone));
+    }
+    if let Some(zone) = &lights.worship {
+        parts.push(person("chváliči", "zhasnutí", zone));
+    }
+    let behind = [&lights.background_bars, &lights.background_pars];
+    let behind: Vec<&ZoneLight> = behind.into_iter().flatten().collect();
+    if !behind.is_empty() {
+        parts.push(background(&behind));
+    }
+    if parts.is_empty() {
+        parts.push("neznáme".into());
+    }
+    format!("Svetlá: {}", parts.join(" · "))
 }
 
 #[cfg(test)]
@@ -137,12 +251,14 @@ mod tests {
             ..Lights::default()
         };
         let line = "Svetlá: pastor 70 % · chváliči zhasnutí · pozadie modré";
-        assert_eq!(lit(lights), line);
+        assert_eq!(lit(lights.clone()), line);
         // Dark ones have no colour, two others have both.
         lights.background_pars = zone(0.04, Some([1.0, 0.0, 0.0]));
-        assert_eq!(lit(lights), line);
+        assert_eq!(lit(lights.clone()), line);
         lights.background_pars = zone(0.3, Some([1.0, 0.0, 0.0]));
-        assert!(lit(lights).ends_with(" · pozadie modré a červené"));
+        assert!(lit(lights.clone()).ends_with(" · pozadie modré a červené"));
+        lights.background_pars = zone(0.3, None);
+        assert_eq!(lit(lights.clone()), line, "one colour is known");
         lights.background_bars = zone(0.0, blue);
         lights.background_pars = None;
         lights.worship = None;

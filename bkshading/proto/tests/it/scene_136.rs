@@ -42,6 +42,7 @@ fn on_the_wire_it_is_the_word_and_its_kind_and_a_newer_kind_is_other() {
     let view = VenueView {
         scene: Some(Scene::of("kazen")),
         live: Some(true),
+        lights: None,
     };
     let wire = json!({ "scene": { "word": "kazen", "kind": "speech" }, "live": true });
     assert_eq!(serde_json::to_value(&view).unwrap(), wire);

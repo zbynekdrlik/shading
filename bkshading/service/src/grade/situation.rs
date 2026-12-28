@@ -1,11 +1,11 @@
-//! The record of the situation (shading#136): what the scene was, whether it was live, what the grader
-//! saw on each camera, what it decided and what was written. An event can be looked through with it
-//! afterwards, and played back through a new version.
+//! The record of the situation (shading#136): what the scene was, whether it was live, how the stage was
+//! lit, what the grader saw on each camera, what it decided and what was written. An event can be looked
+//! through with it afterwards, and played back through a new version.
 //!
 //! `bkshading-situation.jsonl` beside the grader's file: a line at a change of the scene, of live, of
-//! the switcher or of a camera's status, at a decision and a write, and every [`EVERY_MS`] for a camera
-//! with a face. Numbers and words of its own only, no picture, not the name somebody gave a look; but the
-//! scene's word is Companion's.
+//! the lights, of the switcher or of a camera's status, at a decision and a write, and every
+//! [`EVERY_MS`] for a camera with a face. Numbers and words of its own only, no picture, not the name
+//! somebody gave a look; but the scene's word is Companion's.
 //!
 //! It only watches: nothing here gives the grader anything. The lines go through a bounded queue to a
 //! thread that writes them; when the disk is slower than that, lines are lost and the grader goes on.
@@ -34,14 +34,17 @@ use crate::skin::watch::View;
 
 /// Beside the grader's file.
 pub const DEFAULT_SITUATION_FILE: &str = "bkshading-situation.jsonl";
-/// About six hours of five cameras with a face, at 1.4 KB a line; as much again is in the old file.
+/// About four hours of five cameras with a face, at 1.8 KB a line, while the lights change every second;
+/// as much again is in the old file.
 const MOST_BYTES: u64 = 32 * 1024 * 1024;
 /// The lines that wait for the disk.
 const QUEUE: usize = 256;
 /// A camera with a face has a line at least this often.
 const EVERY_MS: u64 = 5_000;
-/// How often the scene, live and the switcher are looked at.
+/// How often the scene, live, the lights and the switcher are looked at.
 const LOOK: Duration = Duration::from_millis(300);
+/// Between two lines for the lights alone.
+const LIGHTS_MS: u64 = 1_000;
 
 /// Why there is a line.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -152,6 +155,8 @@ struct Said {
 #[derive(Default)]
 struct Last {
     place: Option<Place>,
+    /// When a line said a change of the lights.
+    lights_ms: u64,
     cameras: HashMap<String, (Said, u64)>,
     /// The lines the queue had no room for, one after the other.
     lost: u64,
@@ -265,7 +270,7 @@ pub fn append(path: &Path, line: &str, most: u64) -> std::io::Result<()> {
     file.write_all(format!("{lead}{line}\n").as_bytes())
 }
 
-/// Looks at the scene, live and the switcher as long as the service runs.
+/// Looks at the scene, live, the lights and the switcher as long as the service runs.
 pub fn start(state: &AppState) {
     if state.grade.situation.lines.is_none() {
         return;
@@ -299,6 +304,15 @@ pub fn look(state: &AppState, now: u64) {
                 ("tally", was.tally != place.tally),
             ];
             on.extend(changed.iter().filter(|c| c.1).map(|c| On::Word(c.0)));
+            // Against the last line, so that a slow change is one too.
+            let lights = match (&was.venue.lights, &place.venue.lights) {
+                (Some(was), Some(lights)) => was.differs(lights),
+                _ => false,
+            };
+            let due = !on.is_empty() || now.abs_diff(last.lights_ms) >= LIGHTS_MS;
+            if lights && due {
+                on.push(On::Word("lights"));
+            }
         }
     }
     if on.is_empty() {
@@ -313,6 +327,9 @@ pub fn look(state: &AppState, now: u64) {
     };
     // One that was lost is tried again.
     if record.give(&mut last, &line) {
+        if on.contains(&On::Word("lights")) {
+            last.lights_ms = now;
+        }
         last.place = Some(place);
     }
 }
