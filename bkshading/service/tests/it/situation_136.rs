@@ -150,6 +150,7 @@ async fn every_change_and_every_write_is_a_line_and_a_face_one_every_five_second
     );
     assert_eq!(seen["values"]["iso"], 800.0);
     assert_eq!(seen["scope"], "all");
+    assert_eq!(seen["faces"], "own");
     for part in ["skin", "target", "picture"] {
         assert!(seen[part].is_object(), "{part}: {seen}");
     }
@@ -194,8 +195,8 @@ async fn a_line_has_nothing_but_the_known_keys() {
     assert!(all.iter().any(|l| on(l, "hand")));
     let known = [
         "atMs", "on", "scene", "live", "tally", "version", "camera", "onAir", "preview", "mode",
-        "strength", "status", "scope", "advice", "ride", "values", "skin", "target", "picture",
-        "changes",
+        "strength", "status", "scope", "advice", "ride", "values", "faces", "skin", "target",
+        "picture", "changes",
     ];
     for line in &all {
         for key in line.as_object().unwrap().keys() {

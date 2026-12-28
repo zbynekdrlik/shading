@@ -21,7 +21,7 @@ use bkshading_proto::grade::{
     GradeAdvice, GradeChange, GradeEvent, GradeMode, GradeStatus, Picture, RideState,
 };
 use bkshading_proto::scene::VenueView;
-use bkshading_proto::skin::SkinReading;
+use bkshading_proto::skin::{FaceSource, SkinReading};
 use serde::Serialize;
 
 use super::control::{aim, Decision, Input, Scope};
@@ -117,6 +117,9 @@ struct Camera<'a> {
     ride: Option<RideState>,
     /// The exposure, the white balance and the corrector, as the grader read them: from before its step.
     values: Option<Values>,
+    /// Who found the face of the last measurement (shading#137).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    faces: Option<FaceSource>,
     #[serde(skip_serializing_if = "Option::is_none")]
     skin: Option<SkinReading>,
     /// The skin it steers to.
@@ -373,6 +376,7 @@ pub(super) fn saw(
         advice: decided.and_then(|(_, d)| d.advice),
         ride: ride_state(state, id, settings),
         values,
+        faces: state.previews.skin().source(id, now),
         skin,
         target: decided.map(|(input, _)| SkinReading {
             color: aim(input),
