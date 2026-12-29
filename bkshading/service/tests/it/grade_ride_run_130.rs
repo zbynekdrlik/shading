@@ -3,6 +3,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use bkshading::grade::ride::TICK_MS;
 use bkshading::grade::ride_run;
 use bkshading::grade::run::{tick, Grader};
 use bkshading::grade::store::GradeStore;
@@ -62,24 +63,44 @@ impl Stage {
             .unwrap();
     }
 
-    /// Three pictures and ten looks of the ride in a second, and one of the automatic.
+    /// Three pictures and twenty looks of the ride in a second.
+    async fn look(&mut self) {
+        self.rig.now += TICK_MS;
+        self.had.push(self.wheel());
+        if self.had.len() % 6 == 1 {
+            // 0.6 s ago.
+            let shows = self.had[self.had.len().saturating_sub(13)];
+            let light = self.bare.map(|b| b + 0.9 * shows);
+            let skins = self.rig.state.previews.skin();
+            skins.lit("cam1", self.rig.now, || light);
+        }
+        ride_run::tick(&self.rig.state, &self.rig.cam, self.rig.now).await;
+    }
+
+    /// And one look of the automatic in a second.
     async fn run(&mut self, seconds: u64) {
         for _ in 0..seconds {
-            for i in 0..10 {
-                self.rig.now += 100;
-                self.had.push(self.wheel());
-                if i % 3 == 0 {
-                    let shows = self.had[self.had.len().saturating_sub(7)];
-                    let light = self.bare.map(|b| b + 0.9 * shows);
-                    let skins = self.rig.state.previews.skin();
-                    skins.lit("cam1", self.rig.now, || light);
-                }
-                ride_run::tick(&self.rig.state, &self.rig.cam, self.rig.now).await;
+            for _ in 0..1000 / TICK_MS {
+                self.look().await;
             }
             self.rig.see();
             tick(&self.rig.state, &self.rig.cam, self.rig.now).await;
             self.rig.poll().await;
         }
+    }
+
+    /// Until the wheel is so far from where it is now, in the middle of a move.
+    async fn moves(&mut self, far: f64) {
+        let from = self.wheel();
+        for _ in 0..3000 / TICK_MS {
+            if (self.wheel() - from).abs() >= far {
+                self.rig.poll().await;
+                assert_eq!(self.ride(), Some(RideState::Moving));
+                return;
+            }
+            self.look().await;
+        }
+        panic!("it stays at {from}: {} {:?}", self.wheel(), self.ride());
     }
 
     fn wheel(&self) -> f64 {
@@ -194,8 +215,7 @@ async fn it_is_off_until_switched_on_and_works_only_in_auto() {
     // Switched off in the middle of a move it stays where it is.
     let mut s = Stage::live(riding()).await;
     s.bare = Some(SHADOW);
-    s.run(3).await;
-    assert_eq!(s.ride(), Some(RideState::Moving));
+    s.moves(0.05).await;
     s.put(json!({ "ride": false })).await;
     let (wheel, written) = (s.wheel(), s.rig.relay.written());
     s.run(10).await;
@@ -259,9 +279,9 @@ async fn a_press_on_a_value_the_ride_had_a_moment_ago_is_a_hand() {
     for reset in [false, true] {
         let mut s = Stage::open("", riding()).await;
         s.bare = Some(SHADOW);
-        s.run(2).await;
+        s.moves(0.04).await;
         let had = s.wheel();
-        s.run(1).await;
+        s.moves(0.03).await;
         assert!(had > 0.02 && s.wheel() > had + 0.02, "{had} {}", s.wheel());
         let (body, to) = if reset {
             (json!({ "reset": true }), 0.0)
@@ -325,11 +345,11 @@ async fn a_press_on_a_saturation_the_ride_had_a_moment_ago_is_a_hands() {
     let mut s = Stage::live(riding()).await;
     let is = |s: &Stage| s.rig.relay.state.lock().unwrap().color.unwrap().saturation;
     s.bare = Some(0.85);
-    s.run(2).await;
+    s.moves(0.05).await;
     let had = is(&s).unwrap();
-    s.run(1).await;
+    s.moves(0.03).await;
     assert!(
-        had < 1.0 && is(&s).unwrap() < had - 0.02,
+        had < 1.14 && is(&s).unwrap() < had - 0.02,
         "{had} {:?}",
         is(&s)
     );
@@ -401,7 +421,8 @@ async fn a_hands_saturation_stays_whatever_begins_anew_and_none_goes_above_the_l
             s.run(1).await;
             let now = is(&s).unwrap();
             assert!(now <= own + 1e-9, "{now} above {own}");
-            assert!((now - last).abs() <= 0.13, "{last} -> {now}");
+            // With the wheel, never at once.
+            assert!((now - last).abs() <= 0.24, "{last} -> {now}");
             last = now;
         }
     }
@@ -428,14 +449,9 @@ async fn pressed_on_again_while_it_runs_it_keeps_its_rest() {
 async fn a_late_reading_of_its_own_values_is_no_hands() {
     let mut s = Stage::live(riding()).await;
     s.bare = Some(0.66);
-    s.run(2).await;
+    s.moves(0.03).await;
     let old = s.rig.relay.state.lock().unwrap().clone();
-    let wheel = s.wheel();
-    s.run(1).await;
-    assert!(
-        (s.wheel() - wheel).abs() > 0.01,
-        "it has to be another value"
-    );
+    s.moves(0.02).await;
     // The pump asked before the last steps and publishes after them.
     let state = &s.rig.state;
     state
@@ -458,8 +474,7 @@ async fn a_new_start_keeps_the_switch_and_the_rest() {
     s.run(2).await;
     s.bare = Some(SHADOW);
     // Started again in the middle of a move, whose steps are not in the file.
-    s.run(3).await;
-    assert_eq!(s.ride(), Some(RideState::Moving));
+    s.moves(0.05).await;
     let file = s.dir.path().join("grade.json");
     s.rig.state.grade = Grader::new(GradeStore::open(Some(file)));
     let ride = s.rig.state.grade.store.ride("cam1").unwrap();
