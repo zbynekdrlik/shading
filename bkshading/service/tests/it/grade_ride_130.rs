@@ -18,7 +18,7 @@ const REST: f64 = 0.08;
 const SHADOW: f64 = 0.29;
 const PULPIT: f64 = 0.19;
 /// The largest step in the camera's precision of 0.001.
-const MOST_STEP: f64 = 0.006;
+const MOST_STEP: f64 = 0.010;
 
 /// What stands before the camera at one moment.
 #[derive(Clone, Copy)]
@@ -202,8 +202,8 @@ impl Rig {
             .collect();
         for (i, w) in speeds.windows(2).enumerate() {
             let harder = w[1].abs() > w[0].abs() || w[0] * w[1] < 0.0;
-            // 0.0009, and what the camera's precision makes of it.
-            let most = 0.0026;
+            // 0.0023, and what the camera's precision makes of it.
+            let most = 0.0043;
             assert!(!harder || (w[1] - w[0]).abs() <= most, "{i}: {w:?}");
         }
     }
@@ -257,8 +257,26 @@ impl Rig {
     }
 }
 
+/// The owner, 29.12.2026: too slow into the light and into the dark (it took about 3 s on cam5).
 #[test]
-fn light_to_shadow_is_noticed_in_about_1_s_and_followed_within_4_s_and_back_again() {
+fn a_quick_walk_into_the_light_or_the_dark_is_right_within_a_second_and_a_half() {
+    for (from, to) in [(goal(), SHADOW), (0.42, 0.70), (goal(), 0.72)] {
+        let mut rig = Rig::new(REST);
+        rig.run(25.0, |t| face(from_to(from, to, 10.0, 0.7, t)));
+        let end = rig.lines.last().unwrap().seen.unwrap();
+        let off = |l: &&Line| (l.seen.unwrap() - end).abs() > 0.04;
+        let last = rig.lines.iter().rev().find(off).unwrap().t;
+        println!(
+            "{from:.2} -> {to:.2}: right {:.1} s after the walk",
+            last - 10.7
+        );
+        assert!(last - 10.7 <= 1.6, "{from} -> {to}: {last}");
+        rig.assert_smooth(REST);
+    }
+}
+
+#[test]
+fn light_to_shadow_is_made_good_within_2_s_and_back_again() {
     let mut rig = Rig::new(REST);
     let walk = |t| {
         if t < 20.0 {
@@ -275,7 +293,7 @@ fn light_to_shadow_is_noticed_in_about_1_s_and_followed_within_4_s_and_back_agai
     rig.print("light to shadow at 10 s, back at 20 s");
     println!("up: began {began:.1}, took {took:.1}");
     assert!((10.0..=11.5).contains(&began), "{began}");
-    assert!((1.5..=4.0).contains(&took), "{took}");
+    assert!((0.8..=2.5).contains(&took), "{took}");
     let back = rig.first_after(20.0).unwrap();
     println!("back: began {back:.1}");
     assert!(back <= 22.0, "{back}");
