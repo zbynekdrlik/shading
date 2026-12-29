@@ -333,10 +333,11 @@ async fn write(state: &AppState, cam: &CameraConfig, has: &Values, step: Step, n
         }
         // A slow relay gets fewer steps, so there is a turn for the others too.
         r.next_ms = done
-            + if taken {
-                took_ms.min(RETRY_MS)
-            } else {
-                RETRY_MS
+            + match taken {
+                // It leaves time enough between two looks.
+                true if took_ms < TICK_MS => 0,
+                true => took_ms.min(RETRY_MS),
+                false => RETRY_MS,
             };
     });
 }
