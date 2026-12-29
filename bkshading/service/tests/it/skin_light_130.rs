@@ -1,9 +1,12 @@
 //! shading#130: the light on a face, read around its last box, on drawn pictures (no picture of a
 //! person is in this repository but the free portraits of `skin_pictures`).
 
+use crate::skin_pictures::{bluford, collage, collins, lit};
+
 use bkshading::preview::frame::RawFrame;
 use bkshading::skin::detector::Face;
 use bkshading::skin::measure::{face_light, read_skin};
+use bkshading::skin::watch::{SkinWatch, EVERY_MS};
 
 const W: u32 = 640;
 const H: u32 = 360;
@@ -110,4 +113,63 @@ fn without_skin_there_is_nothing_to_go_by() {
 #[test]
 fn a_burnt_face_is_a_very_bright_one() {
     assert_eq!(face_light(&head(0.95, SKIN, 1), &at(0.0, 0.0)), Some(0.90));
+}
+
+/// The light in every picture, one each 300 ms; the skin is measured, so the square set, only in the
+/// first and in one 900 ms later.
+fn lights(pictures: &[RawFrame]) -> Vec<Option<f64>> {
+    const T0: u64 = 1_000_000;
+    let watch = SkinWatch::default();
+    watch.ask("cam5", None, T0);
+    watch.lights("cam5", T0);
+    let times = (0..).map(|i| T0 + i * EVERY_MS / 3);
+    for (now, picture) in times.zip(pictures) {
+        watch.look("cam5", picture, now);
+    }
+    let read = watch.lights("cam5", T0 + EVERY_MS);
+    read.into_iter().map(|(_, light, _)| light).collect()
+}
+
+/// A dim warm cloth of the size of a portrait.
+fn jacket() -> RawFrame {
+    let color = SKIN.map(|c| (c * 0.28 * 255.0) as u8);
+    RawFrame::new(320, 180, color.repeat(320 * 180))
+}
+
+/// cam5, 29.12.2026: a person stepped aside, the last square was a second old and only the jacket was
+/// left in it, and the picture got brighter for a face that was as bright as before.
+#[test]
+fn a_quick_step_aside_reads_the_face_and_not_what_is_in_its_old_place() {
+    let (person, jacket) = (bluford(), jacket());
+    let before = collage(960, 540, &[(&person, 160, 180)]);
+    let after = collage(960, 540, &[(&jacket, 160, 180), (&person, 480, 180)]);
+    let read = lights(&[before, after.clone(), after]);
+    let first = read[0].expect("a face");
+    for light in &read[1..] {
+        assert!((light.unwrap() - first).abs() < 0.03, "{read:?}");
+    }
+}
+
+#[test]
+fn of_two_people_the_followed_one_is_read_wherever_they_step() {
+    let (person, other) = (bluford(), lit(&collins(), [0.5; 3]));
+    let both = |x: u32| collage(960, 540, &[(&person, x, 0), (&other, 640, 330)]);
+    let read = lights(&[both(0), both(60), both(120)]);
+    let first = read[0].expect("a face");
+    for light in &read[1..] {
+        assert!((light.unwrap() - first).abs() < 0.03, "{read:?}");
+    }
+}
+
+/// The head is turned away: no detector finds it, and the skin around its last place still tells.
+#[test]
+fn without_a_face_in_the_picture_the_last_place_counts() {
+    let person = bluford();
+    let before = collage(960, 540, &[(&person, 160, 180)]);
+    let turned = collage(960, 540, &[(&jacket(), 160, 180)]);
+    let read = lights(&[before, turned]);
+    assert!(
+        (read[1].expect("the cloth") - 0.28).abs() < 0.03,
+        "{read:?}"
+    );
 }
