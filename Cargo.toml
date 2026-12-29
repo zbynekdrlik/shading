@@ -14,3 +14,14 @@ version = "1.9.3"
 lto = true
 codegen-units = 1
 strip = true
+
+# Without optimization the face detector is too slow for the exposure ride: the browser tests, which run
+# a dev build, ran out of readings (shading#130). Only its arithmetic; the rest stays quick to build.
+[profile.dev.package.tract-linalg]
+opt-level = 3
+[profile.dev.package.tract-core]
+opt-level = 3
+[profile.dev.package.tract-data]
+opt-level = 3
+[profile.dev.package.ndarray]
+opt-level = 3

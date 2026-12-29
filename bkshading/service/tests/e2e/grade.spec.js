@@ -359,14 +359,23 @@ test("the brightness of the face follows by itself also in program, a hand on th
     last = c.gamma.luma;
   }
 
-  // Somebody turns the wheel at the camera, when no step is under way: one would write over it.
-  await expect(says).not.toContainText("dolaďujem", { timeout: 20000 });
+  // Somebody turns the wheel at the camera, when no step is under way: one would write over it. "Not
+  // moving" is not enough: when the readings run short it holds half way and goes on with the next
+  // ones. The service itself is asked, because the page is up to a second late.
+  await expect
+    .poll(async () => (await (await request.get(`${SVC}/api/cameras/cam1/grade`)).json()).ride, { timeout: 40000, intervals: [100] })
+    .toMatch(/^(steady|iso-up)$/);
   const now = await color(request, "cam1");
+  // The picture stays as it is: the service reads the camera every 2 s, and would see the darker face
+  // before the wheel and ride against the hand.
+  const still = 0.5 * (1 + (0.9 / 0.5) * now.gamma.luma);
+  Object.assign(light, { wheel: false, cam1: [still, still, still] });
   await request.post(`${STUBS.cam1}/__state`, { data: { color: { ...now, gamma: { ...now.gamma, luma: -0.03 } } } });
   await expect(says).toContainText("Jas niekto nastavil ručne", { timeout: 15000 });
   await expect(ride).toHaveAttribute("aria-pressed", "false");
   await page.waitForTimeout(3000);
   expect(await wheelNow()).toBe(-0.03);
+  Object.assign(light, { wheel: true, cam1: [0.5, 0.5, 0.5] });
   await ride.click();
   await expect(ride).toHaveAttribute("aria-pressed", "true");
   await expect.poll(wheelNow, { timeout: 20000 }).toBeGreaterThan(0);
