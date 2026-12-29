@@ -345,7 +345,6 @@ dependencies = [
  "jpeg-encoder",
  "libc",
  "libloading",
- "mime_guess",
  "rcgen",
  "reqwest",
  "ring",
@@ -363,6 +362,7 @@ dependencies = [
  "tracing-subscriber",
  "tract-onnx",
  "wstack-https",
+ "wstack-page",
  "wstack-view",
 ]
 
@@ -4770,6 +4770,14 @@ dependencies = [
  "tracing",
  "windows",
  "x509-parser",
+]
+
+[[package]]
+name = "wstack-page"
+version = "0.23.0"
+source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.23.0#aad5763848838c3a0702122596b71645ee13b6ff"
+dependencies = [
+ "axum",
 ]
 
 [[package]]

@@ -44,8 +44,8 @@
             @keyframes shell-spin { to { transform: rotate(360deg); } }
         </style>
         <h1>Shading</h1>
-        <div class="shell-spinner"></div>
-        <div class="shell-error" id="shell-error" data-testid="load-error" hidden>
+        <div class="shell-spinner" id="loading"></div>
+        <div class="shell-error" id="failed" data-testid="load-error" hidden>
             <p>Panel sa nenačítal.<br />Skontroluj, či je toto zariadenie v sieti strižne.</p>
             <button type="button" id="shell-retry">Skúsiť znova</button>
         </div>
@@ -75,13 +75,6 @@
             console.log("[pwa] service worker not registered: " + error);
         });
     })();
-    // The panel's code did not arrive (the loader in Trunk.toml calls this): say so and offer a
-    // reload instead of spinning forever. A log line, not an error: the page shows the failure.
-    window.shadingLoadFailed = function (error) {
-        console.log("[load] the panel did not load: " + error);
-        document.querySelector("#app-shell .shell-spinner").hidden = true;
-        document.getElementById("shell-error").hidden = false;
-    };
     document.getElementById("shell-retry").addEventListener("click", function () {
         location.reload();
     });

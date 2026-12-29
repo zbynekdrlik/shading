@@ -77,9 +77,10 @@ jobs:
           test -f "$d/manifest.webmanifest"
           test -f "$d/icons/icon-192.png"
           test -f "$d/icons/icon-512.png"
-          # fohmixer's guarded loader, not Trunk's default `await init(...)`.
-          grep -q 'WebAssembly.compileStreaming' "$d/index.html"
-          grep -q 'shadingLoadFailed' "$d/index.html"
+          # wstack-page's loader (shading#144), not Trunk's default `await init(...)`, and what it shows.
+          grep -q 'src="/wstack-load.js"' "$d/index.html"
+          grep -q 'id="loading"' "$d/index.html"
+          grep -q 'id="failed"' "$d/index.html"
           if grep -qE '\{(base|js|wasm)\}' "$d/index.html"; then
             echo "::error::dist/index.html has an unfilled loader placeholder"; exit 1
           fi

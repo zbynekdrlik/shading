@@ -4,33 +4,12 @@ target = "index.html"
 dist = "dist"
 # The panel is the service's main web at / (shading#16's switch, v0.2.10; /next/ redirects here).
 public_url = "/"
-# fohmixer's guarded loader (copied from fohmixer-ui @ b65cf52, which took it from iemmixer), in
-# place of Trunk's default (`await init(...)` at module top level, which turns a failed download
-# into an uncaught error and leaves the shell spinning). Getting the code — the bindings, and the
-# WASM module, compiled while it streams in — is caught: when it fails (the WiFi dropped, the page
-# was left before the module arrived) the shell says so and offers a reload (`shadingLoadFailed`
-# in index.html). Starting the app is not caught: a panic in `main` stays a loud error. Trunk fills
-# in {base}, {js} and {wasm} by plain replacement, so no other brace pair may spell one of them.
-# CI checks the built index.html for this loader (panel job).
+# The loader of wstack-page (shading#144), which the service gives with the page: it shows `failed`
+# of index.html in place of `loading` when the program does not come or cannot start. `trunk serve`
+# has no such file; look at the page through the service. CI checks the built index.html for it.
 pattern_script = '''
-<script type="module">
-let app;
-let wasmModule;
-try {
-    app = await import("{base}{js}");
-    const response = fetch("{base}{wasm}");
-    wasmModule = typeof WebAssembly.compileStreaming === "function"
-        ? await WebAssembly.compileStreaming(response)
-        : await WebAssembly.compile(await (await response).arrayBuffer());
-} catch (error) {
-    window.shadingLoadFailed(error);
-}
-if (wasmModule) {
-    const wasm = await app.default({ module_or_path: wasmModule });
-    window.wasmBindings = app;
-    dispatchEvent(new CustomEvent("TrunkApplicationStarted", { detail: { wasm: wasm } }));
-}
-</script>
+<script type="module" src="{base}wstack-load.js" data-js="{base}{js}" data-wasm="{base}{wasm}"
+  onerror="document.getElementById('loading').hidden = true; document.getElementById('failed').hidden = false"></script>
 '''
 # The bindings only: Trunk's default also preloads the WASM module (`as="fetch"`); WebKit (an iPad)
 # never matches that preload to the loader's fetch and warns that it was preloaded for nothing.

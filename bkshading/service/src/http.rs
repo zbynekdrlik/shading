@@ -1,17 +1,18 @@
 //! The service web panel + JSON API.
 //!
 //! Serves the responsive 4+4 shading panel (top preview placeholder, bottom parameters per
-//! camera) and the aggregation API. Web assets are embedded (`include_str!`) so the binary
+//! camera) and the aggregation API. Web assets are embedded (`rust-embed`) so the binary
 //! is self-contained on the strih PC. The service version is injected into the served HTML
 //! (version-on-dashboard) so it is readable straight from the DOM.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use axum::{
     extract::{
         rejection::ExtensionRejection,
         ws::{Message, WebSocket, WebSocketUpgrade},
-        ConnectInfo, Path, Query, State,
+        ConnectInfo, Path, Query, Request, State,
     },
     http::{header, StatusCode},
     response::{IntoResponse, Json, Response},
@@ -115,7 +116,7 @@ pub const OLD_PANEL_PREFIX: &str = "/next";
 
 pub fn router(state: AppState) -> Router {
     Router::new()
-        .route("/", get(|| async { panel_file("index.html") }))
+        .route("/", get(panel_page))
         .route("/api/version", get(version))
         .route("/api/status", get(rig_status))
         .route("/api/state", put(put_state))
@@ -502,53 +503,35 @@ async fn to_panel() -> Response {
     axum::response::Redirect::permanent(PANEL_PREFIX).into_response()
 }
 
-/// `GET /<path>`: an embedded panel file, or the panel page for a path without a dot (a reload on
+/// `GET /<path>`: a file of the panel, or the panel page for a path without a dot (a reload on
 /// a client-side address). An unknown `api/...` path stays a 404 (never the page as an API answer).
-async fn panel_path(Path(path): Path<String>) -> Response {
+async fn panel_path(Path(path): Path<String>, request: Request) -> Response {
     if path == "api" || path.starts_with("api/") {
         tracing::debug!(path, "no such api route");
-        return (StatusCode::NOT_FOUND, "not found").into_response();
+        return not_found();
     }
-    if path.contains('.') {
-        panel_file(&path)
-    } else {
-        panel_file("index.html")
+    if !path.contains('.') {
+        return panel_page(request).await;
     }
-}
-
-/// Whether a file name carries a content hash (12 or more hex characters in a row, as Trunk names
-/// the panel's JS and WASM): such a file never changes and may be cached for good.
-pub fn has_content_hash(path: &str) -> bool {
-    let name = path.rsplit('/').next().unwrap_or(path);
-    name.as_bytes()
-        .windows(12)
-        .any(|w| w.iter().all(u8::is_ascii_hexdigit))
-}
-
-/// One embedded panel file with its type and cache rule, or 404. The page, the service worker and
-/// the manifest are `no-cache` (always revalidated: a new release shows at the next load);
-/// content-hashed files are immutable.
-pub fn panel_file(path: &str) -> Response {
-    let Some(file) = <PanelAssets as RustEmbed>::get(path) else {
+    wstack_page::answer(panel_file, &request).unwrap_or_else(|| {
         tracing::debug!(path, "panel: no such file");
-        return (StatusCode::NOT_FOUND, "not found").into_response();
-    };
-    let mime = mime_guess::from_path(path)
-        .first_or_octet_stream()
-        .to_string();
-    let cache = if has_content_hash(path) {
-        "public, max-age=31536000, immutable"
-    } else {
-        "no-cache"
-    };
-    (
-        [
-            (header::CONTENT_TYPE, mime),
-            (header::CACHE_CONTROL, cache.to_string()),
-        ],
-        file.data.into_owned(),
-    )
-        .into_response()
+        not_found()
+    })
+}
+
+/// The panel page, for every address that only the page itself knows.
+async fn panel_page(request: Request) -> Response {
+    wstack_page::file(panel_file, "index.html", &request).unwrap_or_else(not_found)
+}
+
+fn not_found() -> Response {
+    (StatusCode::NOT_FOUND, "not found").into_response()
+}
+
+/// A file of the panel by its name, for `wstack-page` (shading#144), which knows its kind and how
+/// long a browser keeps it.
+fn panel_file(name: &str) -> Option<Cow<'static, [u8]>> {
+    <PanelAssets as RustEmbed>::get(name).map(|file| file.data)
 }
 
 /// `GET /api/status` (rig-service contract v2, shading#54): app, version, run, health, machine,
