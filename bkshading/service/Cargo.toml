@@ -61,7 +61,8 @@ jpeg-encoder = "0.7"
 # Runtime dynamic load of libndi (feature `ndi` only).
 libloading = { version = "0.8", optional = true }
 rust-embed = "8"
-mime_guess = "2"
+# shading#144: how the page of the panel is served, and its loader (`panel/Trunk.toml`).
+wstack-page = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.23.0" }
 # shading#41, #120: the certificate of the `[tls]` name comes from the shared part, the HTTPS listener
 # next to the plain :8770 is ours: axum-server's release for axum 0.8, rustls on ring (no aws-lc C
 # build, as reqwest's rustls already is).

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use bkshading::aggregator::Aggregator;
 use bkshading::config::ServiceConfig;
-use bkshading::http::{has_content_hash, layout_put_response, panel_file, router, AppState};
+use bkshading::http::{layout_put_response, router, AppState};
 use bkshading::layout::{layout_path, load, LayoutStore, Loaded, SaveError, DEFAULT_LAYOUT_FILE};
 use bkshading::preview::store::PreviewStore;
 use bkshading::registry::RelayRegistry;
@@ -227,30 +227,6 @@ async fn put_layout_answers_200_with_the_refusal_and_500() {
     );
 }
 
-#[test]
-fn content_hashed_panel_files_are_recognised() {
-    assert!(has_content_hash("bkshading-panel-3f2a9c81d4e6b7a0_bg.wasm"));
-    assert!(has_content_hash("x/bkshading-panel-0123456789ab.js"));
-    assert!(!has_content_hash("sw.js"));
-    assert!(!has_content_hash("manifest.webmanifest"));
-    assert!(!has_content_hash("icon-192.png"));
-}
-
-#[test]
-fn the_panel_page_is_served_and_a_missing_file_is_404() {
-    let page = panel_file("index.html");
-    assert_eq!(page.status(), StatusCode::OK);
-    assert!(page.headers()["content-type"]
-        .to_str()
-        .unwrap()
-        .starts_with("text/html"));
-    assert_eq!(page.headers()["cache-control"], "no-cache");
-    assert_eq!(
-        panel_file("no-such-file.js").status(),
-        StatusCode::NOT_FOUND
-    );
-}
-
 /// The real router on a free port, with the given layout store.
 async fn serve(layout: LayoutStore) -> SocketAddr {
     let cfg = Arc::new(ServiceConfig::empty());
@@ -342,6 +318,34 @@ async fn the_layout_api_and_the_panel_routes_answer_over_http() {
     let r = http.get(url("/")).send().await.unwrap();
     assert_eq!(r.status(), 200);
     assert_eq!(r.headers()["cache-control"], "no-cache");
+    assert!(r.headers()["content-type"]
+        .to_str()
+        .unwrap()
+        .starts_with("text/html"));
+    // shading#144: a browser that has the page asks whether it is still the same, and gets it no
+    // second time.
+    let mark = r
+        .headers()
+        .get("etag")
+        .expect("the page has an ETag")
+        .clone();
+    for same in ["/", "/index.html", "/some/route"] {
+        let r = http
+            .get(url(same))
+            .header("if-none-match", &mark)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 304, "{same}");
+        assert_eq!(r.headers()["cache-control"], "no-cache", "{same}");
+    }
+    // The loader that the page names (`panel/Trunk.toml`) comes with the service.
+    let r = http.get(url("/wstack-load.js")).send().await.unwrap();
+    assert_eq!(r.status(), 200);
+    assert!(r.headers()["content-type"]
+        .to_str()
+        .unwrap()
+        .starts_with("text/javascript"));
     let r = http.get(url("/some/route")).send().await.unwrap();
     assert_eq!(r.status(), 200, "a path without a dot is the page");
     let r = http.get(url("/nope.wasm")).send().await.unwrap();

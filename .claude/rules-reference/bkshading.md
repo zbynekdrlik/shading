@@ -841,7 +841,7 @@ the house app stack airuleset#1333); mockup `docs/mockups/arrange-v1.html` appro
   fresh `--layout-file` in the temp dir. Fixtures go in through `window.shadingPush(msg)` (the panel's
   own entry for a `/ws` message; wait for it with `waitForFunction`). Local run without a release
   build: `BKSHADING_BIN=target/debug/bkshading npx playwright test` (debug rust-embed reads `dist/`).
-- **Release check:** `grep -c shadingLoadFailed bkshading` > 0 proves the real dist (not the
+- **Release check:** `grep -c 'data-testid="load-error"' bkshading` > 0 proves the real dist (not the
   placeholder) was embedded; since v0.2.10 the tarball's `web/` holds the same dist.
 - **The aperture grid's ends are NOT the lens's (shading#22, PP cam1, 18.11.2026, v0.2.9).** A camera
   without `lens/iris/description` (Pocket 6K G2 at PP: 404) gets the default grid 2.8..22, widened
