@@ -342,6 +342,26 @@ async fn the_layout_api_and_the_panel_routes_answer_over_http() {
     let r = http.get(url("/")).send().await.unwrap();
     assert_eq!(r.status(), 200);
     assert_eq!(r.headers()["cache-control"], "no-cache");
+    // shading#144: a browser that has the page asks whether it is still the same, and gets it no
+    // second time.
+    let mark = r.headers().get("etag").expect("the page has an ETag").clone();
+    for same in ["/", "/index.html", "/some/route"] {
+        let r = http
+            .get(url(same))
+            .header("if-none-match", &mark)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 304, "{same}");
+        assert_eq!(r.headers()["cache-control"], "no-cache", "{same}");
+    }
+    // The loader that the page names (`panel/Trunk.toml`) comes with the service.
+    let r = http.get(url("/wstack-load.js")).send().await.unwrap();
+    assert_eq!(r.status(), 200);
+    assert!(r.headers()["content-type"]
+        .to_str()
+        .unwrap()
+        .starts_with("text/javascript"));
     let r = http.get(url("/some/route")).send().await.unwrap();
     assert_eq!(r.status(), 200, "a path without a dot is the page");
     let r = http.get(url("/nope.wasm")).send().await.unwrap();
