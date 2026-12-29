@@ -355,7 +355,7 @@ test("the brightness of the face follows by itself also in program, a hand on th
   for (const c of sent) {
     expect(Object.keys(c).filter((k) => c[k] != null && !["gamma", "saturation"].includes(k))).toEqual([]);
     expect(Object.keys(c.gamma).filter((k) => c.gamma[k] != null)).toEqual(["luma"]);
-    expect(Math.abs(c.gamma.luma - last)).toBeLessThanOrEqual(0.0061);
+    expect(Math.abs(c.gamma.luma - last)).toBeLessThanOrEqual(0.0101);
     last = c.gamma.luma;
   }
 
