@@ -130,10 +130,10 @@ fn lights(pictures: &[RawFrame]) -> Vec<Option<f64>> {
     read.into_iter().map(|(_, light, _)| light).collect()
 }
 
-/// A dim warm cloth of the size of a portrait.
+/// A dim warm cloth, as wide as the place around a portrait's face that is read.
 fn jacket() -> RawFrame {
     let color = SKIN.map(|c| (c * 0.28 * 255.0) as u8);
-    RawFrame::new(320, 180, color.repeat(320 * 180))
+    RawFrame::new(140, 180, color.repeat(140 * 180))
 }
 
 /// cam5, 29.12.2026: a person stepped aside, the last square was a second old and only the jacket was
@@ -142,7 +142,7 @@ fn jacket() -> RawFrame {
 fn a_quick_step_aside_reads_the_face_and_not_what_is_in_its_old_place() {
     let (person, jacket) = (bluford(), jacket());
     let before = collage(960, 540, &[(&person, 160, 180)]);
-    let after = collage(960, 540, &[(&jacket, 160, 180), (&person, 480, 180)]);
+    let after = collage(960, 540, &[(&person, 310, 180), (&jacket, 250, 180)]);
     let read = lights(&[before, after.clone(), after]);
     let first = read[0].expect("a face");
     for light in &read[1..] {
@@ -166,7 +166,7 @@ fn of_two_people_the_followed_one_is_read_wherever_they_step() {
 fn without_a_face_in_the_picture_the_last_place_counts() {
     let person = bluford();
     let before = collage(960, 540, &[(&person, 160, 180)]);
-    let turned = collage(960, 540, &[(&jacket(), 160, 180)]);
+    let turned = collage(960, 540, &[(&jacket(), 250, 180)]);
     let read = lights(&[before, turned]);
     assert!(
         (read[1].expect("the cloth") - 0.28).abs() < 0.03,

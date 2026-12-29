@@ -21,6 +21,9 @@ pub const SAME: f64 = 0.3;
 /// A side of the four parts a wide picture is looked at in, in parts of its own. They share a fifth
 /// of the picture, so a face too small for the whole one is not cut by all of them.
 const PART: f64 = 0.6;
+/// The width of the part a face is looked for in around its last place, in widths of the face: it may
+/// have moved by three of them to either side.
+const AROUND: f64 = 8.0;
 
 static MODEL: &[u8] = include_bytes!("model/face_detection_yunet_2023mar.onnx");
 
@@ -131,6 +134,23 @@ impl Detector {
             }
         }
         Ok(found)
+    }
+
+    /// The faces around the last place of `face`, in one look. Its size decides the size of the part.
+    pub fn near(&self, frame: &RawFrame, face: &Face) -> Result<Vec<Face>, String> {
+        if !frame.is_valid() {
+            return Err(format!("face detector: invalid frame {frame:?}"));
+        }
+        // A smaller part than the network's picture is not seen any larger.
+        let width = (face.width * AROUND).max(WIDTH as f64);
+        let part = |middle: f64, side: f64, whole: u32| {
+            let side = (side as u32).min(whole);
+            let start = (middle - f64::from(side) / 2.0).max(0.0) as u32;
+            (start.min(whole - side), side)
+        };
+        let (left, across) = part(face.x, width, frame.width);
+        let (top, down) = part(face.y, width * HEIGHT as f64 / WIDTH as f64, frame.height);
+        self.look(frame, (left, top), (across, down))
     }
 
     /// The faces in the part of `frame` of this `size` at `corner`.
