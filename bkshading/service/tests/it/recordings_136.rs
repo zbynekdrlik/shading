@@ -111,6 +111,16 @@ fn see(rig: &Rig, id: &str, look: Look, then: &Values, now: &Values) {
     });
 }
 
+/// Gives the camera of `relay` the look's own values, but for the white.
+fn dress(relay: &Relay) {
+    let mut s = relay.state.lock().unwrap();
+    let (c, look) = (s.color.as_mut().unwrap(), live().corrector);
+    c.saturation = look.get(SATURATION);
+    c.contrast.as_mut().unwrap().adjust = look.get(CONTRAST).unwrap();
+    c.gamma.as_mut().unwrap().luma = look.get(GAMMA_LUMA).unwrap();
+    c.lift.as_mut().unwrap().luma = look.get(LIFT_LUMA).unwrap();
+}
+
 /// What came of one play.
 #[derive(Debug)]
 struct Played {
@@ -134,14 +144,7 @@ async fn play(recording: &str, start: usize) -> Played {
     let kelvin = if recording == "cam3-1" { 4700 } else { 4750 };
     let extra = format!("{TALLY}{LIVE}");
     let mut rig = Rig::new(kelvin, true, &extra, Grader::default()).await;
-    {
-        let mut s = rig.relay.state.lock().unwrap();
-        let (c, look) = (s.color.as_mut().unwrap(), live().corrector);
-        c.saturation = look.get(SATURATION);
-        c.contrast.as_mut().unwrap().adjust = look.get(CONTRAST).unwrap();
-        c.gamma.as_mut().unwrap().luma = look.get(GAMMA_LUMA).unwrap();
-        c.lift.as_mut().unwrap().luma = look.get(LIFT_LUMA).unwrap();
-    }
+    dress(&rig.relay);
     rig.poll().await;
     rig.set(json!({ "mode": "auto", "look": "live" })).await;
     let on = json!({ "sceneLook": true });
@@ -299,4 +302,69 @@ async fn while_nobody_watches_two_cameras_of_the_service_come_to_one_white() {
         assert!(a.0 > 0 && b.0 > 0, "{first} {a:?} {second} {b:?}");
         assert_eq!((a.1, a.2), (b.1, b.2), "{first} {second}");
     }
+}
+
+/// The look after a change of scene with two cameras, as in the hall: the way to the common white needs no
+/// new reading, one step a second, so it is over long before the minute, and whatever ends the look finds
+/// them at one white.
+#[tokio::test]
+async fn after_a_scene_two_cameras_are_at_one_white_long_before_the_minute_ends() {
+    let mut ended = 0;
+    for (first, second) in [
+        ("cam5-1", "cam3-1"),
+        ("cam5-5", "cam3-1"),
+        ("cam5-5", "cam5-1"),
+        ("cam5-2", "cam3-1"),
+    ] {
+        let pairs = || looks(first).into_iter().zip(looks(second));
+        for start in (0..pairs().count()).step_by(20) {
+            let (relay, address) = Relay::serve(5300, true).await;
+            let beside = format!("{address}\"\nndi_preview = \"Y");
+            let extra = format!("{TALLY}{LIVE}");
+            let mut rig = Rig::build(&beside, 4300, true, &extra, Grader::default()).await;
+            let relays = [rig.relay.clone(), relay];
+            relays.iter().for_each(dress);
+            rig.poll().await;
+            for id in ["cam1", "cam2"] {
+                let on = json!({ "mode": "auto", "look": "live" });
+                rig.call("PUT", &format!("/api/cameras/{id}/grade"), on)
+                    .await;
+            }
+            rig.call("PUT", "/api/grade", json!({ "sceneLook": true }))
+                .await;
+            let scene = rig.state.grade.venue.scene.clone();
+            let cameras = rig.state.config.cameras.clone();
+            scene.says("chvaly");
+            tick(&rig.state, &cameras[0], rig.now).await;
+            scene.says("kazen");
+
+            let has = |r: &Relay| Values::of(&r.state.lock().unwrap());
+            let white = |r: &Relay| has(r).only(&[KELVIN, TINT]);
+            let then = relays.each_ref().map(has);
+            // Since when it moves, and after how many seconds of that the two were first at one white.
+            let (mut moving, mut met) = (None, None);
+            // Three minutes of waiting and one of moving.
+            let seconds = pairs().skip(start).flat_map(|p| [p; EVERY]).take(250);
+            for (at, pair) in seconds.enumerate() {
+                rig.now += 1_000;
+                for (i, look) in [pair.0, pair.1].into_iter().enumerate() {
+                    see(&rig, &cameras[i].id, look, &then[i], &has(&relays[i]));
+                    tick(&rig.state, &cameras[i], rig.now).await;
+                }
+                rig.poll().await;
+                let one = white(&relays[0]).stands(&white(&relays[1]));
+                let what = format!("{first} {second} from {start}, second {at}");
+                if reassess::view(&rig.state).state == ReassessState::Moving {
+                    let since = *moving.get_or_insert(at);
+                    met = met.or(one.then_some(at - since));
+                } else if moving.take().is_some() {
+                    assert!(one, "{what}: {:?}", relays.each_ref().map(white));
+                    let met = met.take();
+                    assert!(met.is_some_and(|s| s <= 15), "{what}: {met:?}");
+                    ended += 1;
+                }
+            }
+        }
+    }
+    assert!(ended >= 20, "{ended}");
 }
