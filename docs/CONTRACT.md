@@ -1046,7 +1046,7 @@ UseDomains=no
   - **New in v1.4.0 (shading#130), the exposure ride:** `ride: true` in the `PUT` makes the service follow the
     brightness of the face on that camera within about a second, by default off, only in `auto`. **It is the one
     thing that writes by itself while the venue is live, also in program:** `color.gamma.luma` and the
-    `color.saturation` that belongs to it, at most ten small steps a second (0.055 of the wheel a second), at most
+    `color.saturation` that belongs to it, at most twenty small steps a second (0.18 of the wheel a second; before v1.9.2 ten, and 0.055), at most
     0.15 above and 0.12 below where the wheel stood when it was switched on. `ride` in the report, absent when off
     or not in `auto`: `steady`, `moving`, `holding` (no face to go by), `stopped` (somebody else changed the
     wheel's luma, also with a preset; `ride: true` starts it again from there, and changes nothing while it runs), `iso-up`, `iso-down` (the end of its range: change

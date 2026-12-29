@@ -35,6 +35,8 @@ pub const SETTLE_MS: u64 = 1_500;
 const SQUARE_MS: u64 = 4_000;
 /// Half of the readings within this distance of the middle one, or the colour is still changing.
 const STEADY: f64 = 0.03;
+/// A face this many times wider or narrower than the followed one is somebody else.
+const LIKE: f64 = 1.6;
 /// So many failures in a row are the state; fewer are a turned head.
 const FAILURES: usize = 2;
 
@@ -73,6 +75,8 @@ struct Camera {
     source: Option<(u64, FaceSource)>,
     /// Where the face of the last measurement was, and when.
     square: Option<(u64, FaceBox)>,
+    /// The same, moved along with the face in the pictures since.
+    place: Option<(u64, FaceBox)>,
     /// How often the followed person was another one.
     person: u32,
     /// The exposure ride (shading#130): when it asked last, and the light on the face in each picture
@@ -338,19 +342,36 @@ impl SkinWatch {
     /// nothing happens. Whether it was measured.
     pub fn look(&self, cam: &str, frame: &RawFrame, now_ms: u64) -> bool {
         let measured = self.read(cam, frame, now_ms);
-        // Around the newest box.
         self.lit(cam, now_ms, || {
-            let b = self.square(cam, now_ms)?;
+            let last = self.place(cam, now_ms)?;
             let (width, height) = (f64::from(frame.width), f64::from(frame.height));
             let face = Face {
-                x: (b.x + b.width / 2.0) * width,
-                y: (b.y + b.height / 2.0) * height,
-                width: b.width * width,
-                height: b.height * height,
+                x: (last.x + last.width / 2.0) * width,
+                y: (last.y + last.height / 2.0) * height,
+                width: last.width * width,
+                height: last.height * height,
             };
-            face_light(frame, &face)
+            // The last place can be a second old, and beside the head there is only its jacket. A
+            // head turned away is not found; then the last place has to do.
+            let near = self
+                .detector()
+                .and_then(|d| d.near(frame, &face))
+                .unwrap_or_default();
+            let Some(here) = nearest(&near, &face) else {
+                return face_light(frame, &face);
+            };
+            if let Some(c) = self.lock().get_mut(cam) {
+                c.place = Some((now_ms, square(&here, frame)));
+            }
+            face_light(frame, &here)
         });
         measured
+    }
+
+    /// Where the followed face was last: in the last measurement, or in a picture after it.
+    fn place(&self, cam: &str, now_ms: u64) -> Option<FaceBox> {
+        let (at, place) = self.lock().get(cam)?.place?;
+        recent(at, now_ms, SQUARE_MS).then_some(place)
     }
 
     fn read(&self, cam: &str, frame: &RawFrame, now_ms: u64) -> bool {
@@ -448,6 +469,7 @@ impl SkinWatch {
         }
         // The square is true whatever became of the readings meanwhile.
         c.square = square.map(|s| (now_ms, s));
+        c.place = c.square;
         if c.round != due.round {
             return true;
         }
@@ -466,7 +488,8 @@ impl SkinWatch {
         true
     }
 
-    fn faces(&self, frame: &RawFrame) -> Result<Vec<Face>, String> {
+    /// Loaded at the first question.
+    fn detector(&self) -> Result<&Detector, String> {
         let detector = self.detector.get_or_init(|| {
             let started = std::time::Instant::now();
             let made = Detector::new();
@@ -480,12 +503,24 @@ impl SkinWatch {
             }
             made
         });
-        let found = detector.as_ref().map_err(Clone::clone)?.find(frame);
+        detector.as_ref().map_err(Clone::clone)
+    }
+
+    fn faces(&self, frame: &RawFrame) -> Result<Vec<Face>, String> {
+        let found = self.detector()?.find(frame);
         if let Err(e) = &found {
             tracing::warn!(error = %e, "skin: measurement failed");
         }
         found
     }
+}
+
+/// The one of `faces` in the picture after `last`: the nearest of a like size.
+fn nearest(faces: &[Face], last: &Face) -> Option<Face> {
+    let away = |f: &Face| (f.x - last.x).hypot(f.y - last.y);
+    let like = |f: &&Face| f.width < last.width * LIKE && last.width < f.width * LIKE;
+    let near = faces.iter().filter(like);
+    near.min_by(|a, b| away(a).total_cmp(&away(b))).copied()
 }
 
 /// `face` in parts of `frame`, cut at its edges.
