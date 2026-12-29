@@ -279,7 +279,7 @@ pub(crate) async fn hand(
     turn
 }
 
-/// Sends one step, under the camera's turn. Not saved and not in the panel's log: there are ten in a
+/// Sends one step, under the camera's turn. Not saved and not in the panel's log: there are twenty in a
 /// second.
 async fn write(state: &AppState, cam: &CameraConfig, has: &Values, step: Step, now: u64) {
     let grader = &state.grade;

@@ -31,12 +31,14 @@ use super::values::{
 };
 
 /// One look at the camera per this time, and at most one step.
-pub const TICK_MS: u64 = 100;
-/// The most the wheel moves in a second, and how much that speed changes in a second.
-pub const SPEED: f64 = 0.055;
-const EASE: f64 = 0.09;
+pub const TICK_MS: u64 = 50;
+/// The most the wheel moves in a second, and how much that speed changes in a second. With 0.055 and
+/// 0.09 a walk took 3 s on cam5, too long for the owner (29.12.2026). Twice as fast again wins nothing:
+/// the rest is the median of the readings and the picture's own delay.
+pub const SPEED: f64 = 0.18;
+const EASE: f64 = 0.9;
 /// Near the goal the speed is this many times the way left, each second.
-const NEAR: f64 = 1.2;
+const NEAR: f64 = 2.0;
 
 /// How far from its rest the wheel goes. A face in the dark stays darker (the owner, 27.12.2026).
 pub const REACH_UP: f64 = 0.15;
