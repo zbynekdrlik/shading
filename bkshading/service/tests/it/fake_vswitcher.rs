@@ -36,6 +36,10 @@ struct Inner {
     /// Every message of every client.
     said: Vec<Value>,
     connected: usize,
+    /// How many listen to the program.
+    listening: usize,
+    /// Why there is no sound, as vswitcher says it; `None` = the tone.
+    no_sound: Option<String>,
     /// A change got to nobody. The next `alive` gives it away.
     lost: bool,
 }
@@ -54,6 +58,8 @@ impl Default for Fake {
                 mode: Mode::Well,
                 said: Vec::new(),
                 connected: 0,
+                listening: 0,
+                no_sound: None,
                 lost: false,
             })),
             changes: broadcast::channel(64).0,
@@ -200,6 +206,13 @@ impl Fake {
         Router::new()
             .route("/api/v1/ws", get(upgrade))
             .route(
+                "/test/no-sound",
+                post(|State(fake): State<Fake>, Json(why): Json<Option<String>>| async move {
+                    fake.no_sound(why);
+                }),
+            )
+            .route("/api/v1/listen/program", get(listen))
+            .route(
                 "/test/mode",
                 post(|State(fake): State<Fake>, Json(mode): Json<Mode>| async move { fake.mode(mode) }),
             )
@@ -213,7 +226,7 @@ impl Fake {
                 "/test/said",
                 get(|State(fake): State<Fake>| async move { Json(json!({
                     "said": fake.said(), "connected": fake.connected(), "layout": fake.layout(),
-                    "big": fake.big_layout(),
+                    "big": fake.big_layout(), "listening": fake.listening(),
                 })) }),
             )
             .with_state(self.clone())
@@ -239,6 +252,14 @@ impl Fake {
 
     pub fn connected(&self) -> usize {
         self.lock().connected
+    }
+
+    pub fn listening(&self) -> usize {
+        self.lock().listening
+    }
+
+    pub fn no_sound(&self, why: Option<String>) {
+        self.lock().no_sound = why;
     }
 
     pub fn layout(&self) -> Value {
@@ -291,6 +312,39 @@ async fn upgrade(
         fake.lock().connected += 1;
         let _ = session(&fake, socket).await;
         fake.lock().connected -= 1;
+    })
+}
+
+/// One second of the tone that vswitcher's simulator gives: 50 packets of Opus, each after its
+/// length in two bytes.
+pub fn tone() -> Vec<Vec<u8>> {
+    let mut rest: &[u8] = include_bytes!("tone.packets");
+    let mut packets = Vec::new();
+    while let Some((length, more)) = rest.split_first_chunk::<2>() {
+        let (packet, more) = more.split_at(u16::from_le_bytes(*length).into());
+        packets.push(packet.to_vec());
+        rest = more;
+    }
+    packets
+}
+
+/// The sound of the program: the tone round and round, or every second why there is none.
+async fn listen(State(fake): State<Fake>, ws: WebSocketUpgrade) -> axum::response::Response {
+    ws.on_upgrade(move |mut socket| async move {
+        fake.lock().listening += 1;
+        let mut slot = interval(Duration::from_millis(20));
+        for (n, packet) in tone().into_iter().cycle().enumerate() {
+            slot.tick().await;
+            let message = match fake.lock().no_sound.clone() {
+                None => Message::Binary(packet.into()),
+                Some(_) if n % 50 != 0 => continue,
+                Some(why) => Message::Text(why.into()),
+            };
+            if socket.send(message).await.is_err() {
+                break;
+            }
+        }
+        fake.lock().listening -= 1;
     })
 }
 

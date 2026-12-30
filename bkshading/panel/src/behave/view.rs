@@ -1,6 +1,7 @@
 //! The page `/view` (shading#82): what it says in Slovak when there is no picture. The picture itself,
 //! and why there is none, is `wstack_view`'s (shading#126).
 
+use wstack_listen::rules::Phase;
 use wstack_view::rules::Why;
 
 /// A word for tests, and the sentence.
@@ -48,5 +49,37 @@ pub fn notice(why: Why) -> (&'static str, &'static str) {
             "Tento prehliadač nevie dekódovať formát, v ktorom obraz chodí. Otvor stránku v Chrome.",
         ),
         Why::Stalled => ("stalled", "Obraz stojí, nové snímky nechodia."),
+    }
+}
+
+/// Why nothing is heard (shading#148). `None` while the sound is off, plays or begins to.
+pub fn unheard(phase: &Phase) -> Option<String> {
+    let words = match phase {
+        Phase::Off | Phase::Opening | Phase::Playing => return None,
+        // vswitcher's own words, or the service's
+        Phase::Silent(why) | Phase::Ended(why) => return Some(why.clone()),
+        Phase::Lost => "Zvuk vypadol, skúšam to znova…",
+        Phase::Stopped => "Prehliadač zvuk zastavil. Klikni kamkoľvek do okna.",
+        Phase::Fault => "Prehliadač zvuk neprehral. Vypni ho a zapni znova.",
+        Phase::TooOld => "Tento prehliadač nevie zvuk prehrať. Otvor stránku v Chrome.",
+        Phase::NotSecure => "Zvuk ide len na adrese, ktorá začína https://",
+        Phase::NotPlayable => "Tento prehliadač zvuk neprehrá. Otvor stránku v Chrome.",
+        Phase::NoServer => "Služba zvuk nedáva. Skús to znova o chvíľu.",
+    };
+    Some(words.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_sound_that_should_play_and_does_not_is_told() {
+        for phase in [Phase::Off, Phase::Opening, Phase::Playing] {
+            assert_eq!(unheard(&phase), None);
+        }
+        let silent = Phase::Silent("Z mixu nič neprichádza".into());
+        assert_eq!(unheard(&silent).unwrap(), "Z mixu nič neprichádza");
+        assert!(unheard(&Phase::NoServer).is_some());
     }
 }

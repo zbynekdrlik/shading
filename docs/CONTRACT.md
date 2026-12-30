@@ -1202,6 +1202,10 @@ UseDomains=no
     same way as the multiview, by `/api/view-big/ws`, `/api/view-big/layout` and `/api/view-big/command`, with a
     connection to vswitcher of its own while such a page is open. Of its commands only `field` and
     `false-color` pass, on that view alone. vswitcher keeps the choice.
+  - **The sound of the program (since v1.12.0, shading#148, additive).** The page `/view` has a key for it, off
+    when the page opens. The service takes it from `<address>/api/v1/listen/program` of vswitcher (from 1.13.0;
+    with an older one the page says so) and gives it on at `/api/view/listen`, with one connection to vswitcher
+    for all pages, only while one listens.
   - A browser decodes the picture only on a secure page, so `/view` needs the `[tls]` name; at the bare
     IP it says that https is needed. The layout can be changed there too.
 

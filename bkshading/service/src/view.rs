@@ -1,8 +1,10 @@
 //! The shading picture for the page `/view` (shading#82): from the socket of `bkshading-picture` to
 //! `GET /api/view/ws`, by `wstack-view` (shading#126). Exists only with `[vswitcher]` in the config.
 //! Its layout is [`switcher`]'s, and the previews' picture is `previews`'. The page `/view-big`
-//! (shading#150) has one source large: another picture on a socket of its own, the same way.
+//! (shading#150) has one source large: another picture on a socket of its own, the same way. The sound of
+//! the multiview is [`listen`]'s.
 
+pub mod listen;
 mod previews;
 pub mod switcher;
 
@@ -78,6 +80,10 @@ pub fn start(
     Router::new()
         .route(VIEW_WS_URL, multiview)
         .route(BIG_WS_URL, big)
+        .merge(listen::start(
+            vswitcher_url(&config.address, "/api/v1/listen/program"),
+            power.clone(),
+        ))
         .merge(switcher::start(
             &switcher::MULTIVIEW,
             &config.address,
@@ -90,6 +96,14 @@ pub fn start(
             power,
             None,
         ))
+}
+
+/// A WebSocket of vswitcher at `address`, which the config has checked.
+fn vswitcher_url(address: &str, path: &str) -> String {
+    let mut url = reqwest::Url::parse(address).expect("the config takes only http://<host>:<port>");
+    url.set_path(path);
+    // the parser has written the scheme in small letters
+    url.as_str().replacen("http", "ws", 1)
 }
 
 /// Why there is no connection now.

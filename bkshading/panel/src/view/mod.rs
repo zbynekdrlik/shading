@@ -5,6 +5,8 @@
 
 mod editor;
 mod layout_io;
+mod line;
+mod sound;
 
 use leptos::ev;
 use leptos::html::Canvas;
@@ -18,6 +20,7 @@ use crate::behave::view_link::{self, ViewPlace};
 use crate::store::net::fetch_within;
 use editor::{failure, Fields, Settings};
 use layout_io::Editor;
+use sound::Sound;
 
 /// Which of the pages this address is, `None` for the panel's.
 pub fn here() -> Option<&'static ViewPlace> {
@@ -91,6 +94,7 @@ pub fn ViewPage(place: &'static ViewPlace) -> impl IntoView {
                     {move || why.get().map(|n| n.1)}
                 </p>
             </Show>
+            {place.sound.map(|path| view! { <Sound path=path /> })}
             <button
                 type="button"
                 class="view-info"

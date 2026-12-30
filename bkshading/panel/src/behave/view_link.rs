@@ -15,6 +15,8 @@ pub struct ViewPlace {
     pub picture: &'static str,
     pub layout: &'static str,
     pub command: &'static str,
+    /// Of the program (shading#148), in one window only: in both it would play twice.
+    pub sound: Option<&'static str>,
 }
 
 /// The cameras beside each other (shading#82).
@@ -25,6 +27,7 @@ pub static MULTIVIEW: ViewPlace = ViewPlace {
     picture: "/api/view/ws",
     layout: "/api/view/layout",
     command: "/api/view/command",
+    sound: Some("/api/view/listen"),
 };
 
 /// One source, large (shading#150). Its path has one level, like the other's: the links in
@@ -36,6 +39,7 @@ pub static BIG: ViewPlace = ViewPlace {
     picture: "/api/view-big/ws",
     layout: "/api/view-big/layout",
     command: "/api/view-big/command",
+    sound: None,
 };
 
 /// The page at this path, `None` for the panel's own.

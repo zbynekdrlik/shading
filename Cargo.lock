@@ -362,6 +362,7 @@ dependencies = [
  "tracing-subscriber",
  "tract-onnx",
  "wstack-https",
+ "wstack-listen",
  "wstack-page",
  "wstack-view",
 ]
@@ -372,6 +373,7 @@ version = "1.12.0"
 dependencies = [
  "bkshading-proto",
  "console_error_panic_hook",
+ "futures",
  "js-sys",
  "leptos",
  "serde",
@@ -379,6 +381,7 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+ "wstack-listen",
  "wstack-view",
 ]
 
@@ -3169,6 +3172,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
+name = "sd-notify"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ae03f082d1a9918a0a28d0bd75295c5e0a875dc96dea7ed77e5a81ebc69a260e"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "security-framework"
 version = "3.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4752,8 +4764,8 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
 name = "wstack-https"
-version = "0.11.0"
-source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.11.0#ae095f2d6cd735ba958bc91e5f8cc5288d36197a"
+version = "0.27.0"
+source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.27.0#ce06cce0d49ce33d622b7d1b7447f39b74d679ae"
 dependencies = [
  "axum",
  "axum-server",
@@ -4773,17 +4785,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "wstack-listen"
+version = "0.27.0"
+source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.27.0#ce06cce0d49ce33d622b7d1b7447f39b74d679ae"
+dependencies = [
+ "js-sys",
+ "tokio",
+ "tracing",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "wstack-page"
-version = "0.23.0"
-source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.23.0#aad5763848838c3a0702122596b71645ee13b6ff"
+version = "0.27.0"
+source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.27.0#ce06cce0d49ce33d622b7d1b7447f39b74d679ae"
 dependencies = [
  "axum",
 ]
 
 [[package]]
 name = "wstack-view"
-version = "0.11.0"
-source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.11.0#ae095f2d6cd735ba958bc91e5f8cc5288d36197a"
+version = "0.27.0"
+source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.27.0#ce06cce0d49ce33d622b7d1b7447f39b74d679ae"
 dependencies = [
  "axum",
  "bytes",
@@ -4792,6 +4815,7 @@ dependencies = [
  "gloo-net",
  "gloo-timers",
  "js-sys",
+ "sd-notify",
  "tokio",
  "tracing",
  "wasm-bindgen",

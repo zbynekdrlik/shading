@@ -37,7 +37,9 @@ ndi = ["dep:libloading"]
 bkshading-proto = { path = "../proto" }
 # shading#82, #126: the shading picture for the page /view is wstack's; ours is the previews' socket.
 # All parts of wstack move together, by its tag.
-wstack-view = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.11.0", features = ["serve"] }
+wstack-view = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.27.0", features = ["serve"] }
+# shading#148: the sound of the program for the same page.
+wstack-listen = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.27.0", features = ["send"] }
 bkshading-picture = { path = "../picture" }
 # `ws` = the /ws live state-push endpoint (issue 808 WS milestone).
 axum = { version = "0.8", features = ["ws"] }
@@ -62,11 +64,11 @@ jpeg-encoder = "0.7"
 libloading = { version = "0.8", optional = true }
 rust-embed = "8"
 # shading#144: how the page of the panel is served, and its loader (`panel/Trunk.toml`).
-wstack-page = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.23.0" }
+wstack-page = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.27.0" }
 # shading#41, #120: the certificate of the `[tls]` name comes from the shared part, the HTTPS listener
 # next to the plain :8770 is ours: axum-server's release for axum 0.8, rustls on ring (no aws-lc C
 # build, as reqwest's rustls already is).
-wstack-https = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.11.0", features = ["serve"] }
+wstack-https = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.27.0", features = ["serve"] }
 axum-server = { version = "0.8", default-features = false, features = ["tls-rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 bytes = "1"

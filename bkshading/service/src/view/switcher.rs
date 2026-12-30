@@ -28,7 +28,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{timeout, timeout_at, Instant};
 use tokio_tungstenite::tungstenite::Message as Text;
 
-use super::{while_wanted, Counted, Rest};
+use super::{vswitcher_url, while_wanted, Counted, Rest};
 use crate::power::ServicePower;
 use crate::preview::wall::{Places, Wall};
 
@@ -134,19 +134,12 @@ pub(super) fn start(
     if let Some(wall) = wall {
         tokio::spawn(follow_for_previews(hub.clone(), wall));
     }
-    tokio::spawn(link(hub.clone(), socket_url(address), power));
+    let url = vswitcher_url(address, "/api/v1/ws");
+    tokio::spawn(link(hub.clone(), url, power));
     Router::new()
         .route(which.layout_url, get(upgrade))
         .route(which.command_url, post(command))
         .with_state(hub)
-}
-
-/// vswitcher's WebSocket at `address`, which the config has checked.
-fn socket_url(address: &str) -> String {
-    let mut url = reqwest::Url::parse(address).expect("the config takes only http://<host>:<port>");
-    url.set_path("/api/v1/ws");
-    // the parser has written the scheme in small letters
-    url.as_str().replacen("http", "ws", 1)
 }
 
 /// The previews count as one more page for as long as somebody asks for them.

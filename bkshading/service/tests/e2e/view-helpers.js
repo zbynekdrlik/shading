@@ -60,6 +60,8 @@ async function startSwitcher() {
     /** A command of another client, such as the Stream Deck. */
     command: (name, args) => post("command", { name, args }),
     mode: (mode) => post("mode", mode),
+    /** Why there is no sound of the program, as vswitcher says it; null = a tone. */
+    noSound: (why) => post("no-sound", why),
     async stop() {
       program.kill("SIGKILL");
       await exit;
