@@ -12,13 +12,13 @@ const VIEW = "http://127.0.0.1:8783";
  */
 const FILM = path.join(__dirname, "fixtures", "test-picture.film");
 
-/** Starts the stand-in for `bkshading-picture`: the film round and round on the program's socket. */
-function playFilm() {
+/** Starts the stand-in for `bkshading-picture`: the film round and round on one of the program's sockets. */
+function playFilm(socket = process.env.VIEW_SOCKET) {
   const bin = process.env.BKSHADING_FILM_BIN;
   if (!bin) {
     throw new Error("BKSHADING_FILM_BIN must point to the built example `film` of bkshading-picture");
   }
-  const film = spawn(bin, ["replay", FILM, String(process.env.VIEW_SOCKET)], { stdio: "inherit" });
+  const film = spawn(bin, ["replay", FILM, String(socket)], { stdio: "inherit" });
   let ended = null;
   const exit = new Promise((resolve) => {
     film.on("error", (e) => resolve((ended = e.message)));
@@ -55,7 +55,7 @@ async function startSwitcher() {
   const look = async () => (await fetch(`http://${address}/test/said`)).json();
   await expect.poll(() => look().then(() => true, () => false)).toBe(true);
   return {
-    /** What it was told, how many are connected, and its layout. */
+    /** What it was told, how many are connected, and its layouts. */
     look,
     /** A command of another client, such as the Stream Deck. */
     command: (name, args) => post("command", { name, args }),

@@ -1,4 +1,4 @@
-//! vswitcher for the tests (shading#82): its WebSocket and its view `shading`, as `vswitcher-sim`
+//! vswitcher for the tests (shading#82): its WebSocket and its views `shading` and `shading-big`, as `vswitcher-sim`
 //! 0.12.2 answers them (crates/vs-server/src/ws.rs and crates/vs-core/src/layouts.rs there), and
 //! nothing else. The program of the same name in `examples/` runs it for the E2E.
 
@@ -106,6 +106,10 @@ fn state() -> Value {
                 area(0, 720, 2, &["cam1", "cam2", "cam3", "program"]),
                 area(1280, 720, 3, &nine),
             ]},
+            "shading-big": {"width": 1920, "height": 1080, "areas": [
+                {"x": 0, "y": 0, "width": 1920, "height": 1080, "cols": 1, "rows": 1,
+                    "fields": [field(Some("grading"))]},
+            ]},
         },
         "alerts": [{"code": "source_lost", "source": "cam6", "text": "Cam 6 nemá obraz"}]
     })
@@ -116,6 +120,10 @@ fn perform(state: &Value, name: &str, args: &Value) -> Result<Value, (&'static s
     // Its own is only over HTTP: the page there gives it a LUT or takes one away.
     if name == "luts" {
         return Ok(json!({"luts": args["luts"]}));
+    }
+    // As if it were an older one, for a test.
+    if name == "views" {
+        return Ok(json!({"views": args["views"]}));
     }
     if name == "grading" {
         return Ok(json!({"grading": {"source": args["source"]}}));
@@ -205,6 +213,7 @@ impl Fake {
                 "/test/said",
                 get(|State(fake): State<Fake>| async move { Json(json!({
                     "said": fake.said(), "connected": fake.connected(), "layout": fake.layout(),
+                    "big": fake.big_layout(),
                 })) }),
             )
             .with_state(self.clone())
@@ -234,6 +243,10 @@ impl Fake {
 
     pub fn layout(&self) -> Value {
         self.lock().state["views"]["shading"].clone()
+    }
+
+    pub fn big_layout(&self) -> Value {
+        self.lock().state["views"]["shading-big"].clone()
     }
 
     /// A command of another client, such as the Stream Deck.

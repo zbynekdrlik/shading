@@ -24,6 +24,7 @@ async fn service(vswitcher: &str, power: Arc<ServicePower>) -> SocketAddr {
     let config = VswitcherConfig {
         address: vswitcher.into(),
         picture_socket: "/nowhere/picture.sock".into(),
+        big_picture_socket: "/nowhere/big.sock".into(),
         previews_socket: "/nowhere/previews.sock".into(),
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -48,7 +49,11 @@ struct Page(
 
 impl Page {
     async fn open(service: SocketAddr) -> Self {
-        let url = format!("ws://{service}{}", switcher::LAYOUT_WS_URL);
+        Self::open_at(service, switcher::LAYOUT_WS_URL).await
+    }
+
+    async fn open_at(service: SocketAddr, path: &str) -> Self {
+        let url = format!("ws://{service}{path}");
         Self(tokio_tungstenite::connect_async(url).await.unwrap().0)
     }
 
@@ -85,11 +90,20 @@ async fn send(fake: &Fake, service: SocketAddr, command: &ViewCommand) -> ViewAn
 }
 
 async fn send_as_seen(service: SocketAddr, command: &ViewCommand, split: (u32, u32)) -> ViewAnswer {
+    send_to(switcher::COMMAND_URL, service, command, split).await
+}
+
+async fn send_to(
+    path: &str,
+    service: SocketAddr,
+    command: &ViewCommand,
+    split: (u32, u32),
+) -> ViewAnswer {
     let request = ViewRequest {
         split,
         command: command.clone(),
     };
-    let url = format!("http://{service}{}", switcher::COMMAND_URL);
+    let url = format!("http://{service}{path}");
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let answer = client.post(url).json(&request).send().await.unwrap();
     assert_eq!(answer.status(), 200);
@@ -184,6 +198,40 @@ async fn the_three_commands_go_through_and_every_page_sees_them() {
     until("vswitcher is let go", || fake.connected() == 0).await;
     let late = send(&fake, service, &divide(2, 2)).await;
     assert_eq!(late, ViewAnswer::NotSent, "without a page nothing is sent");
+}
+
+/// shading#150: the large window has a view of its own, and neither window reaches the other's.
+#[tokio::test]
+async fn the_large_window_changes_only_its_own_view() {
+    let (fake, address) = Fake::start().await;
+    let service = service(&address, Default::default()).await;
+    let mut big = Page::open_at(service, switcher::BIG_LAYOUT_WS_URL).await;
+    let first = big.state(|_| true).await;
+    assert_eq!(first.layout.areas.len(), 1);
+    assert!(first.choices().contains(&"preview"));
+    let multiview = fake.layout();
+    let send = |command| async move {
+        send_to(switcher::BIG_COMMAND_URL, service, &command, (1, 1)).await
+    };
+    let wrong = send(divide(0, 2)).await;
+    assert!(matches!(wrong, ViewAnswer::NotAllowed { .. }), "{wrong:?}");
+    assert_eq!(send(show(0, 0, "preview")).await, ViewAnswer::Done);
+    big.state(|s| s.layout.areas[0].fields[0].source.as_deref() == Some("preview"))
+        .await;
+    assert_eq!(fake.said().last().unwrap()["args"]["view"], "shading-big");
+    assert_eq!(fake.layout(), multiview);
+
+    // Another view that is broken, or not there, is not this one's.
+    let mut views = json!({"shading": {"nonsense": true}, "shading-big": fake.big_layout()});
+    fake.change(json!({"views": views}), false);
+    fake.command("grading", json!({"source": "cam7"}));
+    big.state(|s| s.grading == "cam7").await;
+    // A vswitcher before 1.13.0 has none.
+    views.as_object_mut().unwrap().remove("shading-big");
+    fake.change(json!({"views": views}), false);
+    big.away(Away::NoView).await;
+    drop(big);
+    until("vswitcher is let go", || fake.connected() == 0).await;
 }
 
 #[tokio::test]
@@ -395,7 +443,7 @@ async fn a_newer_vswitcher_may_say_more_but_the_layout_has_to_hold_together() {
     fake.change(json!({"views": {"shading": good}}), false);
     page.state(|_| true).await;
     fake.change(json!({"views": {}}), false);
-    page.away(Away::Unreadable).await;
+    page.away(Away::NoView).await;
 }
 
 #[tokio::test]

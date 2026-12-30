@@ -1,12 +1,15 @@
 //! The layout of the shading picture (shading#82): what the page `/view` hears from the service and
 //! what it may ask for. vswitcher keeps the layout as its view `shading` (`docs/API.md` there); the
-//! field names here are its own, so the service reads its messages with the same types.
+//! field names here are its own, so the service reads its messages with the same types. The large
+//! picture of `/view-big` (shading#150) is its view `shading-big`: one area with one field.
 
 use serde::{Deserialize, Serialize};
 
 /// The program and the camera chosen on the Stream Deck, which a field can show besides a source.
 pub const PROGRAM: &str = "program";
 pub const GRADING: &str = "grading";
+/// What comes next, for a field that is the whole picture.
+pub const PREVIEW: &str = "preview";
 
 /// Into how many columns and rows a lower area can be divided.
 pub const DIVISIONS: [u32; 3] = [1, 2, 3];
@@ -164,13 +167,15 @@ pub enum Away {
     Starting,
     /// vswitcher does not answer.
     NoAnswer,
+    /// It has no such view, because it is an older one.
+    NoView,
     /// It answers without a layout this release can read.
     Unreadable,
     /// The shading service is switched off.
     ServiceOff,
 }
 
-/// All that the page can ask for: the three commands of vswitcher, on its view `shading` only.
+/// All that a page can ask for: the three commands of vswitcher, on the page's own view only.
 /// `area` and `field` count from 0, as in the layout.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
@@ -249,9 +254,16 @@ impl Layout {
             && self.height > 0
     }
 
+    /// Whether `area` is the whole picture, as in the large window (shading#150). Its source is the
+    /// page's, and it is not divided.
+    pub fn is_whole(&self, area: &Area) -> bool {
+        (area.x, area.y, area.width, area.height) == (0, 0, self.width, self.height)
+    }
+
     /// The upper areas show what the Stream Deck chooses: only their false colour is the page's.
     pub fn is_upper(&self, area: &Area) -> bool {
-        u64::from(area.y) * 2 + u64::from(area.height) <= u64::from(self.height)
+        !self.is_whole(area)
+            && u64::from(area.y) * 2 + u64::from(area.height) <= u64::from(self.height)
     }
 
     /// Whether the middle of `area` is in the left half.
@@ -261,11 +273,18 @@ impl Layout {
 }
 
 impl ViewState {
-    /// What a lower field can show, in the order of the buttons: the cameras, the program, Grading.
+    /// What a field can show, in the order of the buttons: the cameras, the program, Grading. One
+    /// that is the whole picture can show the preview too.
     pub fn choices(&self) -> Vec<&str> {
         let cameras = self.sources.iter().filter(|s| s.kind == SourceKind::Camera);
         let cameras = cameras.map(|s| s.id.as_str());
-        cameras.chain([PROGRAM, GRADING]).collect()
+        let whole = self.layout.areas.iter().any(|a| self.layout.is_whole(a));
+        let preview = whole.then_some(PREVIEW);
+        cameras
+            .chain([PROGRAM])
+            .chain(preview)
+            .chain([GRADING])
+            .collect()
     }
 
     /// What a field can be seen through, in the order of the buttons.
@@ -301,7 +320,9 @@ impl ViewState {
                 cols,
                 rows,
             } => {
-                lower(*n)?;
+                if self.layout.is_whole(lower(*n)?) {
+                    return Err("the large picture is not divided".into());
+                }
                 if cols != rows || !DIVISIONS.contains(cols) {
                     return Err(format!("{cols} x {rows} is not offered"));
                 }

@@ -2,7 +2,8 @@
 //! called and what the page says, in Slovak. The names are those vswitcher draws into the picture.
 
 use bkshading_proto::view::{
-    Area, Away, FalseColor, Field, Layout, Signal, ViewAnswer, ViewState, GRADING, LUT, PROGRAM,
+    Area, Away, FalseColor, Field, Layout, Signal, ViewAnswer, ViewState, GRADING, LUT, PREVIEW,
+    PROGRAM,
 };
 
 /// A field by its numbers in the layout, from 0.
@@ -106,6 +107,9 @@ pub fn menu_style(layout: &Layout, area: &Area) -> String {
 
 /// "Pole vľavo dole".
 pub fn area_title(layout: &Layout, area: &Area) -> String {
+    if layout.is_whole(area) {
+        return "Veľký obraz".into();
+    }
     let side = if layout.is_left(area) {
         "vľavo"
     } else {
@@ -124,7 +128,7 @@ pub fn source_name(state: &ViewState, id: &str) -> String {
     match id {
         PROGRAM => return "PGM".into(),
         GRADING => return "Grading".into(),
-        "preview" => return "PVW".into(),
+        PREVIEW => return "PVW".into(),
         "cg" => return "CG".into(),
         _ => {}
     }
@@ -210,6 +214,9 @@ pub fn away_text(why: Away) -> Option<&'static str> {
     match why {
         Away::Starting => None,
         Away::NoAnswer => Some("vswitcher neodpovedá, rozloženie sa teraz nedá meniť."),
+        Away::NoView => {
+            Some("Tento vswitcher tu nemá obraz pre shading, treba jeho novšiu verziu.")
+        }
         Away::Unreadable => Some("vswitcher posiela rozloženie, ktorému shading nerozumie."),
         Away::ServiceOff => Some("Shading je vypnutý, rozloženie sa teraz nedá meniť."),
     }
@@ -389,6 +396,14 @@ mod tests {
             false_color_name(&s, &FalseColor::Other("zebra".into())),
             "zebra"
         );
+    }
+
+    #[test]
+    fn the_large_picture_has_no_side() {
+        let mut s = state();
+        s.layout.areas.truncate(1);
+        (s.layout.width, s.layout.height) = (1280, 720);
+        assert_eq!(field_title(&s, place(0, 0)), "Veľký obraz: GRADING · Cam 3");
     }
 
     #[test]

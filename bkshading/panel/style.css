@@ -530,9 +530,9 @@ dialog.ble .dfoot button { margin-left: auto; }
    `display: contents` (its buttons sit in the bar as before) and the burger is gone. */
 .menu { display: contents; }
 .burger { display: none; }
-/* shading#98: from 1100 px down the keys and the gaps tighten, so the version still fits. */
-@media (max-width: 1100px) {
-    .bar { gap: 6px; }
+/* shading#98: from 1200 px down the keys and the gaps tighten, so the version still fits. */
+@media (max-width: 1200px) {
+    .bar { gap: 4px; }
     .bar .iconbtn { min-width: 44px; }
 }
 /* Between the phone menu (700 px) and ~1000 px the full bar would push the page sideways: the
@@ -544,8 +544,10 @@ dialog.ble .dfoot button { margin-left: auto; }
     .ver, .tls { display: none; }
     .seg button { padding: 0 8px; font-size: 15px; }
 }
-/* The name of the page makes room for the last key (shading#98). */
+/* The name of the page makes room for the last key (shading#98), the pills for the one before it
+   (shading#150). */
 @media (min-width: 701px) and (max-width: 800px) { .bar .title { display: none; } }
+@media (min-width: 701px) and (max-width: 900px) { .seg button { padding: 0 4px; } }
 /* shading#82: with the key of /view the connection is its dot; a lost one has the banner too. */
 @media (min-width: 701px) and (max-width: 1200px) {
     .bar:has(.view-key:not([hidden])) .conn { font-size: 0; }

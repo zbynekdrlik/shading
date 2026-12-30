@@ -1,6 +1,7 @@
 //! The shading picture for the page `/view` (shading#82): from the socket of `bkshading-picture` to
 //! `GET /api/view/ws`, by `wstack-view` (shading#126). Exists only with `[vswitcher]` in the config.
-//! Its layout is [`switcher`]'s, and the previews' picture is `previews`'.
+//! Its layout is [`switcher`]'s, and the previews' picture is `previews`'. The page `/view-big`
+//! (shading#150) has one source large: another picture on a socket of its own, the same way.
 
 mod previews;
 pub mod switcher;
@@ -21,6 +22,7 @@ use crate::preview::wall::Wall;
 
 /// Where the page's WebSocket is.
 pub const VIEW_WS_URL: &str = "/api/view/ws";
+pub const BIG_WS_URL: &str = "/api/view-big/ws";
 
 /// From a lost connection to the next attempt.
 const AGAIN: Duration = Duration::from_secs(1);
@@ -34,6 +36,9 @@ pub struct VswitcherConfig {
     /// The socket of `bkshading-picture` on this machine.
     #[serde(default = "default_socket")]
     pub picture_socket: PathBuf,
+    /// Its socket for the large picture of one source (shading#150).
+    #[serde(default = "default_big_picture_socket")]
+    pub big_picture_socket: PathBuf,
     /// Its socket for the previews (shading#109).
     #[serde(default = "default_previews_socket")]
     pub previews_socket: PathBuf,
@@ -43,11 +48,15 @@ fn default_socket() -> PathBuf {
     bkshading_picture::DEFAULT_SOCKET.into()
 }
 
+fn default_big_picture_socket() -> PathBuf {
+    bkshading_picture::DEFAULT_BIG_SOCKET.into()
+}
+
 fn default_previews_socket() -> PathBuf {
     bkshading_picture::DEFAULT_PREVIEWS_SOCKET.into()
 }
 
-/// The route for the page, and the tasks behind it. `wall` gets the previews' picture, one in
+/// The routes for the two pages, and the tasks behind them. `wall` gets the previews' picture, one in
 /// `period` at most (shading#109).
 pub fn start(
     config: &VswitcherConfig,
@@ -56,15 +65,31 @@ pub fn start(
     period: Duration,
 ) -> Router {
     tracing::info!(vswitcher = %config.address, socket = %config.picture_socket.display(),
-        "shading picture: on, at /view");
-    let view = View::only_while(power.watch(), &config.picture_socket, &Rates::default());
-    // nobody logs in here, so a page stays until it goes
-    let picture = move |page: Upgrade| async move { view.answer(page, std::future::pending()) };
+        big = %config.big_picture_socket.display(), "shading picture: on, at /view and /view-big");
+    let picture = |socket| {
+        let view = View::only_while(power.watch(), socket, &Rates::default());
+        // nobody logs in here, so a page stays until it goes
+        get(move |page: Upgrade| async move { view.answer(page, std::future::pending()) })
+    };
+    let multiview = picture(&config.picture_socket);
+    let big = picture(&config.big_picture_socket);
     let socket = config.previews_socket.clone();
     previews::start(wall.clone(), socket, period, power.clone());
     Router::new()
-        .route(VIEW_WS_URL, get(picture))
-        .merge(switcher::start(&config.address, power, wall))
+        .route(VIEW_WS_URL, multiview)
+        .route(BIG_WS_URL, big)
+        .merge(switcher::start(
+            &switcher::MULTIVIEW,
+            &config.address,
+            power.clone(),
+            Some(wall),
+        ))
+        .merge(switcher::start(
+            &switcher::BIG,
+            &config.address,
+            power,
+            None,
+        ))
 }
 
 /// Why there is no connection now.

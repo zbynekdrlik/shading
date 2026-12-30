@@ -45,6 +45,13 @@ mod program {
         /// beside it (shading#118). Its user must be in this program's group.
         #[arg(long, value_name = "FILE", default_value = DEFAULT_SOCKET)]
         socket: PathBuf,
+        /// The share with one source large, for the page `/view-big` (shading#150). It is encoded as
+        /// `--share` is, only while somebody watches it.
+        #[arg(long, value_name = "SHARE", default_value = "vswitcher/shading-big")]
+        big_share: String,
+        /// Where the service gets it. Default: `big.sock` beside `--socket`.
+        #[arg(long, value_name = "FILE")]
+        big_socket: Option<PathBuf>,
         /// The share with all cameras small, for the previews of the panel (shading#109).
         #[arg(long, value_name = "SHARE", default_value = "vswitcher/previews")]
         previews_share: String,
@@ -88,6 +95,21 @@ mod program {
         frame_rate: u32,
     }
 
+    /// Another picture of this program, on a thread of its own. Its error ends the program as one of
+    /// the main picture does: systemd starts everything again.
+    fn beside_the_picture(
+        name: &str,
+        give: impl FnOnce() -> anyhow::Error + Send + 'static,
+    ) -> std::io::Result<()> {
+        std::thread::Builder::new()
+            .name(name.into())
+            .spawn(move || {
+                eprintln!("Error: {:#}", give());
+                std::process::exit(1);
+            })?;
+        Ok(())
+    }
+
     /// Runs until something is wrong.
     pub fn run() -> Result<Infallible> {
         tracing_subscriber::fmt()
@@ -103,26 +125,32 @@ mod program {
                 let previews = ShareName::under(&a.share_base, &a.previews_share)?;
                 let beside = || a.socket.with_file_name("previews.sock");
                 let previews_socket = a.previews_socket.unwrap_or_else(beside);
-                let mut source = Source::new(share, a.socket);
-                source.codec = match a.codec {
-                    Kind::H264 => Codec::H264,
-                    Kind::Hevc => Codec::H265,
+                let big = ShareName::under(&a.share_base, &a.big_share)?;
+                let beside = || a.socket.with_file_name("big.sock");
+                let big_socket = a.big_socket.unwrap_or_else(beside);
+                let source = |share, socket| {
+                    let mut source = Source::new(share, socket);
+                    source.codec = match a.codec {
+                        Kind::H264 => Codec::H264,
+                        Kind::Hevc => Codec::H265,
+                    };
+                    source.pictures = a.frame_rate;
+                    // the steps for a narrow line are the ones of the service
+                    let steps = Rates::default();
+                    source.rates = Rates::new(a.bit_rate * 1_000_000, &steps.steps()[1..]);
+                    source
                 };
-                source.pictures = a.frame_rate;
-                // the steps for a narrow line are the ones of the service
-                let steps = Rates::default();
-                source.rates = Rates::new(a.bit_rate * 1_000_000, &steps.steps()[1..]);
+                let (multiview, big) = (source(share, a.socket.clone()), source(big, big_socket));
                 let gpu = Gpu::open()?;
-                // An error of the previews ends the program as one of the picture does: systemd
-                // starts everything again.
-                std::thread::Builder::new()
-                    .name("previews".into())
-                    .spawn(move || {
-                        let Err(e) = give_previews(&gpu, &previews, &previews_socket);
-                        eprintln!("Error: {e:#}");
-                        std::process::exit(1);
-                    })?;
-                let Err(e) = give_picture(&source);
+                beside_the_picture("previews", move || {
+                    let Err(e) = give_previews(&gpu, &previews, &previews_socket);
+                    e
+                })?;
+                beside_the_picture("big", move || {
+                    let Err(e) = give_picture(&big);
+                    e.into()
+                })?;
+                let Err(e) = give_picture(&multiview);
                 Err(e.into())
             }
             What::TestPicture(a) => {

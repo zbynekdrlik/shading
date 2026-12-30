@@ -16,11 +16,10 @@ use wasm_bindgen_futures::JsFuture;
 use crate::behave::view_layout::{
     area_of, away_text, failure_text, follow, place_name, Place, LOST_TEXT,
 };
+use crate::behave::view_link::ViewPlace;
 use crate::store::conn::{reconnect_delay, socket_url};
 use crate::store::net::{fetch_within, perf_now};
 
-const SOCKET_PATH: &str = "/api/view/layout";
-const COMMAND_PATH: &str = "/api/view/command";
 /// The service speaks every second. After so long without a word it is gone, ms.
 const SILENT_MS: f64 = 4000.0;
 /// The service answers a command within three seconds, whatever vswitcher does.
@@ -30,6 +29,7 @@ const LONGEST_PAUSE_MS: u32 = 3000;
 /// What the editor knows. Cheap to copy (signals).
 #[derive(Clone, Copy)]
 pub struct Editor {
+    at: &'static ViewPlace,
     /// `None` while nobody can say how the layout is.
     pub state: RwSignal<Option<ViewState>>,
     /// Why it is not known.
@@ -46,8 +46,9 @@ pub struct Editor {
 
 impl Editor {
     /// Starts listening to the service, for as long as the page lives.
-    pub fn start() -> Self {
+    pub fn start(at: &'static ViewPlace) -> Self {
         let editor = Self {
+            at,
             state: RwSignal::new(None),
             away: RwSignal::new(None),
             chosen: RwSignal::new(None),
@@ -88,7 +89,7 @@ impl Editor {
         self.busy.set(Some(command.clone()));
         let body = serde_json::json!(ViewRequest { split, command }).to_string();
         spawn_local(async move {
-            let answer = fetch_within("POST", COMMAND_PATH, Some(body.clone()), ANSWER_MS)
+            let answer = fetch_within("POST", self.at.command, Some(body.clone()), ANSWER_MS)
                 .await
                 .and_then(|a| {
                     let answer = serde_json::from_str::<ViewAnswer>(&a.text);
@@ -136,7 +137,7 @@ impl Editor {
         let url = socket_url(
             &location.protocol().unwrap_or_default(),
             &location.host().unwrap_or_default(),
-            SOCKET_PATH,
+            self.at.layout,
         );
         let mut attempt = 0;
         loop {

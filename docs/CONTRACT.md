@@ -1175,6 +1175,7 @@ UseDomains=no
   [vswitcher]
   address = "http://127.0.0.1:8780"    # required: vswitcher's API on this strih, http://<host>:<port>
   # picture_socket = "/run/bkshading-picture/picture.sock"   # the default
+  # big_picture_socket = "/run/bkshading-picture/big.sock"   # the default, since v1.12.0 (shading#150)
   # previews_socket = "/run/bkshading-picture/previews.sock" # the default, since shading#109
   ```
   Another key in the table, or an `address` that is more than host and port, is refused at load
@@ -1195,6 +1196,12 @@ UseDomains=no
   - **Since v1.3.1 (shading#126)** the picture's way is the shared part `wstack-view`; its bytes are the same,
     so a program, a service and an open page of v1.2.0 or newer go on with each other. A page that is hidden for
     ten seconds lets go of the picture, and takes it again when it is seen.
+  - **The large picture (since v1.12.0, shading#150, additive).** The page `/view-big` shows one source at
+    1920x1080, in a window of its own beside the multiview. It is vswitcher's view `shading-big` (share
+    `vswitcher/shading-big`), which vswitcher has from 1.13.0; with an older one the page says so. It goes the
+    same way as the multiview, by `/api/view-big/ws`, `/api/view-big/layout` and `/api/view-big/command`, with a
+    connection to vswitcher of its own while such a page is open. Of its commands only `field` and
+    `false-color` pass, on that view alone. vswitcher keeps the choice.
   - A browser decodes the picture only on a secure page, so `/view` needs the `[tls]` name; at the bare
     IP it says that https is needed. The layout can be changed there too.
 
@@ -1237,6 +1244,10 @@ without `[vswitcher]`, everything is as before; it needs installing only on a st
   time, with at most 24 Mbit/s, on `picture-small.sock` beside `--socket`, only while a viewer's line does
   not carry the whole stream. Install program and service together: a service from v1.2.0 with an older
   program has nothing for such a viewer. Nothing else has to be installed or allowed for it.
+- **The large picture (since v1.12.0, shading#150):** the same process encodes the share
+  `vswitcher/shading-big` (`--big-share`) on `big.sock` beside `--socket` (`--big-socket`), with the same
+  options as the multiview, only while somebody watches it. A vswitcher without that share is no fault:
+  the program waits for it. Nothing else has to be installed or allowed for it.
 - **camera-box must provide:**
   - the system user and group `bkshading-picture`, which the unit runs as;
   - the **service's** user in the group `bkshading-picture`: the socket

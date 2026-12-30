@@ -48,6 +48,8 @@
 .view-laid .view-notice { top: 36%; font-size: 1rem; padding: 0.5rem 0.8rem; }
 .view-field:hover, .view-field:focus-visible { border-color: var(--v-text); outline: none; }
 .view-field[aria-pressed="true"] { border-color: var(--v-accent); }
+/* The large picture (shading#150) gets no frame from the mouse: colours are judged up to its edge. */
+.view-field:only-child:not(:focus-visible) { border-color: transparent; }
 .view-field span {
     position: absolute; left: 50%; bottom: 5%; transform: translateX(-50%); max-width: 100%;
     padding: 0 0.5em; background: #0009; font-weight: 600; white-space: nowrap;
