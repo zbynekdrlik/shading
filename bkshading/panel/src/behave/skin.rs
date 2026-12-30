@@ -12,7 +12,13 @@ use super::steppers::tint_text;
 
 pub const OPEN_TEXT: &str = "Pleť";
 pub const OPEN_TITLE: &str = "Farba pleti: odmerať tvár a navrhnúť úpravu";
+pub const SUGGEST_TEXT: &str = "Navrhni farby";
 pub const APPLY_TEXT: &str = "Použiť";
+/// Before the first press, and after a suggestion was used (shading#152).
+pub const READY: (&str, &str) = (
+    "Návrh urobím, keď si ho vypýtaš.",
+    "„Navrhni farby“ odmeria tvár raz a povie, čo zmeniť. Návrh sa potom sám nemení.",
+);
 pub const UNDO_TEXT: &str = "Vrátiť späť";
 pub const REFERENCE_TEXT: &str = "Uložiť ako vzor";
 pub const REFERENCE_TITLE: &str =
@@ -117,7 +123,7 @@ pub fn advice(report: &SkinReport) -> String {
     match report.status {
         SkinStatus::Proposal => report.proposal.map_or_else(String::new, |p| {
             format!(
-                "„{APPLY_TEXT}“ nastaví na kamere {}. Celý obraz bude {}. Potom sa pleť odmeria znova.",
+                "„{APPLY_TEXT}“ nastaví na kamere {}. Celý obraz bude {}.",
                 change_text(&p),
                 effect(&p)
             )
@@ -146,6 +152,25 @@ pub fn advice(report: &SkinReport) -> String {
     }
 }
 
+/// Whether this answers a press of [`SUGGEST_TEXT`]: from then on the text stands still. Anything else
+/// is why there is no answer yet.
+pub fn is_answer(status: SkinStatus) -> bool {
+    use SkinStatus as S;
+    matches!(
+        status,
+        S::Proposal | S::Good | S::NoWhiteBalance | S::AtLimit | S::Failed | S::Unknown
+    )
+}
+
+/// Whether the camera has the suggested values. Not the answer to the write: a camera may accept one
+/// and keep its old value, and then the press can be repeated.
+pub fn is_used(report: Option<&SkinReport>, cam: Option<&CameraView>) -> bool {
+    let to = report.and_then(|r| r.proposal).map(|p| p.to);
+    let now = cam.and_then(|c| c.state.as_ref()).map(|s| &s.params);
+    to.zip(now)
+        .is_some_and(|(to, now)| now.kelvin == Some(to.kelvin) && now.tint == Some(to.tint))
+}
+
 /// The advice about the exposure; empty when it is fine. The helper itself never touches it.
 pub fn brightness_text(reading: Option<&SkinReading>) -> &'static str {
     match reading.map(|r| r.brightness) {
@@ -168,12 +193,15 @@ pub fn day_text(day: u32, month: u32, hours: u32, minutes: u32) -> String {
     format!("{day}.{month}. {hours:02}:{minutes:02}")
 }
 
-/// The proposal the button may write to `cam` now: only while the camera still has the white
-/// balance it was made from.
+/// What the button writes to `cam` now: the values on the screen, from what the camera has by then.
 pub fn applicable(report: Option<&SkinReport>, cam: Option<&CameraView>) -> Option<SkinProposal> {
-    let p = report?.proposal?;
+    let to = report?.proposal?.to;
     let now = &cam?.state.as_ref().filter(|s| s.online)?.params;
-    (now.kelvin == Some(p.from.kelvin) && now.tint == Some(p.from.tint)).then_some(p)
+    let from = WhiteBalance {
+        kelvin: now.kelvin?,
+        tint: now.tint?,
+    };
+    (from != to).then_some(SkinProposal { from, to })
 }
 
 /// Where the way back leads, under the undo button's text: a press overwrites whatever the camera
@@ -291,7 +319,7 @@ mod tests {
         assert_eq!(
             advice(&r),
             "„Použiť“ nastaví na kamere Kelvin 5600 → 4700, tint 0 → +6. Celý obraz bude \
-             chladnejší (menej žltý) a menej zelený. Potom sa pleť odmeria znova."
+             chladnejší (menej žltý) a menej zelený."
         );
         assert_eq!(
             change_text(&proposal((4500, 3), (4500, -2))),
@@ -389,11 +417,19 @@ mod tests {
     }
 
     #[test]
-    fn a_proposal_is_offered_only_for_the_balance_it_was_made_from() {
+    fn a_proposal_can_be_used_also_after_somebody_turned_the_balance() {
         let mut r = report(SkinStatus::Proposal);
         r.proposal = Some(proposal((5600, 0), (4700, 6)));
-        assert_eq!(applicable(Some(&r), Some(&camera(5600, 0))), r.proposal);
-        assert_eq!(applicable(Some(&r), Some(&camera(5600, 1))), None);
+        let at = |k, t| applicable(Some(&r), Some(&camera(k, t)));
+        assert_eq!(at(5600, 0), r.proposal);
+        assert_eq!(at(5000, 1), Some(proposal((5000, 1), (4700, 6))));
+        assert_eq!(at(4700, 6), None, "it has them");
+        let used = |k, t| is_used(Some(&r), Some(&camera(k, t)));
+        assert!(used(4700, 6) && !used(4700, 0) && !used(5600, 0));
+        assert!(!is_used(
+            Some(&report(SkinStatus::Good)),
+            Some(&camera(4700, 6))
+        ));
         assert_eq!(applicable(Some(&r), None), None);
     }
 

@@ -1021,7 +1021,7 @@ UseDomains=no
     target?: {hue, saturation, brightness}, picture?, proposal?: [{key, from, to}], undo?: [...],
     log: [{atMs, event, onAir, changes?}], faces?: "autofocus"|"own", face?, ride?}`. `faces` and `face`
     as with the skin helper (since v0.2.49). `status`: `off`, `in-look`,
-    `correcting`, `locked` (since v1.4.0: it would change something, but not while live), `proposal`, `at-limit`, `not-helping`, `measuring`, `changing`,
+    `correcting`, `locked` (since v1.4.0: it would change something, but not while live), `ready` (since v1.11.0, `propose` only: nobody has asked for a suggestion), `proposal`, `at-limit`, `not-helping`, `measuring`, `changing`,
     `no-picture`, `no-face`, `face-too-small`, `too-dark`, `overexposed`, `coloured-light`,
     `camera-offline`, `no-white-balance`, `write-failed`, `service-off`, `no-look`, `failed`. `key`:
     `kelvin`, `tint`, `contrast.adjust`, `contrast.pivot`, `hue`, `saturation`, `lumaMix`,
@@ -1031,6 +1031,10 @@ UseDomains=no
     `picture` = `{black, middle, white, clippedBlack, clippedWhite, saturation, shadows, midtones,
     highlights}`. In `propose` the question is the demand, as with the skin helper.
   - `PUT /api/cameras/<id>/grade {mode?, look?, strength?, ride?}` -> the same report.
+  - **Since v1.11.0 (shading#152)** `propose` suggests nothing by itself. `POST /api/cameras/<id>/grade/suggest`
+    -> the same report; the search goes on while somebody asks for the report. What it finds (`proposal`, or `in-look`, `at-limit`,
+    `not-helping`, `no-white-balance`) stays until it is applied, the look changes or the next `suggest`; ten minutes after the
+    last question it is gone. `apply` writes it also when the camera's values have changed since.
   - `POST /api/cameras/<id>/grade/apply|undo|stop {"confirm": bool}` -> the same report. `apply` may
     carry `proposal` (the list that was on the screen); with another one now it is `nothing-to-do`. For a camera
     in program, or when the tally cannot tell that ANOTHER camera is, they need `confirm: true`. `stop`

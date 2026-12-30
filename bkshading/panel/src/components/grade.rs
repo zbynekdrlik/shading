@@ -15,7 +15,7 @@ use crate::behave::grade::{
     reassess_text, refusal_text, ride_runs, ride_text, APPLY_TEXT, CANCEL_TEXT, CONFIRM_TEXT,
     DELETE_TEXT, DELETE_TITLE, EMPTY_LOG, MODES, MODE_LABEL, NAME_HINT, REASSESS_TEXT,
     REASSESS_TITLE, REASSESS_UNDO_TEXT, RIDE_TEXT, RIDE_TITLE, SAVE_TEXT, SAVE_TITLE,
-    SCENE_LOOK_HINT, SCENE_LOOK_TEXT, STOP_TEXT, UNDO_TEXT,
+    SCENE_LOOK_HINT, SCENE_LOOK_TEXT, STOP_TEXT, SUGGEST_TEXT, UNDO_TEXT,
 };
 use crate::behave::skin::NO_ANSWER;
 use crate::components::color::focus;
@@ -344,12 +344,22 @@ pub fn GradeSay(g: Grading) -> impl IntoView {
     }
 }
 
-/// The buttons of the mode: apply and undo, or stop.
+/// The buttons of the mode: suggest, apply and undo, or stop.
 #[component]
 pub fn GradeDo(g: Grading) -> impl IntoView {
     let has = move |f: fn(&GradeReport) -> bool| g.report.with(|r| r.as_ref().is_some_and(f));
     let auto = move || g.mode() == GradeMode::Auto;
     view! {
+        <button
+            type="button"
+            class="ssuggest"
+            data-role="grade-suggest"
+            hidden=auto
+            disabled=move || g.busy.get()
+            on:click=move |_| g.press("suggest", GradePress::default())
+        >
+            {SUGGEST_TEXT}
+        </button>
         <button
             type="button"
             class="sapply"

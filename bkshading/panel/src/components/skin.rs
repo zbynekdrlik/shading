@@ -12,9 +12,10 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 
 use crate::behave::skin::{
-    advice, applicable, brightness_text, can_be_reference, css, day_text, headline, line_end,
-    not_taken, place, reference_text, square_style, undo_text, APPLY_TEXT, ASK_MS, NOT_SAVED,
-    NO_ANSWER, REFERENCE_CLEAR_TEXT, REFERENCE_TEXT, REFERENCE_TITLE, UNDO_TEXT,
+    advice, applicable, brightness_text, can_be_reference, css, day_text, headline, is_answer,
+    is_used, line_end, not_taken, place, reference_text, square_style, undo_text, APPLY_TEXT,
+    ASK_MS, NOT_SAVED, NO_ANSWER, READY, REFERENCE_CLEAR_TEXT, REFERENCE_TEXT, REFERENCE_TITLE,
+    SUGGEST_TEXT, UNDO_TEXT,
 };
 use crate::components::color::focus;
 use crate::components::grade::{forget_face, GradeDo, GradeLook, GradeModes, GradeSay, Grading};
@@ -37,6 +38,9 @@ fn Sheet(id: String) -> impl IntoView {
     let cam = Memo::new(move |_| store.camera(&id.get_value()));
     let report = RwSignal::new(None::<SkinReport>);
     let silent = RwSignal::new(false);
+    // shading#152: a press asks for one suggestion, and it stays until it is used or the next press.
+    let looking = RwSignal::new(false);
+    let suggested = RwSignal::new(None::<SkinReport>);
     // The last press's failure, and whether a press is under way.
     let failure = RwSignal::new(None::<&'static str>);
     let busy = RwSignal::new(false);
@@ -66,6 +70,10 @@ fn Sheet(id: String) -> impl IntoView {
             }
             silent.set(got.is_none());
             if let Some(r) = got {
+                if looking.get_untracked() && is_answer(r.status) {
+                    looking.set(false);
+                    suggested.set(Some(r.clone()));
+                }
                 if report.with_untracked(|now| now.as_ref() != Some(&r)) {
                     report.set(Some(r));
                 }
@@ -100,17 +108,21 @@ fn Sheet(id: String) -> impl IntoView {
             .or_else(|| silent.get().then_some(NO_ANSWER))
             .unwrap_or_default()
     };
-    let shown = move |text: fn(&SkinReport) -> String| {
-        report.with(|r| match r {
-            Some(r) => text(r),
-            None => text(&SkinReport::only(SkinStatus::Measuring)),
-        })
+    // The suggestion, or while it is looked for why there is none yet; `None` = nobody has asked.
+    let said = Memo::new(move |_| {
+        if !looking.get() {
+            return suggested.get();
+        }
+        let now = report.get().filter(|r| !is_answer(r.status));
+        Some(now.unwrap_or_else(|| SkinReport::only(SkinStatus::Measuring)))
+    });
+    let shown = move |text: fn(&SkinReport) -> String, ready: &str| {
+        said.with(|r| r.as_ref().map_or_else(|| ready.to_string(), text))
     };
     let status = move || {
-        report.with(|r| {
+        said.with(|r| {
             r.as_ref()
-                .map(|r| super::word(&r.status))
-                .unwrap_or_default()
+                .map_or_else(|| "ready".to_string(), |r| super::word(&r.status))
         })
     };
     let reading = Memo::new(move |_| {
@@ -142,7 +154,7 @@ fn Sheet(id: String) -> impl IntoView {
     });
     let loading = RwSignal::new(false);
     let proposal =
-        Memo::new(move |_| report.with(|r| cam.with(|c| applicable(r.as_ref(), c.as_ref()))));
+        Memo::new(move |_| said.with(|r| cam.with(|c| applicable(r.as_ref(), c.as_ref()))));
     let back = Memo::new(move |_| store.skin_back(&id.get_value()));
     let online =
         Memo::new(move |_| cam.with(|c| c.as_ref().is_some_and(crate::behave::block::is_online)));
@@ -158,6 +170,20 @@ fn Sheet(id: String) -> impl IntoView {
         failure.try_set(why);
         ask();
     };
+    let suggest = move |_| {
+        failure.set(None);
+        looking.set(true);
+        ask();
+    };
+    let forget = move || {
+        looking.try_set(false);
+        suggested.try_set(None);
+    };
+    Effect::new(move |_| {
+        if suggested.with(|r| cam.with(|c| is_used(r.as_ref(), c.as_ref()))) {
+            suggested.set(None);
+        }
+    });
     let apply = move |_| {
         let Some(p) = proposal.get_untracked() else {
             return;
@@ -175,6 +201,9 @@ fn Sheet(id: String) -> impl IntoView {
         start();
         spawn_local(async move {
             let stored = skin_io::set_reference(on.then(|| id.get_value())).await;
+            if stored {
+                forget();
+            }
             done((!stored).then_some(NOT_SAVED));
         });
     };
@@ -230,13 +259,22 @@ fn Sheet(id: String) -> impl IntoView {
                 <div class="ssay gsay" role="status" hidden=move || !graded.get()><GradeSay g=g /></div>
                 <div class="sdo" hidden=move || !graded.get()><GradeDo g=g /></div>
                 <div class="ssay" role="status" hidden=graded>
-                    <strong data-role="skin-headline">{move || shown(headline)}</strong>
-                    <p data-role="skin-advice">{move || shown(advice)}</p>
+                    <strong data-role="skin-headline">{move || shown(headline, READY.0)}</strong>
+                    <p data-role="skin-advice">{move || shown(advice, READY.1)}</p>
                     <p class="sdim" data-role="skin-brightness">
-                        {move || report.with(|r| brightness_text(r.as_ref().and_then(|r| r.reading.as_ref())))}
+                        {move || said.with(|r| brightness_text(r.as_ref().and_then(|r| r.reading.as_ref())))}
                     </p>
                 </div>
                 <div class="sdo" hidden=graded>
+                    <button
+                        type="button"
+                        class="ssuggest"
+                        data-role="skin-suggest"
+                        disabled=move || busy.get() || looking.get() || !online.get()
+                        on:click=suggest
+                    >
+                        {SUGGEST_TEXT}
+                    </button>
                     <button
                         type="button"
                         class="sapply"

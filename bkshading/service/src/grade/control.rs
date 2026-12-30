@@ -187,7 +187,7 @@ pub struct Decision {
     pub advice: Option<GradeAdvice>,
 }
 
-fn hold(status: GradeStatus, advice: Option<GradeAdvice>) -> Decision {
+pub(super) fn hold(status: GradeStatus, advice: Option<GradeAdvice>) -> Decision {
     Decision {
         status,
         changes: Vec::new(),
@@ -559,10 +559,13 @@ impl Memory {
             return hold(GradeStatus::TooDark, Some(GradeAdvice::MoreLight));
         }
         let advice = advice(&reading, i);
-        let calm = self.calm(&reading, i.now_ms);
-        self.black = i.picture.map(|p| p.black);
-        if let Err(why) = calm {
-            return hold(why, advice);
+        // Who asked for a suggestion has chosen the moment.
+        if !self.proposes {
+            let calm = self.calm(&reading, i.now_ms);
+            self.black = i.picture.map(|p| p.black);
+            if let Err(why) = calm {
+                return hold(why, advice);
+            }
         }
         if i.values.get(KELVIN).is_none() || i.values.get(TINT).is_none() {
             return hold(GradeStatus::NoWhiteBalance, advice);

@@ -87,6 +87,9 @@ async function open(page, mode) {
   }
 }
 
+/** One press for one suggestion (shading#152). */
+const suggest = (page) => role(page, "grade-suggest").click();
+
 const status = (page, word, timeout = 40000) =>
   expect(role(page, "grade-headline")).toHaveAttribute("data-status", word, { timeout });
 
@@ -94,8 +97,14 @@ test("a proposal says what it changes and why, one press writes it, undo gives i
   const gate = consoleGate(page);
   await page.setViewportSize({ width: 1600, height: 1100 });
   await ready(request);
-  play(request);
+  const light = play(request);
   await open(page, "propose");
+  // Nothing by itself.
+  await status(page, "ready");
+  await page.waitForTimeout(6000);
+  await status(page, "ready");
+  await expect(role(page, "grade-apply")).toBeDisabled();
+  await suggest(page);
   await status(page, "proposal");
   await expect(role(page, "skin-apply")).toBeHidden();
   await expect(role(page, "grade-headline")).toHaveText("Mám návrh.");
@@ -105,6 +114,15 @@ test("a proposal says what it changes and why, one press writes it, undo gives i
   await page.screenshot({ path: info.outputPath("grade-propose.png") });
   expect(await sentTo(request)).toEqual([]);
 
+  // It stays as it is in another light and when the face is gone, and can be used then.
+  const text = await role(page, "grade-proposal").textContent();
+  for (const other of [[1.1, 0.9, 0.7], [0, 0, 0]]) {
+    light.cam1 = other;
+    await page.waitForTimeout(6000);
+    await status(page, "proposal");
+    await expect(role(page, "grade-proposal")).toHaveText(text || "");
+  }
+  light.cam1 = [1, 1, 1];
   await role(page, "grade-apply").click();
   await expect.poll(async () => (await relay(request, "cam1")).kelvin).toBeGreaterThan(BLUE);
   expect((await color(request, "cam1")).saturation).toBe(1.1);
@@ -115,9 +133,11 @@ test("a proposal says what it changes and why, one press writes it, undo gives i
   await expect.poll(async () => (await relay(request, "cam1")).kelvin).toBe(BLUE);
   expect((await color(request, "cam1")).saturation).toBe(1);
   await expect(role(page, "grade-undo")).toBeDisabled();
+  await status(page, "ready");
 
   // In program the same press asks first, and "no" writes nothing.
   await program(request, 1);
+  await suggest(page);
   await status(page, "proposal");
   const before = (await sentTo(request)).length;
   await role(page, "grade-apply").click();
@@ -242,6 +262,7 @@ test("without Blackmagic RAW it says so and changes only the white balance, a lo
   await ready(request, { raw: false });
   const light = play(request);
   await open(page, "propose");
+  await suggest(page);
   await status(page, "proposal");
   await expect(role(page, "grade-proposal")).not.toContainText("sýtosť");
 
@@ -251,15 +272,18 @@ test("without Blackmagic RAW it says so and changes only the white balance, a lo
   await expect(role(page, "grade-strength-text")).toHaveText("40 %");
   await expect.poll(async () => (await (await request.get(`${SVC}/api/cameras/cam1/grade`)).json()).strength).toBe(40);
 
-  await status(page, "proposal");
+  await status(page, "ready");
   await role(page, "grade-look-name").fill("Kázeň");
   await role(page, "grade-look-save").click();
   await expect(role(page, "grade-look").locator("option")).toHaveText(["Živý prenos", "Filmový teplý", "Prirodzený", "Kázeň"]);
   await role(page, "grade-look").selectOption("Kázeň");
   await role(page, "grade-strength").fill("100");
+  await suggest(page);
   await status(page, "in-look");
 
   light.cam1 = [0.25, 0.35, 1.1];
+  await page.waitForTimeout(8000);
+  await suggest(page);
   await status(page, "coloured-light");
   await expect(role(page, "grade-headline")).toHaveText("Čakám: na tvár svieti farebné svetlo.");
   await expect(role(page, "grade-apply")).toBeDisabled();
@@ -288,6 +312,8 @@ test("on a phone it fits without sideways scrolling and no text moves the button
   await ready(request);
   const light = play(request, { cam1: [0, 0, 0] });
   await open(page, "propose");
+  await status(page, "ready");
+  await suggest(page);
   await status(page, "no-face");
   const place = () =>
     role(page, "skin").evaluate((el) => {
