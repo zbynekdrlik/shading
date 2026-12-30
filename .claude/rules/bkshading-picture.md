@@ -60,6 +60,12 @@ is served as an old page: whole and late.
   repo is public.
 - **Playwright's Chromium decodes no H.264.** `view.spec.js` uses `channel: "chrome"`;
   `view-notice.spec.js` uses the bundled one for exactly that.
+- **The sound (shading#148)** is `wstack-listen`'s: `send` in `view/listen.rs`, `play` in `panel/src/view/sound.rs`.
+  `window.__listen()` in the page tells how it plays. The stand-in plays `tests/it/tone.packets`, one second of
+  the simulator's tone (each packet after its length, `u16` little endian).
+- **`/view-big` (shading#150) is the same code with another `ViewPlace`** (panel) and `Which` (service): view
+  `shading-big`, one area over the whole picture. `Layout::is_whole` gives it a source and no division; by its
+  place alone it would be an upper area, whose source is the Stream Deck's.
 - **The layout goes another way:** vswitcher's WebSocket API -> `view/switcher.rs` -> `/api/view/layout`
   -> the editor. It works without a picture and without https, and shows only what vswitcher confirmed.
 - **A decoder needs time before its first picture** (190 ms on the strih, software): pictures wait meanwhile,

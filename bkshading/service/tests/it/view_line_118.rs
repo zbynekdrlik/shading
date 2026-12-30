@@ -55,6 +55,7 @@ async fn service(dir: &Path) -> SocketAddr {
     let config = VswitcherConfig {
         address: "http://127.0.0.1:9".into(),
         picture_socket: dir.join("picture.sock"),
+        big_picture_socket: dir.join("big.sock"),
         previews_socket: dir.join("previews.sock"),
     };
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

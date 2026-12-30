@@ -33,5 +33,8 @@ pub mod card;
 /// Where the program listens when nothing else is said (`RuntimeDirectory=bkshading-picture`).
 pub const DEFAULT_SOCKET: &str = "/run/bkshading-picture/picture.sock";
 
+/// Where it gives the large picture of one source, when nothing else is said (shading#150).
+pub const DEFAULT_BIG_SOCKET: &str = "/run/bkshading-picture/big.sock";
+
 /// Where the program gives the previews' picture, when nothing else is said (shading#109).
 pub const DEFAULT_PREVIEWS_SOCKET: &str = "/run/bkshading-picture/previews.sock";

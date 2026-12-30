@@ -3,7 +3,7 @@
 // (shading#82), against a stand-in for vswitcher. In Google Chrome, for the test with a picture.
 const { test, expect } = require("@playwright/test");
 const { consoleGate, neutraliseServiceWorker, DISABLE_WS, blockApi, waitForApp, pushState, makeFixture } = require("./next-helpers");
-const { VIEW, playFilm, startSwitcher } = require("./view-helpers");
+const { VIEW, playFilm, shownNumber, startSwitcher } = require("./view-helpers");
 
 test.use({
   channel: "chrome",
@@ -302,6 +302,57 @@ test("the panel's key opens the page in a window of its own, once", async ({ pag
   expect(await popup.evaluate(() => window.here)).toBe(true);
   await popup.close();
   await Promise.all([page.waitForEvent("popup"), key.click()]);
+  gate.assertClean();
+});
+
+test("the large window has its own picture and one source, beside the multiview (shading#150)", async ({ page }) => {
+  const gate = consoleGate(page);
+  const film = playFilm(process.env.VIEW_BIG_SOCKET);
+  try {
+    await page.goto(`${VIEW}/`);
+    const small = page.locator('[data-role="view-open"]');
+    const key = page.locator('[data-role="view-big-open"]');
+    const [multiview] = await Promise.all([page.waitForEvent("popup"), small.click()]);
+    const [big] = await Promise.all([page.waitForEvent("popup"), key.click()]);
+    const bigGate = consoleGate(big);
+    await expect(big).toHaveURL(`${VIEW}/view-big`);
+    await expect(big).toHaveTitle("Shading — veľký obraz");
+    await expect(multiview.getByTestId("view-field")).toHaveCount(15);
+    await expect.poll(() => shownNumber(big)).toBeGreaterThan(0);
+    await expect(big.getByTestId("view-notice")).toHaveCount(0);
+    // only this window's picture is there
+    await expect(multiview.getByTestId("view-notice")).toHaveCount(1);
+
+    await expect(big.getByTestId("view-field")).toHaveCount(1);
+    await field(big, "0.0").click();
+    await expect(menu(big)).toContainText("Veľký obraz");
+    await expect(big.getByTestId("view-divide")).toHaveCount(0);
+    await expect(big.getByTestId("view-source").getByRole("button")).toHaveText([
+      "Cam 1", "Cam 2", "Cam 3", "Cam 4", "Cam 5", "Cam 6", "Cam 7", "PGM", "PVW", "Grading",
+    ]);
+    await expect(chosen(big, "view-source")).toHaveText("Grading");
+    const before = (await switcher.look()).layout;
+    await choice(big, "Cam 4").click();
+    await expect(chosen(big, "view-source")).toHaveText("Cam 4");
+    await choice(big, "ARRI").click();
+    await expect(chosen(big, "view-false-color")).toHaveText("ARRI");
+    const after = await switcher.look();
+    expect(after.big.areas[0].fields).toEqual([{ source: "cam4", falseColor: "arri" }]);
+    expect(after.layout).toEqual(before);
+
+    // again: the same window as it is, and the other one stays
+    await key.click();
+    await page.waitForTimeout(500);
+    expect(page.context().pages()).toHaveLength(3);
+    // a vswitcher before 1.13.0
+    await switcher.command("views", { views: { shading: before } });
+    await expect(big.getByTestId("view-away")).toHaveText("Tento vswitcher tu nemá obraz pre shading, treba jeho novšiu verziu.");
+    await expect(multiview.getByTestId("view-field")).toHaveCount(15);
+    film.assertPlays();
+    bigGate.assertClean();
+  } finally {
+    await film.stop();
+  }
   gate.assertClean();
 });
 

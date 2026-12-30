@@ -427,10 +427,6 @@ async fn main() -> Result<()> {
         args.config.as_deref(),
     ));
 
-    // shading#68: the named panels' machine OBS, read over obs-websocket.
-    let obs = bkshading::obs::ObsWatch::new(&config.panels);
-    bkshading::obs::start(&config.panels, obs.clone());
-
     let state = AppState {
         agg,
         config,
@@ -446,7 +442,6 @@ async fn main() -> Result<()> {
         grade,
         chart,
         presence: bkshading::presence::PresenceTable::new(),
-        obs,
     };
 
     // shading#129: while the venue is live the automatic writes nothing by itself.

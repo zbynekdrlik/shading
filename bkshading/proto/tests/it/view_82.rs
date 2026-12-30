@@ -95,3 +95,43 @@ fn a_word_of_a_newer_vswitcher_stays_as_it_came() {
     };
     assert_eq!(lut.word().word(), "lut:warm");
 }
+
+/// shading#150: by its place alone the one area of the large window would be an upper one.
+#[test]
+fn the_large_picture_has_a_source_and_the_preview_and_is_not_divided() {
+    use bkshading_proto::view::{FalseColor, ViewCommand, ViewRequest};
+    let mut state = ViewState {
+        layout: layout(vec![area(0, 0, 200, 100, 1)]),
+        sources: vec![],
+        grading: "cam1".into(),
+        luts: vec![],
+    };
+    assert!(!state.layout.is_upper(&state.layout.areas[0]));
+    assert_eq!(state.choices(), ["program", "preview", "grading"]);
+    let check = |state: &ViewState, command| {
+        let split = (1, 1);
+        state.check(&ViewRequest { split, command }).is_ok()
+    };
+    let show = |source: &str| ViewCommand::Field {
+        area: 0,
+        field: 0,
+        source: source.into(),
+    };
+    assert!(check(&state, show("preview")) && check(&state, show("grading")));
+    let through = ViewCommand::FalseColor {
+        area: 0,
+        field: 0,
+        false_color: FalseColor::Arri,
+    };
+    assert!(check(&state, through));
+    let divide = ViewCommand::Divide {
+        area: 0,
+        cols: 2,
+        rows: 2,
+    };
+    assert!(!check(&state, divide));
+    // one that is only half of the picture stays an upper one
+    state.layout.areas[0].height = 50;
+    assert!(!check(&state, show("grading")));
+    assert_eq!(state.choices(), ["program", "grading"]);
+}

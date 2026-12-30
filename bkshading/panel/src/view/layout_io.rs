@@ -3,24 +3,20 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::Duration;
 
 use bkshading_proto::view::{Layout, ViewAnswer, ViewCommand, ViewNews, ViewRequest, ViewState};
-use js_sys::Promise;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use wasm_bindgen::prelude::*;
-use wasm_bindgen::JsCast;
-use wasm_bindgen_futures::JsFuture;
+use wasm_bindgen::JsValue;
 
+use super::line::{self, Patience};
 use crate::behave::view_layout::{
     area_of, away_text, failure_text, follow, place_name, Place, LOST_TEXT,
 };
-use crate::store::conn::{reconnect_delay, socket_url};
-use crate::store::net::{fetch_within, perf_now};
+use crate::behave::view_link::ViewPlace;
+use crate::store::conn::reconnect_delay;
+use crate::store::net::fetch_within;
 
-const SOCKET_PATH: &str = "/api/view/layout";
-const COMMAND_PATH: &str = "/api/view/command";
 /// The service speaks every second. After so long without a word it is gone, ms.
 const SILENT_MS: f64 = 4000.0;
 /// The service answers a command within three seconds, whatever vswitcher does.
@@ -30,6 +26,7 @@ const LONGEST_PAUSE_MS: u32 = 3000;
 /// What the editor knows. Cheap to copy (signals).
 #[derive(Clone, Copy)]
 pub struct Editor {
+    at: &'static ViewPlace,
     /// `None` while nobody can say how the layout is.
     pub state: RwSignal<Option<ViewState>>,
     /// Why it is not known.
@@ -46,8 +43,9 @@ pub struct Editor {
 
 impl Editor {
     /// Starts listening to the service, for as long as the page lives.
-    pub fn start() -> Self {
+    pub fn start(at: &'static ViewPlace) -> Self {
         let editor = Self {
+            at,
             state: RwSignal::new(None),
             away: RwSignal::new(None),
             chosen: RwSignal::new(None),
@@ -88,7 +86,7 @@ impl Editor {
         self.busy.set(Some(command.clone()));
         let body = serde_json::json!(ViewRequest { split, command }).to_string();
         spawn_local(async move {
-            let answer = fetch_within("POST", COMMAND_PATH, Some(body.clone()), ANSWER_MS)
+            let answer = fetch_within("POST", self.at.command, Some(body.clone()), ANSWER_MS)
                 .await
                 .and_then(|a| {
                     let answer = serde_json::from_str::<ViewAnswer>(&a.text);
@@ -130,14 +128,9 @@ impl Editor {
     }
 
     async fn listen(self) {
-        let Some(location) = web_sys::window().map(|w| w.location()) else {
+        let Some(url) = line::address(self.at.layout) else {
             return;
         };
-        let url = socket_url(
-            &location.protocol().unwrap_or_default(),
-            &location.host().unwrap_or_default(),
-            SOCKET_PATH,
-        );
         let mut attempt = 0;
         loop {
             if self.connection(&url).await {
@@ -148,64 +141,30 @@ impl Editor {
                 let is_there = super::service_answers().await;
                 self.lose((!is_there).then_some(LOST_TEXT));
             }
-            pause(reconnect_delay(attempt).min(LONGEST_PAUSE_MS)).await;
+            line::pause(reconnect_delay(attempt).min(LONGEST_PAUSE_MS)).await;
             attempt += 1;
         }
     }
 
     /// One connection, until it ends or is silent. Gives whether anything came.
     async fn connection(self, url: &str) -> bool {
-        let Ok(ws) = web_sys::WebSocket::new(url) else {
-            return false;
-        };
-        let heard = Rc::new(Cell::new(perf_now()));
         let came = Rc::new(Cell::new(false));
-        let on_message = Closure::<dyn FnMut(_)>::new({
-            let (heard, came) = (heard.clone(), came.clone());
-            move |event: web_sys::MessageEvent| {
-                heard.set(perf_now());
+        let hear = {
+            let came = came.clone();
+            move |data: JsValue| {
                 came.set(true);
-                let text = event.data().as_string().unwrap_or_default();
+                let text = data.as_string().unwrap_or_default();
                 match serde_json::from_str(&text) {
                     Ok(news) => self.hear(news),
                     Err(e) => leptos::logging::log!("[view] {e}: {text}"),
                 }
             }
-        });
-        ws.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
-        let mut watch = None;
-        let ended = Promise::new(&mut |resolve, _| {
-            ws.set_onclose(Some(&resolve));
-            let heard = heard.clone();
-            let look = move || {
-                if perf_now() - heard.get() > SILENT_MS {
-                    // the promise takes the first call only
-                    let _ = resolve.call0(&JsValue::NULL);
-                }
-            };
-            watch = set_interval_with_handle(look, Duration::from_millis(500)).ok();
-        });
-        // it is never rejected
-        let _ = JsFuture::from(ended).await;
-        if let Some(watch) = watch {
-            watch.clear();
-        }
-        ws.set_onmessage(None);
-        ws.set_onclose(None);
-        // nothing is wrong when it is closed already
-        let _ = ws.close();
+        };
+        let patience = Patience {
+            first: SILENT_MS,
+            then: SILENT_MS,
+        };
+        line::follow(url, patience, hear).await;
         came.get()
     }
-}
-
-async fn pause(ms: u32) {
-    let done = Promise::new(&mut |resolve, _| {
-        set_timeout(
-            move || {
-                let _ = resolve.call0(&JsValue::NULL);
-            },
-            Duration::from_millis(u64::from(ms)),
-        );
-    });
-    let _ = JsFuture::from(done).await;
 }

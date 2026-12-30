@@ -1,24 +1,25 @@
-//! The window of the page `/view` (shading#82): one, which the operator moves to a monitor.
+//! The windows of the pages `/view` (shading#82) and `/view-big` (shading#150): one of each, which the
+//! operator moves to a monitor.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 
 use bkshading_proto::wire::ViewLink;
 use web_sys::Window;
 
-use crate::behave::view_link::view_url;
+use crate::behave::view_link::{view_url, ViewPlace};
 
-/// Its name: a panel that was loaded again finds it by this.
-const NAME: &str = "shading-view";
 const FEATURES: &str = "popup,width=1280,height=720";
 
 thread_local! {
-    static OPENED: RefCell<Option<Window>> = const { RefCell::new(None) };
+    /// By the window's name.
+    static OPENED: RefCell<HashMap<&'static str, Window>> = RefCell::default();
 }
 
 /// Opens it, or brings the open one to the front as it is.
-pub fn open(link: &ViewLink) {
+pub fn open(link: &ViewLink, place: &ViewPlace) {
     let is_open = |w: &Window| !w.closed().unwrap_or(true);
-    let opened = OPENED.with_borrow(|w| w.clone().filter(is_open));
+    let opened = OPENED.with_borrow(|all| all.get(place.window).cloned().filter(is_open));
     if let Some(opened) = opened {
         if let Err(e) = opened.focus() {
             leptos::logging::log!("[view] its window does not come to the front: {e:?}");
@@ -33,10 +34,14 @@ pub fn open(link: &ViewLink) {
         &location.protocol().unwrap_or_default(),
         &location.hostname().unwrap_or_default(),
         link,
+        place,
     );
     leptos::logging::log!("[view] opening {url}");
-    match window.open_with_url_and_target_and_features(&url, NAME, FEATURES) {
-        Ok(opened) => OPENED.set(opened),
+    match window.open_with_url_and_target_and_features(&url, place.window, FEATURES) {
+        Ok(Some(opened)) => {
+            OPENED.with_borrow_mut(|all| all.insert(place.window, opened));
+        }
+        Ok(None) => leptos::logging::log!("[view] the browser gave no window"),
         Err(e) => leptos::logging::log!("[view] the window did not open: {e:?}"),
     }
 }

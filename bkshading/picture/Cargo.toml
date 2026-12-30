@@ -36,7 +36,7 @@ clap = { version = "4", features = ["derive"], optional = true }
 tracing = { version = "0.1", optional = true }
 tracing-subscriber = { version = "0.3", features = ["env-filter"], optional = true }
 # The live picture (shading#126). All parts of wstack move together, by its tag; vstack comes with it.
-wstack-view = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.11.0" }
+wstack-view = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.28.0" }
 
 # The two ends of the previews' socket. The Windows service takes the messages alone.
 [target.'cfg(unix)'.dependencies]

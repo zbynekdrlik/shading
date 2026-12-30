@@ -5,6 +5,9 @@
 //! [`ViewRequest`]. Only the view `shading` goes through, and only what the editor offers
 //! ([`ViewState::check`]). One connection to vswitcher serves all pages, for as long as one is open
 //! and the service is on. Its rules are in vswitcher's `docs/API.md`, "WebSocket".
+//!
+//! The large picture of `/view-big` (shading#150) has all of this a second time, for its own view
+//! ([`BIG`]).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -25,18 +28,39 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{timeout, timeout_at, Instant};
 use tokio_tungstenite::tungstenite::Message as Text;
 
-use super::{while_wanted, Counted, Rest};
+use super::{vswitcher_url, while_wanted, Counted, Rest};
 use crate::power::ServicePower;
 use crate::preview::wall::{Places, Wall};
 
 /// Where the page hears the layout, and where it sends its commands.
 pub const LAYOUT_WS_URL: &str = "/api/view/layout";
 pub const COMMAND_URL: &str = "/api/view/command";
+pub const BIG_LAYOUT_WS_URL: &str = "/api/view-big/layout";
+pub const BIG_COMMAND_URL: &str = "/api/view-big/command";
 
 /// How vswitcher's log calls this service.
 const CLIENT: &str = "shading";
-/// The view that goes through, and no other.
-const VIEW: &str = "shading";
+
+/// A page's view of vswitcher, the only one that goes through there, and the page's routes.
+pub(super) struct Which {
+    view: &'static str,
+    layout_url: &'static str,
+    command_url: &'static str,
+}
+
+pub(super) const MULTIVIEW: Which = Which {
+    view: "shading",
+    layout_url: LAYOUT_WS_URL,
+    command_url: COMMAND_URL,
+};
+
+/// Since vswitcher 1.13.0 (vswitcher#129).
+pub(super) const BIG: Which = Which {
+    view: "shading-big",
+    layout_url: BIG_LAYOUT_WS_URL,
+    command_url: BIG_COMMAND_URL,
+};
+
 /// vswitcher speaks every second. Nothing for so long and the connection is dead; it is also how
 /// long a command waits for its answer.
 const SILENCE: Duration = Duration::from_secs(3);
@@ -50,27 +74,36 @@ const MOST_ORDERS: usize = 8;
 /// A command for vswitcher, and where its answer goes.
 type Order = (ViewRequest, oneshot::Sender<ViewAnswer>);
 
-/// What the pages share.
+/// What the pages of one view share.
 struct Hub {
+    view: &'static str,
     news: watch::Sender<ViewNews>,
     pages: watch::Sender<usize>,
     /// The way into the present connection. What is sent there after its end fails at once, so no
     /// command waits for a later connection.
     orders: Mutex<Option<mpsc::Sender<Order>>>,
-    /// Hears where the cameras are in the previews' picture (shading#109).
-    wall: Arc<Wall>,
+    /// Hears where the cameras are in the previews' picture (shading#109); of one view only.
+    wall: Option<Arc<Wall>>,
 }
 
 impl Hub {
+    fn places(&self, places: Option<Option<Places>>) {
+        if let Some(wall) = &self.wall {
+            wall.places(places);
+        }
+    }
+
     /// `detail` is for the log.
     fn say(&self, news: ViewNews, detail: &str) {
         self.news.send_if_modified(|last| {
             let differs = *last != news;
             if differs {
                 match &news {
-                    ViewNews::Away { why } => tracing::info!(?why, detail, "no shading layout"),
+                    ViewNews::Away { why } => {
+                        tracing::info!(view = self.view, ?why, detail, "no shading layout");
+                    }
                     _ if matches!(last, ViewNews::Away { .. }) => {
-                        tracing::info!("vswitcher tells the shading layout");
+                        tracing::info!(view = self.view, "vswitcher tells the shading layout");
                     }
                     _ => {}
                 }
@@ -82,35 +115,36 @@ impl Hub {
 }
 
 /// The routes for the page, and the task behind them.
-pub(super) fn start(address: &str, power: Arc<ServicePower>, wall: Arc<Wall>) -> Router {
+pub(super) fn start(
+    which: &Which,
+    address: &str,
+    power: Arc<ServicePower>,
+    wall: Option<Arc<Wall>>,
+) -> Router {
     let starting = ViewNews::Away {
         why: Away::Starting,
     };
     let hub = Arc::new(Hub {
+        view: which.view,
         news: watch::channel(starting).0,
         pages: watch::channel(0).0,
         orders: Mutex::new(None),
-        wall,
+        wall: wall.clone(),
     });
-    tokio::spawn(follow_for_previews(hub.clone()));
-    tokio::spawn(link(hub.clone(), socket_url(address), power));
+    if let Some(wall) = wall {
+        tokio::spawn(follow_for_previews(hub.clone(), wall));
+    }
+    let url = vswitcher_url(address, "/api/v1/ws");
+    tokio::spawn(link(hub.clone(), url, power));
     Router::new()
-        .route(LAYOUT_WS_URL, get(upgrade))
-        .route(COMMAND_URL, post(command))
+        .route(which.layout_url, get(upgrade))
+        .route(which.command_url, post(command))
         .with_state(hub)
 }
 
-/// vswitcher's WebSocket at `address`, which the config has checked.
-fn socket_url(address: &str) -> String {
-    let mut url = reqwest::Url::parse(address).expect("the config takes only http://<host>:<port>");
-    url.set_path("/api/v1/ws");
-    // the parser has written the scheme in small letters
-    url.as_str().replacen("http", "ws", 1)
-}
-
 /// The previews count as one more page for as long as somebody asks for them.
-async fn follow_for_previews(hub: Arc<Hub>) {
-    let mut takers = hub.wall.takers().subscribe();
+async fn follow_for_previews(hub: Arc<Hub>, wall: Arc<Wall>) {
+    let mut takers = wall.takers().subscribe();
     while takers.wait_for(|n| *n > 0).await.is_ok() {
         let _counted = Counted::new(&hub.pages);
         if takers.wait_for(|n| *n == 0).await.is_err() {
@@ -123,7 +157,7 @@ async fn follow_for_previews(hub: Arc<Hub>) {
 async fn link(hub: Arc<Hub>, url: String, power: Arc<ServicePower>) {
     let say = |rest| {
         let nobody = matches!(rest, Rest::Nobody);
-        hub.wall.places((!nobody).then_some(None));
+        hub.places((!nobody).then_some(None));
         let End(why, detail) = match rest {
             Rest::Nobody => End(Away::Starting, "nobody watches".into()),
             Rest::ServiceOff => End(Away::ServiceOff, String::new()),
@@ -180,18 +214,14 @@ struct Whole {
 /// The parts of its state that this service follows. A change has only those that changed, each whole.
 #[derive(Deserialize)]
 struct Parts {
-    views: Option<Views>,
+    /// By name. Only the page's own is read: another one says nothing about it.
+    views: Option<HashMap<String, Value>>,
     sources: Option<Vec<Source>>,
     grading: Option<Grading>,
     /// Since vswitcher 1.9.0 (shading#132).
     luts: Option<Vec<Lut>>,
     /// Since vswitcher 0.13 (vswitcher#41). Never changed by a command.
     previews: Option<Layout>,
-}
-
-#[derive(Deserialize)]
-struct Views {
-    shading: Option<Layout>,
 }
 
 #[derive(Deserialize)]
@@ -212,15 +242,17 @@ struct Followed {
 
 impl Followed {
     /// What the editor shows, if it can.
-    fn view(&self) -> Result<ViewState, &'static str> {
-        let layout = self.layout.clone().ok_or("the view is not there")?;
+    fn view(&self) -> Result<ViewState, (Away, &'static str)> {
+        let bad = |detail| (Away::Unreadable, detail);
+        let layout = self.layout.clone();
+        let layout = layout.ok_or((Away::NoView, "vswitcher does not have it"))?;
         if !layout.is_sound() {
-            return Err("a layout that does not hold together");
+            return Err(bad("a layout that does not hold together"));
         }
         Ok(ViewState {
             layout,
             sources: self.sources.clone(),
-            grading: self.grading.clone().ok_or("no grading")?,
+            grading: self.grading.clone().ok_or(bad("no grading"))?,
             luts: self.luts.clone(),
         })
     }
@@ -290,13 +322,21 @@ impl Talk<'_> {
             .map_err(End::silent)
     }
 
+    /// The layout of this view, `None` when vswitcher does not have it.
+    fn layout(&self, mut views: HashMap<String, Value>) -> Result<Option<Layout>, End> {
+        let own = views.remove(self.hub.view);
+        own.map(serde_json::from_value)
+            .transpose()
+            .map_err(End::unreadable)
+    }
+
     async fn hear(&mut self, text: &str) -> Result<(), End> {
         match serde_json::from_str(text).map_err(End::unreadable)? {
             Said::State { state } => {
                 let parts = state.parts;
                 self.followed = Some(Followed {
                     rev: state.rev,
-                    layout: parts.views.and_then(|v| v.shading),
+                    layout: self.layout(parts.views.unwrap_or_default())?,
                     sources: parts
                         .sources
                         .ok_or_else(|| End::unreadable("a state without sources"))?,
@@ -308,6 +348,7 @@ impl Talk<'_> {
                 self.tell()
             }
             Said::Change { rev, set } => {
+                let layout = set.views.map(|views| self.layout(views)).transpose()?;
                 let Some(followed) = self.followed.as_mut().filter(|_| self.owed.is_none()) else {
                     return Ok(());
                 };
@@ -315,8 +356,8 @@ impl Talk<'_> {
                     return self.ask_again(rev).await;
                 }
                 followed.rev = rev;
-                if let Some(views) = set.views {
-                    followed.layout = views.shading;
+                if let Some(layout) = layout {
+                    followed.layout = layout;
                 }
                 if let Some(sources) = set.sources {
                     followed.sources = sources;
@@ -370,11 +411,10 @@ impl Talk<'_> {
         if let Some(followed) = &self.followed {
             let previews = followed.previews.as_ref();
             let places = previews.and_then(|layout| Places::of(layout, &followed.sources));
-            self.hub.wall.places(Some(places));
+            self.hub.places(Some(places));
             match followed.view() {
                 Ok(state) => self.hub.say(ViewNews::State(state), ""),
-                Err(detail) => {
-                    let why = Away::Unreadable;
+                Err((why, detail)) => {
                     self.hub.say(ViewNews::Away { why }, detail);
                 }
             }
@@ -399,14 +439,14 @@ impl Talk<'_> {
             return Ok(());
         }
         let command = request.command;
-        tracing::info!(?command, "shading layout");
+        tracing::info!(view = self.hub.view, ?command, "shading layout");
         self.waiting.retain(|_, answer| !answer.is_closed());
         self.commands += 1;
         let id = self.commands.to_string();
         let mut message = json!(command);
         message["type"] = "command".into();
         message["id"] = id.as_str().into();
-        message["args"]["view"] = VIEW.into();
+        message["args"]["view"] = self.hub.view.into();
         self.waiting.insert(id, answer);
         self.send(message).await
     }

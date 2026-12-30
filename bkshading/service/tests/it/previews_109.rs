@@ -124,6 +124,7 @@ impl Place {
         let config = VswitcherConfig {
             address,
             picture_socket: dir.path().join("picture.sock"),
+            big_picture_socket: dir.path().join("big.sock"),
             previews_socket: socket.clone(),
         };
         let wall = Arc::<Wall>::default();

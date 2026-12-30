@@ -90,7 +90,6 @@ impl Rig {
             grade: Grader::default(),
             chart: ChartStore::open(Some(dir.path().join("chart.json"))),
             presence: bkshading::presence::PresenceTable::new(),
-            obs: bkshading::obs::ObsWatch::default(),
         };
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = l.local_addr().unwrap();

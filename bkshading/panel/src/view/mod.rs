@@ -1,9 +1,12 @@
 //! The page `/view` (shading#82): the picture vswitcher draws for shading, in a window of its own.
+//! `/view-big` (shading#150) is the same page with another picture, one source large.
 //! It shares only the code with the panel: no store, no `/ws`, no beat. The picture is
 //! `wstack_view`'s; the editor of its layout (`editor`, `layout_io`) works also without one.
 
 mod editor;
 mod layout_io;
+mod line;
+mod sound;
 
 use leptos::ev;
 use leptos::html::Canvas;
@@ -13,20 +16,15 @@ use wstack_view::page::{Player, Shown};
 use wstack_view::rules::{Decoder, Numbers};
 
 use crate::behave::view::notice;
+use crate::behave::view_link::{self, ViewPlace};
 use crate::store::net::fetch_within;
 use editor::{failure, Fields, Settings};
 use layout_io::Editor;
+use sound::Sound;
 
-/// Where the page is.
-pub const PATH: &str = "/view";
-
-/// Where the service has the picture.
-const PICTURE_PATH: &str = "/api/view/ws";
-
-/// Whether this address is the view's.
-pub fn is_here() -> bool {
-    let path = web_sys::window().and_then(|w| w.location().pathname().ok());
-    path.as_deref() == Some(PATH)
+/// Which of the pages this address is, `None` for the panel's.
+pub fn here() -> Option<&'static ViewPlace> {
+    view_link::at(&web_sys::window()?.location().pathname().ok()?)
 }
 
 /// Whether the service is there. A browser does not say why a WebSocket was refused.
@@ -40,7 +38,7 @@ fn ms(value: Option<f64>) -> String {
 }
 
 #[component]
-pub fn ViewPage() -> impl IntoView {
+pub fn ViewPage(place: &'static ViewPlace) -> impl IntoView {
     // `/view?stats` opens with the numbers
     let search = web_sys::window().and_then(|w| w.location().search().ok());
     let open = RwSignal::new(search.as_deref() == Some("?stats"));
@@ -55,9 +53,9 @@ pub fn ViewPage() -> impl IntoView {
     let player = StoredValue::new_local(None);
     canvas.on_load(move |canvas| {
         let tell = move |now: &Shown| shown.set(now.clone());
-        player.set_value(Some(Player::new(canvas, PICTURE_PATH, tell)));
+        player.set_value(Some(Player::new(canvas, place.picture, tell)));
     });
-    let editor = Editor::start();
+    let editor = Editor::start(place);
     // the picture's own rectangle in the window, which can have another shape
     let ratio = Memo::new(move |_| {
         let ratio = size.get().or_else(|| {
@@ -96,6 +94,7 @@ pub fn ViewPage() -> impl IntoView {
                     {move || why.get().map(|n| n.1)}
                 </p>
             </Show>
+            {place.sound.map(|path| view! { <Sound path=path /> })}
             <button
                 type="button"
                 class="view-info"

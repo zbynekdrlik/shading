@@ -154,7 +154,7 @@ fn sources(editor: Editor) -> impl IntoView {
     }
 }
 
-fn false_colors(editor: Editor) -> impl IntoView {
+fn false_colors(editor: Editor, is_whole: bool) -> impl IntoView {
     // the own LUTs of vswitcher come and go while the settings are open
     let offered = Memo::new(move |_| {
         let state = editor.state.read();
@@ -172,7 +172,7 @@ fn false_colors(editor: Editor) -> impl IntoView {
         (!state.false_colors().contains(which)).then(|| false_color_name(state, which))
     });
     view! {
-        <small>"False color v tomto políčku"</small>
+        <small>{if is_whole { "False color" } else { "False color v tomto políčku" }}</small>
         <div class="view-choices" role="group" aria-label="False color" data-testid="view-false-color">
             <For each=move || offered.get() key=|button| button.clone().0 + button.1.word() let:button>
                 {
@@ -211,6 +211,7 @@ pub fn failure(editor: Editor) -> impl IntoView {
 struct Open {
     area: usize,
     is_upper: bool,
+    is_whole: bool,
     title: String,
     style: String,
 }
@@ -226,6 +227,7 @@ pub fn Settings(editor: Editor) -> impl IntoView {
         Some(Open {
             area: place.area,
             is_upper: state.layout.is_upper(area),
+            is_whole: state.layout.is_whole(area),
             title: area_title(&state.layout, area),
             style: menu_style(&state.layout, area),
         })
@@ -235,7 +237,7 @@ pub fn Settings(editor: Editor) -> impl IntoView {
             view! { <small>"Obraz sa prepína na Stream Decku."</small> }.into_any()
         } else {
             view! {
-                {divisions(editor)}
+                {(!open.is_whole).then(|| divisions(editor))}
                 {sources(editor)}
             }
             .into_any()
@@ -255,7 +257,7 @@ pub fn Settings(editor: Editor) -> impl IntoView {
                     </button>
                     <b>{open.title.clone()}</b>
                     {picture}
-                    {false_colors(editor)}
+                    {false_colors(editor, open.is_whole)}
                     {failure(editor)}
                 </section>
             </div>

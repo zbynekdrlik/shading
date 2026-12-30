@@ -32,9 +32,9 @@ pub fn main() {
     // A panic shows in the console (the E2E's zero-console gate catches it), before the mount so a
     // panic during mount is captured.
     console_error_panic_hook::set_once();
-    if view::is_here() {
-        leptos::prelude::document().set_title("Shading — obraz zo strižne");
-        leptos::mount::mount_to_body(view::ViewPage);
+    if let Some(place) = view::here() {
+        leptos::prelude::document().set_title(place.title);
+        leptos::mount::mount_to_body(move || view::ViewPage(view::ViewPageProps { place }));
     } else {
         leptos::mount::mount_to_body(app::App);
     }

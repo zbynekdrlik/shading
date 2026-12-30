@@ -903,7 +903,7 @@ UseDomains=no
     kind, ageMs, seq?, stalledMs?, wallGapMs?}]}`, the last 200 events in memory, in arrival
     order (gone at restart; a beacon can overtake a send in flight, `atMs` is the event's own
     time).
-- **Named panels and their machine's OBS in `GET /api/status` (since v0.2.38, shading#68, additive;
+- **Named panels in `GET /api/status` (since v0.2.38, shading#68, additive;
   contract stays 2; requested by dcontroller#294).**
   - A panel opened with `?panel=<name>` keeps the name in its browser (`localStorage`
     `shading.panel`; lower case `[a-z0-9-]`, 32 characters; `?panel=` alone forgets it).
@@ -916,21 +916,13 @@ UseDomains=no
     live}]}`: every page heard in the last 10 minutes (memory only, at most 64, at most 8 per
     client), most recent first, kept per (client, page): another host posting a page's id makes
     its own entry. `live` = a beat younger than 10 s from a visible page.
-  - `GET /api/status` gains `panels: {<name>: {live, obs?}}`: NAMED panels only (several pages of
-    one name: live if any is), plus every configured `[[panel]]` that watches an OBS. Always
+  - `GET /api/status` gains `panels: {<name>: {live}}`: NAMED panels only (several pages of
+    one name: live if any is). Always
     present on the service (`{}` when nothing is named); the relay's `/api/status` has no
     `panels`. A reader checks `panels.grading-pp.live`; a missing key = not live.
-  - `obs` = `{running, fps, renderSkippedPct, live, reason?}`: the service reads the panel
-    machine's OBS over obs-websocket v5 every 2 s (`GetStats` + `GetVideoSettings`). `running` =
-    OBS answered less than 10 s ago; `fps` = its active fps, `renderSkippedPct` = render frames
-    skipped % (both `null` when not running); `live` = running AND fps >= 0.9 x OBS's own video
-    fps; `reason` says why not live (a refused connection, a timeout, `authentication failed
-    (password refused)`, the fps below 90 %).
-  - NEW optional service config `[[panel]]` tables: `name` (as `?panel=` keeps it), `obs_url`
-    (`ws://<host>:4455`) and `obs_password_file` (both or neither; the file is mode 600, owned by
-    the service's user, read at every connect, never logged, never in any answer). A bad table is
-    refused at load (`--check-config` catches it). Without `[[panel]]` nothing is watched and no
-    `obs` key appears.
+  - **Gone since v1.12.0 (shading#82):** the watch of the panel machine's OBS, that is the key
+    `panels.<name>.obs` and the config's `[[panel]]` tables. The notebook in Poprad works without OBS.
+    A config that still has such a table loads, the table does nothing.
 - **Each camera's control in `GET /api/status` (since v0.2.39, shading#72, additive; contract
   stays 2; requested by dcontroller#294).**
   - The service's `GET /api/status` gains `cameras: {<camera id>: {control}}`, one entry per camera
@@ -1175,6 +1167,7 @@ UseDomains=no
   [vswitcher]
   address = "http://127.0.0.1:8780"    # required: vswitcher's API on this strih, http://<host>:<port>
   # picture_socket = "/run/bkshading-picture/picture.sock"   # the default
+  # big_picture_socket = "/run/bkshading-picture/big.sock"   # the default, since v1.12.0 (shading#150)
   # previews_socket = "/run/bkshading-picture/previews.sock" # the default, since shading#109
   ```
   Another key in the table, or an `address` that is more than host and port, is refused at load
@@ -1195,6 +1188,16 @@ UseDomains=no
   - **Since v1.3.1 (shading#126)** the picture's way is the shared part `wstack-view`; its bytes are the same,
     so a program, a service and an open page of v1.2.0 or newer go on with each other. A page that is hidden for
     ten seconds lets go of the picture, and takes it again when it is seen.
+  - **The large picture (since v1.12.0, shading#150, additive).** The page `/view-big` shows one source at
+    1920x1080, in a window of its own beside the multiview. It is vswitcher's view `shading-big` (share
+    `vswitcher/shading-big`), which vswitcher has from 1.13.0; with an older one the page says so. It goes the
+    same way as the multiview, by `/api/view-big/ws`, `/api/view-big/layout` and `/api/view-big/command`, with a
+    connection to vswitcher of its own while such a page is open. Of its commands only `field` and
+    `false-color` pass, on that view alone. vswitcher keeps the choice.
+  - **The sound of the program (since v1.12.0, shading#148, additive).** The page `/view` has a key for it, off
+    when the page opens. The service takes it from `<address>/api/v1/listen/program` of vswitcher (from 1.13.0;
+    with an older one the page says so) and gives it on at `/api/view/listen`, with one connection to vswitcher
+    for all pages, only while one listens.
   - A browser decodes the picture only on a secure page, so `/view` needs the `[tls]` name; at the bare
     IP it says that https is needed. The layout can be changed there too.
 
@@ -1237,6 +1240,10 @@ without `[vswitcher]`, everything is as before; it needs installing only on a st
   time, with at most 24 Mbit/s, on `picture-small.sock` beside `--socket`, only while a viewer's line does
   not carry the whole stream. Install program and service together: a service from v1.2.0 with an older
   program has nothing for such a viewer. Nothing else has to be installed or allowed for it.
+- **The large picture (since v1.12.0, shading#150):** the same process encodes the share
+  `vswitcher/shading-big` (`--big-share`) on `big.sock` beside `--socket` (`--big-socket`), with the same
+  options as the multiview, only while somebody watches it. A vswitcher without that share is no fault:
+  the program waits for it. Nothing else has to be installed or allowed for it.
 - **camera-box must provide:**
   - the system user and group `bkshading-picture`, which the unit runs as;
   - the **service's** user in the group `bkshading-picture`: the socket

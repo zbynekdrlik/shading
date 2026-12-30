@@ -12,7 +12,6 @@ use bkshading::aggregator::Aggregator;
 use bkshading::config::ServiceConfig;
 use bkshading::http::{router, AppState};
 use bkshading::layout::LayoutStore;
-use bkshading::obs::ObsWatch;
 use bkshading::presence::PresenceTable;
 use bkshading::preview::store::PreviewStore;
 use bkshading::registry::RelayRegistry;
@@ -78,7 +77,6 @@ async fn serve(cfg: ServiceConfig) -> Svc {
         grade: Default::default(),
         chart: Default::default(),
         presence: PresenceTable::new(),
-        obs: ObsWatch::default(),
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

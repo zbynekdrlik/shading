@@ -15,7 +15,6 @@ pub mod layout;
 pub mod lifecycle;
 pub mod memory;
 pub mod monitor;
-pub mod obs;
 pub mod power;
 pub mod presence;
 pub mod presets;

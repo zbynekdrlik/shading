@@ -66,6 +66,7 @@ const skinConfig = path.resolve(__dirname, "e2e-skin-config.toml");
 
 // The workers inherit it; they load this file again and would make a directory of their own.
 process.env.VIEW_SOCKET ||= path.join(LAYOUT_DIR, "picture.sock");
+process.env.VIEW_BIG_SOCKET ||= path.join(LAYOUT_DIR, "big.sock");
 process.env.VSWITCHER_ADDRESS = `127.0.0.1:${VSWITCHER_PORT}`;
 const viewConfig = path.join(LAYOUT_DIR, "view.toml");
 fs.writeFileSync(
@@ -74,6 +75,7 @@ fs.writeFileSync(
 [vswitcher]
 address = "http://${process.env.VSWITCHER_ADDRESS}"
 picture_socket = ${JSON.stringify(process.env.VIEW_SOCKET)}
+big_picture_socket = ${JSON.stringify(process.env.VIEW_BIG_SOCKET)}
 `
 );
 

@@ -63,66 +63,10 @@ pub struct ServiceConfig {
     /// mediabox's machine identity file (`--machine-file`; not a config key).
     #[serde(skip, default = "default_machine_file")]
     pub machine_file: PathBuf,
-    /// Named operator panels whose machine's OBS the service watches (shading#68, `[[panel]]`
-    /// tables). A panel needs no table to be named (`?panel=` on its URL); a table only adds OBS.
-    #[serde(default, rename = "panel")]
-    pub panels: Vec<PanelConfig>,
     /// The video switcher whose picture the page `/view` shows (shading#82, the optional
     /// `[vswitcher]` table). Absent = no such picture, no route and no task for it.
     #[serde(default)]
     pub vswitcher: Option<VswitcherConfig>,
-}
-
-/// `[[panel]]` (shading#68): a named panel's machine OBS, read over obs-websocket v5.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PanelConfig {
-    /// The panel's name, as its URL's `?panel=` gives it (`grading-pp`).
-    pub name: String,
-    /// The OBS websocket of the panel's machine (`ws://<host>:4455`). Absent = OBS not watched.
-    #[serde(default)]
-    pub obs_url: Option<String>,
-    /// The obs-websocket password file (mode 600, owned by the service's user; never in this
-    /// config, never logged, never in any answer). Absent = OBS not watched.
-    #[serde(default)]
-    pub obs_password_file: Option<PathBuf>,
-}
-
-impl PanelConfig {
-    /// The OBS to watch: its url and password file, when both are set.
-    pub fn obs(&self) -> Option<(&str, &std::path::Path)> {
-        Some((self.obs_url.as_deref()?, self.obs_password_file.as_deref()?))
-    }
-
-    fn validate(&self, seen: &mut Vec<String>) -> anyhow::Result<()> {
-        if bkshading_proto::presence::clean_panel_name(&self.name).as_deref() != Some(&self.name) {
-            anyhow::bail!(
-                "[[panel]] name {:?}: lower case letters, digits and '-' only (as ?panel= keeps it)",
-                self.name
-            );
-        }
-        if seen.contains(&self.name) {
-            anyhow::bail!("[[panel]] name {:?} is listed twice", self.name);
-        }
-        seen.push(self.name.clone());
-        if let Some(url) = &self.obs_url {
-            let ok =
-                reqwest::Url::parse(url).is_ok_and(|u| u.scheme() == "ws" && u.host().is_some());
-            if !ok {
-                anyhow::bail!(
-                    "[[panel]] {}: obs_url {url:?} must be ws://<host>:<port>",
-                    self.name
-                );
-            }
-        }
-        if self.obs_url.is_some() != self.obs_password_file.is_some() {
-            anyhow::bail!(
-                "[[panel]] {}: obs_url and obs_password_file go together (obs-websocket with auth)",
-                self.name
-            );
-        }
-        Ok(())
-    }
 }
 
 fn default_tls_port() -> u16 {
@@ -291,10 +235,6 @@ impl ServiceConfig {
                 "[preview] ndi = false needs [vswitcher]: the previews have no other source"
             );
         }
-        let mut panel_names = Vec::new();
-        for panel in &self.panels {
-            panel.validate(&mut panel_names)?;
-        }
         if let Some(s) = self.expected_shutter.filter(|s| *s <= 0) {
             anyhow::bail!("expected_shutter {s} must be a positive denominator (100 = 1/100 s)");
         }
@@ -348,7 +288,6 @@ impl ServiceConfig {
             expected_display_lut: None,
             machine: None,
             machine_file: default_machine_file(),
-            panels: Vec::new(),
             vswitcher: None,
         }
     }

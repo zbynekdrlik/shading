@@ -69,7 +69,7 @@ pub struct RigStatus {
     /// `false`: this service never takes `PUT /api/state`.
     pub switchable: bool,
     /// The service's NAMED operator panels (shading#68, additive, contract stays 2): `{<name>:
-    /// {live, obs?}}`. Always present on the service (`{}` when no panel is named), never on the
+    /// {live}}`. Always present on the service (`{}` when no panel is named), never on the
     /// relay.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub panels: Option<std::collections::BTreeMap<String, crate::presence::NamedPanelStatus>>,
