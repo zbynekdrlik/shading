@@ -464,3 +464,17 @@ fn the_step_back_is_offered_again_only_when_it_did_not_get_through() {
     assert!(!pressed.missed(&state(), false), "still under way");
     assert!(!undo.missed(&state(), true));
 }
+
+#[test]
+fn a_fine_step_stays_shown_while_the_camera_still_reports_the_old_value() {
+    let old = with_lift(0.010);
+    let mut s = Sender::default();
+    s.push(&Part::Red.set(WheelKind::Lift, 0.012), 0.0);
+    assert!(s.next(0.0).is_some());
+    s.answered(Sent::Ok, 50.0);
+    s.reported(&old, false);
+    assert_eq!(s.shown(&old, 60.0).lift.unwrap().red, 0.012);
+    s.reported(&with_lift(0.0122), false);
+    let later = with_lift(0.4);
+    assert_eq!(s.shown(&later, 70.0), later, "the camera has it");
+}
