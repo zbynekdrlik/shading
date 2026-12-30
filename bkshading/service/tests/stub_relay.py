@@ -583,12 +583,14 @@ class Handler(BaseHTTPRequestHandler):
             if delay_ms:
                 time.sleep(delay_ms / 1000.0)
             with _lock:
+                _state.pop("notApplied", None)
+                _state.pop("notAppliedReason", None)
                 if refuse:
-                    answer = copy.deepcopy(_state)
-                    answer["notApplied"] = [k for k, v in body.items() if v is not None]
+                    # As the real relay, whose cached read keeps it: the service's next poll says so too.
+                    _state["notApplied"] = [k for k, v in body.items() if v is not None]
                     if reason is not None:
-                        answer["notAppliedReason"] = {k: reason for k in answer["notApplied"]}
-                    self._json(200, {"applied": 0, "state": answer})
+                        _state["notAppliedReason"] = {k: reason for k in _state["notApplied"]}
+                    self._json(200, {"applied": 0, "state": _state})
                     return
                 if not _apply_writes:
                     self._json(200, {"ok": True})
