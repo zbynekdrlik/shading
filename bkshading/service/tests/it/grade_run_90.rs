@@ -399,6 +399,20 @@ impl Rig {
         }
     }
 
+    /// Mode "propose" and a press for one suggestion, which is there.
+    async fn suggested(&mut self) -> GradeReport {
+        self.set(json!({ "mode": "propose" })).await;
+        self.suggested_again().await
+    }
+
+    async fn suggested_again(&mut self) -> GradeReport {
+        self.watched(4).await;
+        let answer = self.press("suggest", false).await;
+        assert!(answer.get("error").is_none(), "{answer}");
+        self.watched(2).await;
+        self.report().await
+    }
+
     pub async fn auto_on_both(&self) {
         for id in ["cam1", "cam2"] {
             let path = format!("/api/cameras/{id}/grade");
@@ -872,17 +886,11 @@ async fn a_restart_knows_its_own_write_and_sees_a_hand_from_the_time_it_was_down
 async fn a_proposal_writes_nothing_until_it_is_pressed_and_can_be_taken_back() {
     let mut rig = Rig::new(4500, true, TALLY, Grader::default()).await;
     rig.in_program(1);
-    rig.set(json!({ "mode": "propose" })).await;
-    rig.watched(12).await;
+    let report = rig.suggested().await;
     assert_eq!(rig.relay.written(), 0);
-    let report = rig.report().await;
     assert_eq!(report.status, GradeStatus::Proposal);
     assert!(report.proposal.iter().any(|c| c.key == "kelvin"));
     assert!(report.proposal.iter().any(|c| c.key == "saturation"));
-    // Its numbers stand still while somebody reads them.
-    rig.skin.color.hue = 113.0;
-    rig.watched(3).await;
-    assert_eq!(rig.report().await.proposal, report.proposal);
 
     assert_eq!(rig.press("apply", false).await, error("on-air"));
     rig.state.agg.set_tally(None);
@@ -906,16 +914,84 @@ async fn a_proposal_writes_nothing_until_it_is_pressed_and_can_be_taken_back() {
     assert_eq!(rig.press("undo", true).await, error("nothing-to-do"));
 }
 
+/// shading#152: in Poprad the suggestions came and went by themselves, and none could be used.
 #[tokio::test]
-async fn a_proposal_for_values_somebody_changed_is_not_written() {
+async fn a_suggestion_is_made_once_when_asked_for_and_stays_until_it_is_used() {
     let mut rig = Rig::new(4500, true, TALLY, Grader::default()).await;
     rig.in_program(2);
     rig.set(json!({ "mode": "propose" })).await;
-    rig.watched(12).await;
-    rig.relay.state.lock().unwrap().params.kelvin = Some(5000);
+    rig.watched(30).await;
+    let report = rig.report().await;
+    assert_eq!(report.status, GradeStatus::Ready, "nobody has asked");
+    assert!(report.proposal.is_empty());
+
+    let first = rig.suggested_again().await;
+    assert_eq!(first.status, GradeStatus::Proposal);
+    // Another person, another light, nobody at all, and the sheet closed for a while.
+    let person = rig.skin;
+    for (hue, saturation, brightness) in [(113.0, 0.17, 0.6), (123.0, 0.3, 0.4)] {
+        rig.skin.color = SkinColor { hue, saturation };
+        rig.skin.brightness = brightness;
+        rig.watched(45).await;
+        let now = rig.report().await;
+        assert_eq!(
+            (now.status, now.proposal),
+            (first.status, first.proposal.clone())
+        );
+    }
+    rig.now += 60_000;
+    rig.run(3).await;
+    rig.watched(3).await;
+    assert_eq!(rig.report().await.proposal, first.proposal);
+    // A kelvin turned by hand meanwhile: what the screen says is what the camera gets.
+    rig.relay.turn_kelvin(5000);
     rig.poll().await;
-    assert_eq!(rig.press("apply", false).await, error("nothing-to-do"));
-    assert_eq!(rig.relay.written(), 0);
+    let body = json!({ "proposal": first.proposal });
+    let path = "/api/cameras/cam1/grade/apply";
+    let answer = rig.call("POST", path, body).await.1;
+    assert!(answer.get("error").is_none(), "{answer}");
+    let kelvin = first.proposal.iter().find(|c| c.key == "kelvin").unwrap();
+    assert_eq!(rig.relay.kelvin(), Some(kelvin.to as i64));
+    let answer = rig.press("undo", false).await;
+    assert!(answer.get("error").is_none(), "{answer}");
+    assert_eq!(rig.relay.kelvin(), Some(5000), "as it was before the press");
+
+    // Used, so there is none until the next press.
+    rig.skin = person;
+    rig.watched(30).await;
+    assert_eq!(rig.report().await.status, GradeStatus::Ready);
+    let again = rig.suggested_again().await;
+    assert_eq!(again.status, GradeStatus::Proposal);
+    // One from an hour ago says nothing any more.
+    rig.now += 3_600_000;
+    rig.watched(2).await;
+    assert_eq!(rig.report().await.status, GradeStatus::Ready);
+}
+
+#[tokio::test]
+async fn a_suggestion_waits_for_a_face_and_a_failed_write_can_be_pressed_again() {
+    let mut rig = Rig::new(4500, true, TALLY, Grader::default()).await;
+    assert_eq!(rig.press("suggest", false).await, error("nothing-to-do"));
+    rig.in_program(2);
+    rig.set(json!({ "mode": "propose" })).await;
+    let dark = rig.skin.brightness;
+    rig.skin.brightness = 0.1;
+    rig.watched(4).await;
+    rig.press("suggest", false).await;
+    rig.watched(10).await;
+    assert_eq!(rig.report().await.status, GradeStatus::TooDark);
+    rig.skin.brightness = dark;
+    rig.watched(10).await;
+    let found = rig.report().await;
+    assert_eq!(found.status, GradeStatus::Proposal);
+
+    *rig.relay.broken.lock().unwrap() = true;
+    assert_eq!(rig.press("apply", false).await, error("not-written"));
+    *rig.relay.broken.lock().unwrap() = false;
+    rig.watched(2).await;
+    assert_eq!(rig.report().await.proposal, found.proposal);
+    let answer = rig.press("apply", false).await;
+    assert!(answer.get("error").is_none(), "{answer}");
 }
 
 #[tokio::test]
@@ -1048,8 +1124,7 @@ async fn a_stop_that_cannot_write_says_what_it_could_not() {
 async fn undo_gives_every_old_value_back_also_when_the_last_reading_is_old() {
     let mut rig = Rig::new(4500, true, TALLY, Grader::default()).await;
     rig.in_program(2);
-    rig.set(json!({ "mode": "propose" })).await;
-    rig.watched(12).await;
+    rig.suggested().await;
     let answer = rig.press("apply", false).await;
     assert!(answer.get("error").is_none(), "{answer}");
     assert_ne!(rig.relay.kelvin(), Some(4500));
@@ -1303,8 +1378,7 @@ async fn cut_while_writing() {
     let mut rig = Rig::new(4500, true, TALLY, Grader::default()).await;
     // A person's press without a confirmation: the settings file is being written when the cut comes.
     rig.in_program(2);
-    rig.set(json!({ "mode": "propose" })).await;
-    rig.watched(12).await;
+    rig.suggested().await;
     let (press, now) = (Default::default(), rig.now);
     let done = rig
         .cut_during(apply(&rig.state, &rig.cam, &press, now))
@@ -1331,13 +1405,13 @@ async fn cut_while_writing() {
 async fn a_press_writes_only_the_proposal_that_was_on_the_screen() {
     let mut rig = Rig::new(4500, true, TALLY, Grader::default()).await;
     rig.in_program(1);
-    rig.set(json!({ "mode": "propose" })).await;
-    rig.watched(12).await;
+    rig.suggested().await;
     let shown = rig.report().await.proposal;
     let body = json!({ "confirm": true, "proposal": shown });
     // While the question waited, the light changed.
     rig.skin.color.saturation = 0.17;
-    rig.watched(45).await;
+    rig.watched(12).await;
+    rig.suggested_again().await;
     assert_ne!(rig.report().await.proposal, shown);
     let path = "/api/cameras/cam1/grade/apply";
     let answer = rig.call("POST", path, body).await.1;
@@ -1346,10 +1420,7 @@ async fn a_press_writes_only_the_proposal_that_was_on_the_screen() {
     let shown = rig.report().await.proposal;
     let body = json!({ "confirm": true, "proposal": shown });
     let answer = rig.call("POST", path, body).await.1;
-    // It measures again; it does not say that it corrects by itself.
-    assert_eq!(answer["status"], "measuring");
-    rig.watched(3).await;
-    assert_eq!(rig.report().await.status, GradeStatus::Measuring);
+    assert_eq!(answer["status"], "ready");
 }
 
 #[tokio::test]
@@ -1378,7 +1449,7 @@ async fn the_proposal_a_panel_sends_back_is_known_at_every_strength() {
         rig.in_program(2);
         let body = json!({ "mode": "propose", "strength": strength });
         rig.set(body).await;
-        rig.watched(12).await;
+        rig.suggested_again().await;
         // As a browser does it: read, written again, and read by the service.
         let path = "/api/cameras/cam1/grade";
         let shown = rig.call("GET", path, Value::Null).await.1["proposal"].clone();

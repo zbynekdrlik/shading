@@ -108,6 +108,7 @@ pub fn headline(mode: GradeMode, status: GradeStatus) -> &'static str {
         S::Off => "Vypnuté.",
         S::InLook => "Obraz sedí so vzhľadom.",
         S::Correcting => "Dolaďujem obraz…",
+        S::Ready => "Farby navrhnem, keď stlačíš tlačidlo.",
         S::Proposal => "Mám návrh.",
         S::AtLimit => "Ďalej už farby nemením.",
         S::NotHelping => "Úpravy nepomáhajú, prestal som.",
@@ -142,6 +143,7 @@ pub fn explanation(report: &GradeReport) -> String {
         }
         S::InLook => "Netreba nič meniť.".into(),
         S::Correcting => "Idem po malých krokoch.".into(),
+        S::Ready => "Odmeriam tvár raz a návrh sa potom už sám nemení.".into(),
         S::Proposal => format!("„{APPLY_TEXT}“ zapíše do kamery:"),
         S::AtLimit => "Svetlo je priďaleko od vzhľadu. Skontroluj svetlo na tvári.".into(),
         S::NotHelping => "Kamera reaguje inak, než čakám. Skúsim to znova, keď sa zmení svetlo \

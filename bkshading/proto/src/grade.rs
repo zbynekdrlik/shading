@@ -35,6 +35,8 @@ pub enum GradeStatus {
     InLook,
     /// Automatic: it has just changed something, or changes more in a moment.
     Correcting,
+    /// Propose: nobody has asked for a suggestion since the last one was used.
+    Ready,
     /// Propose: the values wait for a press.
     Proposal,
     /// The picture is off, but the grader may not go further that way.
