@@ -98,7 +98,9 @@ pub enum PresetRefusal {
     NoValues,
     /// The recall named no camera.
     NoTargets,
-    /// The request body is not a recall (`{all, cameras, confirmPgm, onlyAperture}`).
+    /// The recall takes the look of a camera whose colours the preset does not hold.
+    NoLook,
+    /// The request body is not a recall (`{all, cameras, confirmPgm, onlyAperture, lookFrom}`).
     Malformed,
 }
 
@@ -111,6 +113,7 @@ impl PresetRefusal {
             PresetRefusal::Full => "full",
             PresetRefusal::NoValues => "no-values",
             PresetRefusal::NoTargets => "no-targets",
+            PresetRefusal::NoLook => "no-look",
             PresetRefusal::Malformed => "malformed",
         }
     }
@@ -123,6 +126,7 @@ impl PresetRefusal {
             PresetRefusal::Full,
             PresetRefusal::NoValues,
             PresetRefusal::NoTargets,
+            PresetRefusal::NoLook,
             PresetRefusal::Malformed,
         ]
         .into_iter()
@@ -239,7 +243,9 @@ pub const MAX_RECALL_TARGETS: usize = 64;
 /// A recall: onto every camera (`all`) or onto `cameras` (one, or the panel's selection).
 /// `confirmPgm` lists cameras whose iris the operator confirmed to move although they are in PGM
 /// (or the tally is not known). `onlyAperture` writes the iris alone (the panel's confirm button:
-/// the other values were written by the recall it confirms).
+/// the other values were written by the recall it confirms). `lookFrom` (shading#146) gives every
+/// target the stored colours of that ONE camera and nothing else: white, iris, ISO and shutter
+/// belong to each camera's own light and lens.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecallRequest {
@@ -251,6 +257,8 @@ pub struct RecallRequest {
     pub confirm_pgm: Vec<String>,
     #[serde(default)]
     pub only_aperture: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look_from: Option<String>,
 }
 
 /// Whether the service knows the tally at the recall: no `[tally]` configured (nothing to know),
@@ -429,6 +437,16 @@ pub fn plan_recall(
     if targets.is_empty() {
         return Err(PresetRefusal::NoTargets);
     }
+    let look = match &req.look_from {
+        None => None,
+        Some(from) => {
+            let color = preset.cameras.get(from).and_then(|v| v.color);
+            Some(PresetValues {
+                color: Some(color.ok_or(PresetRefusal::NoLook)?),
+                ..PresetValues::default()
+            })
+        }
+    };
     Ok(targets
         .into_iter()
         .map(|id| {
@@ -441,7 +459,7 @@ pub fn plan_recall(
             let Some(view) = views.iter().find(|v| v.id == id) else {
                 return skip(RecallSkip::UnknownCamera);
             };
-            let Some(values) = preset.cameras.get(&id) else {
+            let Some(values) = look.as_ref().or_else(|| preset.cameras.get(&id)) else {
                 return skip(RecallSkip::NotInPreset);
             };
             if !controllable(view) {

@@ -968,6 +968,9 @@ UseDomains=no
   - The NEW file `bkshading-presets.json` lives next to `--layout-file`, else next to `--config`
     (`--presets-file` moves it; none of the three = memory only). For camera-box: the strih unit's
     state directory gets one more file the service writes; nothing to provision.
+  - Since v1.10.0 (shading#146, additive) a recall takes `lookFrom: <id>`: every target gets the
+    stored `color` of that one camera and nothing else. A preset without colours of it answers
+    200 `{"error": "no-look"}`.
 - **Colour wheels (since v0.2.44, shading#83, additive).** Service<->panel only.
   - `CameraView.state.color` and the `color` key of `PUT /api/cameras/<id>/params` are the relay's,
     passed through.

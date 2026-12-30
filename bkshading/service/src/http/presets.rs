@@ -96,8 +96,9 @@ pub fn tally_knowledge(state: &AppState) -> TallyKnowledge {
     }
 }
 
-/// `POST /api/presets/:name/recall {all | cameras, confirmPgm, onlyAperture}` (shading#69): writes
-/// each target camera ITS OWN stored values through the same path as a panel press: `forward_set`
+/// `POST /api/presets/:name/recall {all | cameras, confirmPgm, onlyAperture, lookFrom}`
+/// (shading#69): writes each target camera ITS OWN stored values, or the colours of the camera
+/// `lookFrom` (shading#146), through the same path as a panel press: `forward_set`
 /// and the immediate push, cameras in parallel. A camera in PGM, or every camera while a
 /// configured tally is not known, keeps its iris unless `confirmPgm` names it; an unknown, offline
 /// or absent camera is skipped and named. The body is read as text (any content type, at most
@@ -143,7 +144,7 @@ pub(super) async fn recall_preset(
     tracing::info!(client, preset = %preset.name, all = req.all,
         cameras = ?plan.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
         confirm_pgm = ?req.confirm_pgm.iter().take(plan.len()).collect::<Vec<_>>(),
-        only_aperture = req.only_aperture, tally = ?tally, "presets: recall");
+        only_aperture = req.only_aperture, look_from = ?req.look_from, tally = ?tally, "presets: recall");
     let writes = plan.into_iter().map(|step| {
         let state = state.clone();
         async move {

@@ -4,7 +4,7 @@
 //! codec keeps the colours out of the picture. The rules are `behave::color`, the writes
 //! `store::color_io`.
 
-use bkshading_proto::color::{ColorState, Wheel, WheelKind};
+use bkshading_proto::color::{ColorSet, ColorState, Wheel, WheelKind};
 use leptos::ev;
 use leptos::html;
 use leptos::prelude::*;
@@ -12,9 +12,10 @@ use leptos::task::spawn_local;
 use wasm_bindgen::JsCast;
 
 use crate::behave::color::{
-    balance_text, codec_notice, drag, in_program, key_move, keyboard, luma_set, luma_span,
-    not_taken, number, percent, point_place, range_text, reset_all, switch_refusal, wheel_name,
-    wheel_reset, wheel_title, CodecNotice, Draft, Entry, Knob, Part, Undo, LUMA_TITLE, RANGE_MS,
+    balance_text, codec_notice, drag, give_button, given_text, in_program, key_move, keyboard,
+    luma_set, luma_span, not_taken, number, percent, point_place, range_text, reset_all, stepped,
+    switch_refusal, wheel_name, wheel_reset, wheel_steps, wheel_title, CodecNotice, Draft, Entry,
+    Knob, Part, Undo, GIVE_BACK_TITLE, GIVE_TEXT, GIVE_TITLE, KNOB_STEP, LUMA_TITLE, RANGE_MS,
     RESET_ALL_TEXT, RESET_ALL_TITLE, RESET_LUMA_TITLE, RESET_TITLE, RESET_WHEEL_TITLE,
     SWITCH_CONFIRM, SWITCH_IN_PGM, SWITCH_NO, SWITCH_RUNS, SWITCH_TEXT, SWITCH_YES, UNDO_TEXT,
     UNDO_TITLE,
@@ -175,6 +176,7 @@ fn Sheet(id: String) -> impl IntoView {
                                     span=k.range()
                                     range=k.range()
                                     neutral=k.neutral()
+                                    step=KNOB_STEP
                                     value=value
                                     off=off
                                     on_value=Callback::new(move |v| write(k.set(v)))
@@ -195,8 +197,104 @@ fn Sheet(id: String) -> impl IntoView {
                     })
                     .collect_view()}
             </div>
+            <Give id=id now=now />
         </section>
     }
+}
+
+/// The colours given to another camera, with its own from before for one step back.
+#[derive(Clone, PartialEq)]
+struct Given {
+    to: String,
+    before: ColorSet,
+    back: bool,
+}
+
+/// The line that gives this camera's colours to another one (shading#146).
+#[component]
+fn Give(id: StoredValue<String>, now: Memo<Option<ColorState>>) -> impl IntoView {
+    let store = expect_context::<Store>();
+    let given = RwSignal::new(None::<Given>);
+    let targets = Memo::new(move |_| {
+        store.cameras.with(|cams| {
+            cams.iter()
+                .filter(|c| c.id != id.get_value() && can_take(c))
+                .map(|c| (c.id.clone(), give_button(c)))
+                .collect::<Vec<_>>()
+        })
+    });
+    let give = move |to: String| {
+        let look = now.get_untracked().as_ref().and_then(ColorSet::of_state);
+        let own = store
+            .camera(&to)
+            .and_then(|c| untrack(|| store.shown_color(&c)))
+            .as_ref()
+            .and_then(ColorSet::of_state);
+        if let (Some(look), Some(own)) = (look, own) {
+            store.write_color(&to, &look);
+            // A second press on the same camera keeps its colours from before the first one.
+            let before = given
+                .get_untracked()
+                .filter(|g| g.to == to && !g.back)
+                .map_or(own, |g| g.before);
+            given.set(Some(Given {
+                to,
+                before,
+                back: false,
+            }));
+        }
+    };
+    let step_back = move |_| {
+        if let Some(g) = given.get_untracked() {
+            store.write_color(&g.to, &g.before);
+            given.set(Some(Given { back: true, ..g }));
+            // The pressed button hides: the focus stays in the sheet.
+            focus(SHEET);
+        }
+    };
+    let text = move || {
+        given.get().map(|g| {
+            let label = store.camera(&g.to).map_or(g.to.clone(), |c| c.label);
+            given_text(&label, g.back, store.color_failure(&g.to))
+        })
+    };
+    view! {
+        <div class="give" hidden=move || targets.with(Vec::is_empty) title=GIVE_TITLE>
+            <span class="klab">{GIVE_TEXT}</span>
+            <For each=move || targets.get() key=|t| t.clone() let:t>
+                {
+                    let (to, text) = t;
+                    let role = format!("color-give-{to}");
+                    view! {
+                        <button
+                            type="button"
+                            data-role=role
+                            disabled=move || now.with(Option::is_none)
+                            on:click=move |_| give(to.clone())
+                        >
+                            {text}
+                        </button>
+                    }
+                }
+            </For>
+            <span class="gsaid" data-role="color-given" role="status">{text}</span>
+            <button
+                type="button"
+                class:gone=move || given.with(|g| g.as_ref().is_none_or(|g| g.back))
+                data-role="color-give-back"
+                title=GIVE_BACK_TITLE
+                on:click=step_back
+            >
+                {UNDO_TEXT}
+            </button>
+        </div>
+    }
+}
+
+/// Whether `cam` reports colours now, so that it can take others.
+fn can_take(cam: &bkshading_proto::wire::CameraView) -> bool {
+    bkshading_proto::preset::controllable(cam)
+        && cam.state.as_ref().is_some_and(|s| s.color.is_some())
 }
 
 /// The field somebody is in, for the one control that must not write it.
@@ -348,9 +446,8 @@ fn WheelControl(
     kind: WheelKind,
     value: Memo<Option<Wheel>>,
     off: Signal<bool>,
-    write: Callback<bkshading_proto::color::ColorSet>,
+    write: Callback<ColorSet>,
 ) -> impl IntoView {
-    use bkshading_proto::color::ColorSet;
     let grab = StoredValue::new(None::<Grab>);
     let dead = Signal::derive(move || off.get() || value.with(Option::is_none));
     let wheel = move || value.get().unwrap_or(Wheel::all(kind.neutral()));
@@ -403,6 +500,7 @@ fn WheelControl(
     };
     let place = Memo::new(move |_| point_place(kind, &wheel()));
     let key = kind.key();
+    let (part_step, luma_step) = wheel_steps(kind);
 
     view! {
         <div class="wheelbox" class:dead=dead data-wheel=key>
@@ -449,11 +547,12 @@ fn WheelControl(
                         view! {
                             <span class="part">
                                 <span class="letter" aria-hidden="true">{p.letter()}</span>
-                                <NumberField
+                                <Stepped
                                     role=format!("color-{key}-{}", p.key())
                                     label=format!("{} {}", wheel_name(kind), p.name())
                                     range=kind.range()
                                     neutral=kind.neutral()
+                                    step=part_step
                                     value=Memo::new(move |_| value.get().map(|w| p.value(&w)))
                                     off=off
                                     on_value=Callback::new(move |v| write.run(p.set(kind, v)))
@@ -471,6 +570,7 @@ fn WheelControl(
                     span=luma_span(kind)
                     range=kind.range()
                     neutral=kind.neutral()
+                    step=luma_step
                     value=Memo::new(move |_| value.get().map(|w| w.luma))
                     off=off
                     on_value=Callback::new(move |v| write.run(luma_set(kind, v)))
@@ -491,6 +591,58 @@ fn WheelControl(
     }
 }
 
+/// A number field between a minus and a plus: one press is one `step` from the shown value, which
+/// already holds the presses before it (shading#147).
+#[component]
+fn Stepped(
+    role: String,
+    /// The buttons' roles are `<name>-dec` and `<name>-inc`; the field's own role by default.
+    #[prop(optional)]
+    name: Option<String>,
+    label: String,
+    range: (f64, f64),
+    neutral: f64,
+    step: f64,
+    value: Memo<Option<f64>>,
+    off: Signal<bool>,
+    on_value: Callback<f64>,
+) -> impl IntoView {
+    let name = name.unwrap_or_else(|| role.clone());
+    let button = |dir: f64| {
+        let (end, sign, word) = if dir < 0.0 {
+            ("dec", "−", "o krok nižšie")
+        } else {
+            ("inc", "+", "o krok vyššie")
+        };
+        let press = move |_| {
+            let to = value.get_untracked();
+            if let Some(to) = to.and_then(|v| stepped(v, dir, step, range)) {
+                on_value.run(to);
+            }
+        };
+        view! {
+            <button
+                type="button"
+                class="pm"
+                data-role=format!("{name}-{end}")
+                aria-label=format!("{label} {word}")
+                disabled=move || off.get() || value.with(Option::is_none)
+                on:click=press
+            >
+                {sign}
+            </button>
+        }
+    };
+    let (minus, plus) = (button(-1.0), button(1.0));
+    view! {
+        <span class="stepped">
+            {minus}
+            <NumberField role=role label=label range=range neutral=neutral value=value off=off on_value=on_value />
+            {plus}
+        </span>
+    }
+}
+
 /// A slider that writes while it moves, with its value as a field beside it. The field takes the
 /// camera's whole `range`, the slider only its `span`.
 #[component]
@@ -500,12 +652,14 @@ fn Slider(
     span: (f64, f64),
     range: (f64, f64),
     neutral: f64,
+    step: f64,
     value: Memo<Option<f64>>,
     off: Signal<bool>,
     on_value: Callback<f64>,
 ) -> impl IntoView {
     let v = move || value.get().unwrap_or(neutral);
     let value_role = format!("{role}-val");
+    let name = role.clone();
     view! {
         <input
             type="range"
@@ -523,11 +677,13 @@ fn Slider(
                 }
             }
         />
-        <NumberField
+        <Stepped
             role=value_role
+            name=name
             label=label
             range=range
             neutral=neutral
+            step=step
             value=value
             off=off
             on_value=on_value

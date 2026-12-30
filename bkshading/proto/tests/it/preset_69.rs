@@ -602,3 +602,56 @@ fn an_unknown_tally_holds_only_cameras_the_tally_can_name() {
         Some(1.0 / 3.0)
     );
 }
+
+#[test]
+fn a_recall_gives_one_cameras_colours_to_the_others_and_nothing_else() {
+    use bkshading_proto::color::{ColorSet, ColorState};
+    let look = ColorSet {
+        saturation: Some(1.1),
+        ..ColorSet::neutral()
+    };
+    let part = |color| PresetValues {
+        f_number: Some(4.0),
+        iso: Some(400),
+        kelvin: Some(5050),
+        color,
+        ..PresetValues::default()
+    };
+    let preset = Preset {
+        name: "ai farby".into(),
+        saved_at_ms: 1,
+        cameras: [
+            ("cam1".to_string(), part(None)),
+            ("cam6".to_string(), part(Some(ColorSet::neutral()))),
+            ("cam7".to_string(), part(Some(look))),
+        ]
+        .into(),
+    };
+    let mut cam6 = view("cam6", av(5.6), 200, Some(Tally::Pgm), true);
+    cam6.state.as_mut().unwrap().color = Some(ColorState {
+        saturation: Some(1.0),
+        ..ColorState::default()
+    });
+    // It is not in the preset at all, and has no corrector.
+    let cam2 = view("cam2", av(5.6), 200, None, true);
+    let views = [cam6, cam2];
+    let req = |from: &str| RecallRequest {
+        all: true,
+        look_from: Some(from.into()),
+        ..RecallRequest::default()
+    };
+    let plan = plan_recall(&preset, &views, &req("cam7"), TallyKnowledge::Known).unwrap();
+    let only_look = SetRequest {
+        color: Some(Box::new(look)),
+        ..SetRequest::default()
+    };
+    assert_eq!(plan[0].write, Ok(only_look));
+    assert!(plan[0].skipped.is_empty(), "no iris is held back");
+    assert_eq!(plan[1].write, Err(RecallSkip::NothingToWrite));
+    assert_eq!(plan[1].skipped[0].reason, KeySkip::NoCorrector);
+    for from in ["cam1", "cam9"] {
+        let refused = plan_recall(&preset, &views, &req(from), TallyKnowledge::Known);
+        assert_eq!(refused, Err(PresetRefusal::NoLook));
+    }
+    assert!(look.is_look() && !ColorSet::neutral().is_look() && !ColorSet::default().is_look());
+}

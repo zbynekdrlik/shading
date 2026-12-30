@@ -525,3 +525,36 @@ async fn a_configured_tally_that_is_not_known_holds_every_iris() {
     assert_eq!(last["apertureNorm"], 1.0 / 3.0);
     assert_eq!(last["iso"], Value::Null, "only the iris");
 }
+
+#[tokio::test]
+async fn a_recall_with_look_from_writes_the_colours_of_that_camera_alone() {
+    let writes: Writes = Default::default();
+    let a1 = relay(writes.clone(), vec![]).await;
+    let part = |saturation: f64| -> PresetValues {
+        serde_json::from_value(json!({"iso": 800, "color": {"saturation": saturation}})).unwrap()
+    };
+    let store = PresetStore::with_list(None, PresetList::default());
+    let cameras = [("cam1".to_string(), part(1.0)), ("cam2".into(), part(1.1))];
+    store.save("A", cameras.into(), "test", 1).unwrap();
+    let rig = serve(&[("cam1", &a1)], store).await;
+    let mut st = state(true, 4.0, 400);
+    st.color = Some(serde_json::from_value(json!({"saturation": 1.0})).unwrap());
+    rig.set_views(vec![view("cam1", st, None)]);
+    let url = format!("http://{}/api/presets/A/recall", rig.addr);
+    let recall = |from: &str| {
+        let body = json!({"cameras": ["cam1"], "lookFrom": from});
+        call(reqwest::Method::POST, url.clone(), Some(body))
+    };
+    let (_, ans) = recall("cam2").await;
+    assert_eq!(ans["results"][0]["outcome"], "applied", "{ans}");
+    let got = writes.lock().unwrap().clone();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0]["color"], json!({"saturation": 1.1}));
+    assert_eq!(
+        (&got[0]["iso"], &got[0]["kelvin"]),
+        (&Value::Null, &Value::Null)
+    );
+    let (st, ans) = recall("cam3").await;
+    assert_eq!((st, ans["error"].clone()), (200, json!("no-look")));
+    assert_eq!(writes.lock().unwrap().len(), 1);
+}
