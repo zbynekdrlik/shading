@@ -1,23 +1,19 @@
 //! shading#68: panel presence through the real router (`POST /api/preview/viewer` with a beat,
-//! `GET /api/panels`, `GET /api/status` `panels.<name>.live`) and the notebook's OBS read over a
-//! fake obs-websocket v5 server (auth, refused password, stats).
+//! `GET /api/panels`, `GET /api/status` `panels.<name>.live`).
 
 use std::net::SocketAddr;
 use std::sync::Arc;
 
 use bkshading::aggregator::Aggregator;
-use bkshading::config::{PanelConfig, ServiceConfig};
+use bkshading::config::ServiceConfig;
 use bkshading::http::{router, viewer_beat, AppState};
 use bkshading::layout::LayoutStore;
-use bkshading::obs::{auth_response, ObsWatch};
 use bkshading::presence::{PresenceTable, FORGET_AFTER_MS, MAX_PANELS, MAX_PANELS_PER_CLIENT};
 use bkshading::preview::store::PreviewStore;
 use bkshading::registry::RelayRegistry;
 use bkshading_proto::presence::{PanelBeat, LIVE_WITHIN_MS};
 use bkshading_proto::wire::Aggregate;
-use futures::{SinkExt, StreamExt};
 use serde_json::{json, Value};
-use tokio_tungstenite::tungstenite::Message;
 
 fn beat(panel: &str, name: Option<&str>, visible: bool) -> PanelBeat {
     PanelBeat {
@@ -125,9 +121,8 @@ fn a_beat_counts_as_a_viewer_only_when_visible_and_an_old_empty_body_still_does(
     assert_eq!(t.list(0).panels.len(), 1);
 }
 
-async fn serve(panels: Vec<PanelConfig>, obs: ObsWatch) -> SocketAddr {
-    let mut cfg = ServiceConfig::empty();
-    cfg.panels = panels;
+async fn serve() -> SocketAddr {
+    let cfg = ServiceConfig::empty();
     let registry = RelayRegistry::new();
     let agg = Arc::new(Aggregator::with_registry("test", registry.clone()).unwrap());
     let (live_tx, live_rx) = tokio::sync::watch::channel(Arc::new(Aggregate {
@@ -152,7 +147,6 @@ async fn serve(panels: Vec<PanelConfig>, obs: ObsWatch) -> SocketAddr {
         grade: Default::default(),
         chart: Default::default(),
         presence: PresenceTable::new(),
-        obs,
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -169,7 +163,7 @@ async fn serve(panels: Vec<PanelConfig>, obs: ObsWatch) -> SocketAddr {
 
 #[tokio::test]
 async fn panels_and_status_answer_over_http() {
-    let addr = serve(vec![], ObsWatch::default()).await;
+    let addr = serve().await;
     let http = reqwest::Client::new();
     let url = |p: &str| format!("http://{addr}{p}");
     let status: Value = http
@@ -250,187 +244,6 @@ async fn panels_and_status_answer_over_http() {
         status["panels"]["grading-pp"]["live"], false,
         "hidden = not live"
     );
-}
-
-/// A fake obs-websocket v5 server: Hello with auth, checks the Identify, answers GetStats and
-/// GetVideoSettings; a wrong password is closed with 4009.
-async fn fake_obs(password: &'static str, active_fps: f64) -> String {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        loop {
-            let (tcp, _) = listener.accept().await.unwrap();
-            tokio::spawn(async move {
-                let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
-                let (salt, challenge) = ("c2FsdA==", "Y2hhbGxlbmdl");
-                let hello = json!({"op": 0, "d": {"obsWebSocketVersion": "5.5.0", "rpcVersion": 1,
-                    "authentication": {"challenge": challenge, "salt": salt}}});
-                ws.send(Message::Text(hello.to_string())).await.unwrap();
-                let Some(Ok(Message::Text(t))) = ws.next().await else {
-                    return;
-                };
-                let id: Value = serde_json::from_str(&t).unwrap();
-                if id["d"]["authentication"] != auth_response(password, salt, challenge) {
-                    let _ = ws
-                        .send(Message::Close(Some(
-                            tokio_tungstenite::tungstenite::protocol::CloseFrame {
-                                code: 4009.into(),
-                                reason: "Authentication failed.".into(),
-                            },
-                        )))
-                        .await;
-                    return;
-                }
-                ws.send(Message::Text(
-                    json!({"op": 2, "d": {"negotiatedRpcVersion": 1}}).to_string(),
-                ))
-                .await
-                .unwrap();
-                while let Some(Ok(Message::Text(t))) = ws.next().await {
-                    let req: Value = serde_json::from_str(&t).unwrap();
-                    let kind = req["d"]["requestType"].as_str().unwrap().to_string();
-                    let data = match kind.as_str() {
-                        "GetStats" => json!({"activeFps": active_fps, "renderSkippedFrames": 5,
-                            "renderTotalFrames": 1000}),
-                        _ => json!({"fpsNumerator": 60, "fpsDenominator": 1}),
-                    };
-                    let resp = json!({"op": 7, "d": {"requestType": kind,
-                        "requestId": req["d"]["requestId"],
-                        "requestStatus": {"result": true, "code": 100}, "responseData": data}});
-                    if ws.send(Message::Text(resp.to_string())).await.is_err() {
-                        return;
-                    }
-                }
-            });
-        }
-    });
-    format!("ws://{addr}")
-}
-
-fn panel(url: &str, file: &std::path::Path) -> PanelConfig {
-    PanelConfig {
-        name: "grading-pp".into(),
-        obs_url: Some(url.into()),
-        obs_password_file: Some(file.to_path_buf()),
-    }
-}
-
-async fn status_obs(addr: SocketAddr, want: impl Fn(&Value) -> bool) -> Value {
-    let http = reqwest::Client::new();
-    for _ in 0..100 {
-        let s: Value = http
-            .get(format!("http://{addr}/api/status"))
-            .send()
-            .await
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        let obs = s["panels"]["grading-pp"]["obs"].clone();
-        if want(&obs) {
-            return s;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
-    panic!("status never reached the expected OBS state");
-}
-
-#[tokio::test]
-async fn the_notebook_obs_is_read_with_its_password_and_reported_live() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("obs-password");
-    std::fs::write(&file, "s3cret\n").unwrap();
-    let url = fake_obs("s3cret", 59.9).await;
-    let panels = vec![panel(&url, &file)];
-    let watch = ObsWatch::new(&panels);
-    bkshading::obs::start(&panels, watch.clone());
-    let addr = serve(panels, watch).await;
-    let s = status_obs(addr, |o| o["live"] == true).await;
-    let obs = &s["panels"]["grading-pp"]["obs"];
-    assert_eq!(obs["running"], true);
-    assert_eq!(obs["fps"], 59.9);
-    assert_eq!(obs["renderSkippedPct"], 0.5);
-    assert!(obs.get("reason").is_none());
-    assert_eq!(
-        s["panels"]["grading-pp"]["live"], false,
-        "no panel beat yet"
-    );
-    assert!(
-        !s.to_string().contains("s3cret"),
-        "the password is never answered"
-    );
-}
-
-#[tokio::test]
-async fn a_refused_password_and_a_slow_obs_are_not_live_with_a_reason() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("obs-password");
-    std::fs::write(&file, "wrong").unwrap();
-    let url = fake_obs("s3cret", 60.0).await;
-    let panels = vec![panel(&url, &file)];
-    let watch = ObsWatch::new(&panels);
-    bkshading::obs::start(&panels, watch.clone());
-    let addr = serve(panels, watch).await;
-    let s = status_obs(addr, |o| {
-        o["reason"]
-            .as_str()
-            .is_some_and(|r| r.contains("authentication failed"))
-    })
-    .await;
-    assert_eq!(s["panels"]["grading-pp"]["obs"]["running"], false);
-    assert_eq!(s["panels"]["grading-pp"]["obs"]["live"], false);
-
-    let slow = fake_obs("s3cret", 40.0).await;
-    std::fs::write(&file, "s3cret").unwrap();
-    let panels = vec![panel(&slow, &file)];
-    let watch = ObsWatch::new(&panels);
-    bkshading::obs::start(&panels, watch.clone());
-    let addr = serve(panels, watch).await;
-    let s = status_obs(addr, |o| o["running"] == true).await;
-    assert_eq!(
-        s["panels"]["grading-pp"]["obs"]["live"], false,
-        "40 < 0.9 x 60"
-    );
-}
-
-#[tokio::test]
-async fn an_absent_obs_is_not_running_with_its_reason() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("obs-password");
-    std::fs::write(&file, "x").unwrap();
-    let dead = {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        l.local_addr().unwrap().to_string()
-    };
-    let panels = vec![panel(&format!("ws://{dead}"), &file)];
-    let watch = ObsWatch::new(&panels);
-    bkshading::obs::start(&panels, watch.clone());
-    let addr = serve(panels, watch).await;
-    let s = status_obs(addr, |o| {
-        o["reason"]
-            .as_str()
-            .is_some_and(|r| r.starts_with("connect failed"))
-    })
-    .await;
-    assert_eq!(s["panels"]["grading-pp"]["obs"]["running"], false);
-}
-
-#[test]
-fn panel_tables_are_checked_at_load() {
-    let ok = ServiceConfig::from_toml_str(
-        "[[panel]]\nname = \"grading-pp\"\nobs_url = \"ws://10.77.8.50:4455\"\nobs_password_file = \"/etc/bkshading/obs-grading-pp\"\n",
-    )
-    .unwrap();
-    assert!(ok.panels[0].obs().is_some());
-    for bad in [
-        "[[panel]]\nname = \"Grading PP\"\n",
-        "[[panel]]\nname = \"a\"\n[[panel]]\nname = \"a\"\n",
-        "[[panel]]\nname = \"a\"\nobs_url = \"http://x:4455\"\nobs_password_file = \"/f\"\n",
-        "[[panel]]\nname = \"a\"\nobs_url = \"ws://x:4455\"\n",
-        "[[panel]]\nname = \"a\"\npassword = \"x\"\n",
-    ] {
-        assert!(ServiceConfig::from_toml_str(bad).is_err(), "{bad}");
-    }
 }
 
 #[test]

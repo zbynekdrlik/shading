@@ -119,7 +119,6 @@ async fn service(cfg: Arc<ServiceConfig>, power: ServicePower) -> Svc {
         grade: Default::default(),
         chart: Default::default(),
         presence: bkshading::presence::PresenceTable::new(),
-        obs: bkshading::obs::ObsWatch::default(),
     };
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();

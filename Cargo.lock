@@ -335,7 +335,6 @@ dependencies = [
  "anyhow",
  "axum",
  "axum-server",
- "base64 0.22.1",
  "bkshading-picture",
  "bkshading-proto",
  "bkshading-relay",
@@ -347,7 +346,6 @@ dependencies = [
  "libloading",
  "rcgen",
  "reqwest",
- "ring",
  "rust-embed",
  "rustls",
  "serde",
@@ -4764,8 +4762,8 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
 name = "wstack-https"
-version = "0.27.0"
-source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.27.0#ce06cce0d49ce33d622b7d1b7447f39b74d679ae"
+version = "0.28.0"
+source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.28.0#65c8f64749ac02bca8707898e3e923130d68f4c0"
 dependencies = [
  "axum",
  "axum-server",
@@ -4786,8 +4784,8 @@ dependencies = [
 
 [[package]]
 name = "wstack-listen"
-version = "0.27.0"
-source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.27.0#ce06cce0d49ce33d622b7d1b7447f39b74d679ae"
+version = "0.28.0"
+source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.28.0#65c8f64749ac02bca8707898e3e923130d68f4c0"
 dependencies = [
  "js-sys",
  "tokio",
@@ -4797,16 +4795,16 @@ dependencies = [
 
 [[package]]
 name = "wstack-page"
-version = "0.27.0"
-source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.27.0#ce06cce0d49ce33d622b7d1b7447f39b74d679ae"
+version = "0.28.0"
+source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.28.0#65c8f64749ac02bca8707898e3e923130d68f4c0"
 dependencies = [
  "axum",
 ]
 
 [[package]]
 name = "wstack-view"
-version = "0.27.0"
-source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.27.0#ce06cce0d49ce33d622b7d1b7447f39b74d679ae"
+version = "0.28.0"
+source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.28.0#65c8f64749ac02bca8707898e3e923130d68f4c0"
 dependencies = [
  "axum",
  "bytes",

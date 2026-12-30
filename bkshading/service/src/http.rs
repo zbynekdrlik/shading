@@ -40,7 +40,6 @@ use crate::config::ServiceConfig;
 use crate::grade::run::Grader;
 use crate::layout::{LayoutStore, SaveError};
 use crate::lifecycle::LifecycleLog;
-use crate::obs::ObsWatch;
 use crate::presence::PresenceTable;
 use crate::presets::PresetStore;
 use crate::preview::store::{wall_clock_ms, PreviewStore};
@@ -94,8 +93,6 @@ pub struct AppState {
     pub chart: ChartStore,
     /// The panels heard from (shading#68): `GET /api/panels`, `/api/status` `panels`.
     pub presence: PresenceTable,
-    /// The named panels' machine OBS (shading#68): `/api/status` `panels.<name>.obs`.
-    pub obs: ObsWatch,
 }
 
 /// The operator panel (shading#16, Leptos CSR): Trunk's `bkshading/panel/dist/`, embedded at build
@@ -552,11 +549,10 @@ fn status_now(state: &AppState) -> bkshading_proto::rig::RigStatus {
         state.config.machine.as_ref(),
         &state.agg.settings().check_problems(&state.config),
     );
-    // shading#68: the named panels (and their machine's OBS), additive in contract v2.
+    // shading#68: the named panels, additive in contract v2.
     let now = wall_clock_ms();
     status.panels = Some(bkshading_proto::presence::status_map(
         &state.presence.list(now).panels,
-        &state.obs.status(now),
     ));
     // shading#72: each camera's control, the same word as `/api/cameras`, from the pump's latest
     // aggregate (published every ~2 s), so this route still polls no relay.

@@ -93,79 +93,79 @@ The full text of this rule is in `.claude/rules-reference/bkshading.md`, which i
 - 1021: Skin helper (shading#85, v0.2.45)
 - 1042: Automatic grader (shading#90, v0.2.46)
 - 1117: Colour chart (shading#86, v0.2.47)
-- 1142: Panel presence + the panel machine's OBS (shading#68, v0.2.38)
-- 1178: Each camera's control in `/api/status` (shading#72, v0.2.39)
-- 1191: Workspace, version and release (shading#1)
-- 1238: Verifying a NEW crate
-- 1257: M1 done / M2+ deferred
-- 1268: M2 — live camera preview (issue 808, `bkshading/service/src/preview/**`)
-  - 1280: The appliance ALREADY has the NDI recv pattern at `src/ndi.rs`
-  - 1285: **jpeg-encoder 0.7**: `Encoder::new(w, quality) -> Encoder` (NOT a Result); `encode(self, &[u8], width: u16, height: u16, ColorType::Rgb)…
-  - 1288: **FFI init E0505 trap**: inline `*lib.get::<Fn>(...)?` calls INSIDE a struct literal keep their Symbol temporaries alive to the END of the…
-  - 1293: FFI `#[repr(C)]` dead_code
-  - 1296: The feature-gated path gets its OWN CI step: `cargo clippy -p bkshading --features ndi --all-targets -- -D warnings` (libloading is a…
-  - 1298: Decimation runs on a MONOTONIC `Instant` (not wall clock — immune to an NTP backward step); the store's `updated_ms` stays wall clock…
-  - 1300: Never build a frame the decimator drops (shading#3).
-  - 1316: `Closes #N` in a dev commit closes the ticket at merge, before camera-box deploys.
-  - 1319: NDI preview SNAPSHOT mode — one receiver per tick (shading#44, v0.2.36, v0.2.37)
-  - 1373: NDI receivers run only while someone watches (shading#19, v0.2.14)
-  - 1405: A preview is shown only while its frame is FRESH — 204, `previewLive`, no frozen frame (issue 808, 3.10.2026)
-  - 1447: M2 follow-up — cross-platform libndi discovery + provisioning (issue 1157)
-- 1508: Camera fps ↔ box grab-mode sync (issue 809)
-  - 1517: proto: `FpsSync {Unknown,Synced,Mismatch}` + pure `FpsSync::classify(camera_fps100, grab_fps)` (kebab-case wire…
-  - 1519: service: `CameraConfig.grab_fps: Option<i64>` (per-camera box grab mode, `60` for cam1); the aggregator computes `fps_sync` in the pure…
-  - 1521: web panel: shows the grab fps, a mismatch warning, and an EXPLICIT per-camera "align to grab" button that issues the existing…
-  - 1526: The sync compares the PROJECT fps (d006), NOT the off-speed fps (d007): d006 is exactly what the align write changes and what the camera's…
-  - 1529: `grab_fps` is a plain integer for now (the rig is integer-genlock 60).
-  - 1534: d006 = the PROJECT fps, d007 = the OFF-SPEED fps, on every BMPCC in the fleet (issue 1402, 4.10.2026)
-- 1616: Relay focus-distance exposure + the honest focus/exposure-MODE constraint (issue 1238)
-- 1673: SBC / handheld provisioning → `.claude/rules/bkshading-sbc.md`
-- 1680: Service DEPLOY path onto strih (Windows) — issue 808 (repeatable, mirrors the relay canon)
-  - 1682: Retired default (issue 1317 part 3):
-- 1726: Service DEPLOY path onto strih (Linux notebook strih-snv) — issue 1353 (the post-M4 sibling of the Windows path)
-- 1785: E2E harness must PAUSE the relay on the two measurement-critical camboxes (issue 808, live evidence)
-  - 1799: The fix is `scripts/lib/bkshading-e2e-pause.sh`
-  - 1807: Do not conflate this with the M3 preflight check
-  - 1810: This is deliberately its OWN, dedicated ssh call — never spliced into the existing `CAMBOX_PARALLEL_*` device-restore group
-  - 1816: The CANCELLED-run case — a persistent ON-BOX marker, not just the in-memory was-active var (issue 1278)
-- 1869: The relay lifecycle is EVENT-ONLY on the rig — `rig-mode.sh test` stops+disables it, `event` starts it (issue 1311)
-- 1905: Relay polling is BUS-FRIENDLY — a min-interval floor, never gphoto2-per-poll (issue 1229, P0)
-  - 1907: The relay MUST NOT shell out to `gphoto2` on every `GET /api/state`.
-  - 1916: The doctrine (the chosen fix — approach 1 of the ticket, and the owner's "kadencia ≥10 s idle" half):
-  - 1945: Coalesce the read into ONE multi `--get-config` USB session — the residual per-read footprint fix (issue 1229 CODE lane, 2026-09-03)
-    - 1960: Owner ruling 2026-09-03 (webterm): the PHYSICAL USB2 step is IMPOSSIBLE and the ticket is a CODE lane.
-- 2020: A manual interim `systemctl stop bkshading-relay` is NEVER auto-restored — not even by `Restart=on-failure` (issue 1228 TERM-origin finding)
-- 2074: E2E `[0/8]` camera pre-run auto-check reads `/api/state` — shutter+iso+aperture, NOT focus/exposure-MODE (issue 808 shutter half + issue…
-- 2115: The fleet upgrade carries the relay (issue 1452)
-- 2122: NEVER deploy OR restart a cambox relay during production — the deploy tool is now rig-busy gated (2026-09-13 escalation, issue 1229)
-- 2157: Every cambox gets the relay from setup-device; the relay deploy stops, restores and fails loud (issue 808, 25.9.2026)
-  - 2159: **The finding:** the 24.9 M.2 re-provisioning of cam1-4 left NO relay on them (no unit, no binary, no gphoto2).
-    - 2166: **ONE install body:** `scripts/lib/bkshading-relay-provision.sh` (gphoto2 + env derived from the camera-box drop-ins + unit + optional…
-    - 2175: setup-device enable-state follows `--rig-mode` (default `test`):
-    - 2184: The relay binary on a gh-less cambox:
-    - 2190: **verify-device `(ao)`** grades binary + byte-matching unit + env + gphoto2 + the mode's enable-state.
-    - 2196: The deploy's relay state:
-    - 2203: Every exit after the box is touched restores it:
-    - 2218: The ro remount is checked
-    - 2233: Run resolution is ONE shared resolver:
-- 2283: Panel +/- step buttons — aperture is a CHOICE step, K/tint are linear (issue 1304)
-- 2319: Installable web app (PWA) — manifest + no-cache SW + embedded icons (issue 1305)
-- 2399: Clona `f/—`: off-grid aperture from `gphoto2 --summary` (issue 1306)
-- 2431: Relay + service LOGGING is on by default, and gphoto2 shell-outs are BOUNDED (issue 1309, 15.9.2026)
-- 2471: Service redeploy on strih: the installer's start dies with the ssh session — relaunch via the keep-alive task (16.9.2026)
-- 2476: Immediate control responsiveness — write-burst session + optimistic panel (issue 1337, 17.9.2026)
-  - 2486: Layer 1 — relay write-burst session (`bkshading/relay/src/burst.rs` + `transport.rs`)
-  - 2515: Layer 2 — service dedicated write client + immediate WS push (`aggregator.rs` + `http.rs`)
-  - 2522: A pump snapshot never rolls back a write's confirmation (shading#27, v0.2.11)
-  - 2537: Layer 3 — optimistic panel + step-from-real-value (`web/app.js`)
-  - 2562: Standing rules that DID NOT change
-  - 2571: Rig acceptance (supervisor, relay half OUTSIDE production, EVENT mode)
-- 2580: Aperture writes converge onto the request; a moved iris is never "ignored" (issue 1452, 19.10.2026)
-- 2656: Panel Playwright E2E gotchas — the PWA service worker defeats `page.route`, and 4xx/5xx fixtures are console errors (issue 1343, 18.9.2026)
-- 2686: The service's own HTTPS — `[tls]`, in-process ACME, `Aggregate.tls` (shading#41, v0.2.18)
-- 2711: Rig-service contract v2: `GET /api/status`, `PUT /api/state` (shading#54, v0.2.28)
-- 2748: The PP grading notebook `win-grading-pp` (shading#44)
-- 2760: Recording on the cameras' cards: what no real camera has shown yet, unknown is never idle (shading#87, v0.2.48)
+- 1142: Panel presence (shading#68, v0.2.38)
+- 1159: Each camera's control in `/api/status` (shading#72, v0.2.39)
+- 1172: Workspace, version and release (shading#1)
+- 1219: Verifying a NEW crate
+- 1238: M1 done / M2+ deferred
+- 1249: M2 — live camera preview (issue 808, `bkshading/service/src/preview/**`)
+  - 1261: The appliance ALREADY has the NDI recv pattern at `src/ndi.rs`
+  - 1266: **jpeg-encoder 0.7**: `Encoder::new(w, quality) -> Encoder` (NOT a Result); `encode(self, &[u8], width: u16, height: u16, ColorType::Rgb)…
+  - 1269: **FFI init E0505 trap**: inline `*lib.get::<Fn>(...)?` calls INSIDE a struct literal keep their Symbol temporaries alive to the END of the…
+  - 1274: FFI `#[repr(C)]` dead_code
+  - 1277: The feature-gated path gets its OWN CI step: `cargo clippy -p bkshading --features ndi --all-targets -- -D warnings` (libloading is a…
+  - 1279: Decimation runs on a MONOTONIC `Instant` (not wall clock — immune to an NTP backward step); the store's `updated_ms` stays wall clock…
+  - 1281: Never build a frame the decimator drops (shading#3).
+  - 1297: `Closes #N` in a dev commit closes the ticket at merge, before camera-box deploys.
+  - 1300: NDI preview SNAPSHOT mode — one receiver per tick (shading#44, v0.2.36, v0.2.37)
+  - 1354: NDI receivers run only while someone watches (shading#19, v0.2.14)
+  - 1386: A preview is shown only while its frame is FRESH — 204, `previewLive`, no frozen frame (issue 808, 3.10.2026)
+  - 1428: M2 follow-up — cross-platform libndi discovery + provisioning (issue 1157)
+- 1489: Camera fps ↔ box grab-mode sync (issue 809)
+  - 1498: proto: `FpsSync {Unknown,Synced,Mismatch}` + pure `FpsSync::classify(camera_fps100, grab_fps)` (kebab-case wire…
+  - 1500: service: `CameraConfig.grab_fps: Option<i64>` (per-camera box grab mode, `60` for cam1); the aggregator computes `fps_sync` in the pure…
+  - 1502: web panel: shows the grab fps, a mismatch warning, and an EXPLICIT per-camera "align to grab" button that issues the existing…
+  - 1507: The sync compares the PROJECT fps (d006), NOT the off-speed fps (d007): d006 is exactly what the align write changes and what the camera's…
+  - 1510: `grab_fps` is a plain integer for now (the rig is integer-genlock 60).
+  - 1515: d006 = the PROJECT fps, d007 = the OFF-SPEED fps, on every BMPCC in the fleet (issue 1402, 4.10.2026)
+- 1597: Relay focus-distance exposure + the honest focus/exposure-MODE constraint (issue 1238)
+- 1654: SBC / handheld provisioning → `.claude/rules/bkshading-sbc.md`
+- 1661: Service DEPLOY path onto strih (Windows) — issue 808 (repeatable, mirrors the relay canon)
+  - 1663: Retired default (issue 1317 part 3):
+- 1707: Service DEPLOY path onto strih (Linux notebook strih-snv) — issue 1353 (the post-M4 sibling of the Windows path)
+- 1766: E2E harness must PAUSE the relay on the two measurement-critical camboxes (issue 808, live evidence)
+  - 1780: The fix is `scripts/lib/bkshading-e2e-pause.sh`
+  - 1788: Do not conflate this with the M3 preflight check
+  - 1791: This is deliberately its OWN, dedicated ssh call — never spliced into the existing `CAMBOX_PARALLEL_*` device-restore group
+  - 1797: The CANCELLED-run case — a persistent ON-BOX marker, not just the in-memory was-active var (issue 1278)
+- 1850: The relay lifecycle is EVENT-ONLY on the rig — `rig-mode.sh test` stops+disables it, `event` starts it (issue 1311)
+- 1886: Relay polling is BUS-FRIENDLY — a min-interval floor, never gphoto2-per-poll (issue 1229, P0)
+  - 1888: The relay MUST NOT shell out to `gphoto2` on every `GET /api/state`.
+  - 1897: The doctrine (the chosen fix — approach 1 of the ticket, and the owner's "kadencia ≥10 s idle" half):
+  - 1939: Coalesce the read into ONE multi `--get-config` USB session — the residual per-read footprint fix (issue 1229 CODE lane, 2026-09-03)
+    - 1941: Owner ruling 2026-09-03 (webterm): the PHYSICAL USB2 step is IMPOSSIBLE and the ticket is a CODE lane.
+- 2001: A manual interim `systemctl stop bkshading-relay` is NEVER auto-restored — not even by `Restart=on-failure` (issue 1228 TERM-origin finding)
+- 2055: E2E `[0/8]` camera pre-run auto-check reads `/api/state` — shutter+iso+aperture, NOT focus/exposure-MODE (issue 808 shutter half + issue…
+- 2096: The fleet upgrade carries the relay (issue 1452)
+- 2103: NEVER deploy OR restart a cambox relay during production — the deploy tool is now rig-busy gated (2026-09-13 escalation, issue 1229)
+- 2138: Every cambox gets the relay from setup-device; the relay deploy stops, restores and fails loud (issue 808, 25.9.2026)
+  - 2140: **The finding:** the 24.9 M.2 re-provisioning of cam1-4 left NO relay on them (no unit, no binary, no gphoto2).
+    - 2147: **ONE install body:** `scripts/lib/bkshading-relay-provision.sh` (gphoto2 + env derived from the camera-box drop-ins + unit + optional…
+    - 2156: setup-device enable-state follows `--rig-mode` (default `test`):
+    - 2165: The relay binary on a gh-less cambox:
+    - 2171: **verify-device `(ao)`** grades binary + byte-matching unit + env + gphoto2 + the mode's enable-state.
+    - 2177: The deploy's relay state:
+    - 2184: Every exit after the box is touched restores it:
+    - 2199: The ro remount is checked
+    - 2214: Run resolution is ONE shared resolver:
+- 2264: Panel +/- step buttons — aperture is a CHOICE step, K/tint are linear (issue 1304)
+- 2300: Installable web app (PWA) — manifest + no-cache SW + embedded icons (issue 1305)
+- 2380: Clona `f/—`: off-grid aperture from `gphoto2 --summary` (issue 1306)
+- 2412: Relay + service LOGGING is on by default, and gphoto2 shell-outs are BOUNDED (issue 1309, 15.9.2026)
+- 2452: Service redeploy on strih: the installer's start dies with the ssh session — relaunch via the keep-alive task (16.9.2026)
+- 2457: Immediate control responsiveness — write-burst session + optimistic panel (issue 1337, 17.9.2026)
+  - 2467: Layer 1 — relay write-burst session (`bkshading/relay/src/burst.rs` + `transport.rs`)
+  - 2496: Layer 2 — service dedicated write client + immediate WS push (`aggregator.rs` + `http.rs`)
+  - 2503: A pump snapshot never rolls back a write's confirmation (shading#27, v0.2.11)
+  - 2518: Layer 3 — optimistic panel + step-from-real-value (`web/app.js`)
+  - 2543: Standing rules that DID NOT change
+  - 2552: Rig acceptance (supervisor, relay half OUTSIDE production, EVENT mode)
+- 2561: Aperture writes converge onto the request; a moved iris is never "ignored" (issue 1452, 19.10.2026)
+- 2637: Panel Playwright E2E gotchas — the PWA service worker defeats `page.route`, and 4xx/5xx fixtures are console errors (issue 1343, 18.9.2026)
+- 2667: The service's own HTTPS — `[tls]`, in-process ACME, `Aggregate.tls` (shading#41, v0.2.18)
+- 2692: Rig-service contract v2: `GET /api/status`, `PUT /api/state` (shading#54, v0.2.28)
+- 2729: The PP grading notebook `win-grading-pp` (shading#44)
+- 2734: Recording on the cameras' cards: what no real camera has shown yet, unknown is never idle (shading#87, v0.2.48)
 
 <!-- rules-split 7c80cf63 2bd1a956 ffbffdd8 a3d8ae03 9ce6bc9e 7ede7e6f 3d0a1c93 eff5ee34 74e1a845 9515a611 75a0d478 4892d0c3 addc05f2 42b55aa9 b8036db9 e25d6d6f 66018eb2 7b04f41e c534445a 60e114dc 359fd641 7194cc4d -->
 
@@ -224,13 +224,6 @@ The full text of this rule is in `.claude/rules-reference/bkshading.md`, which i
   "switched off in dcontroller".
 
 ## The PP grading notebook `win-grading-pp` (shading#44)
-- OBS there runs with `SaveProjectors=false`: the operator opens the projectors by hand. After any
-  OBS restart (driver install, a TDR re-test) reopen BOTH: Program fullscreen on the BenQ PD2500Q
-  (right-click the Program view, "Otvoriť programový projektor", the BenQ entry) and a windowed
-  Program projector top-middle. Close OBS gracefully with WM_CLOSE on its main window (it sits
-  minimised off-frame; `CloseMainWindow` hits a projector). A forced kill restarts cleanly with
-  `--disable-shutdown-check` (no safe-mode prompt).
+- No OBS on it (owner, 30.12.2026, shading#82): Chrome app windows show the panel and `/view`.
 - `MoveWindow` from the fleet Shell takes unscaled pixels: the display scale is 125 %, so
   divide the snapshot's screen coordinates by 1.25.
-- The collection's NDI sources come in PP/SNV pairs (each scene holds both venues' variant), so at
-  one venue the other's receivers search. They are not dead: never delete them.

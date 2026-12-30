@@ -322,7 +322,6 @@ async fn scan_rename_and_cancel_pass_the_service_router_to_the_relay_45() {
         grade: Default::default(),
         chart: Default::default(),
         presence: bkshading::presence::PresenceTable::new(),
-        obs: bkshading::obs::ObsWatch::default(),
     };
     let svc = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let svc_addr = svc.local_addr().unwrap();

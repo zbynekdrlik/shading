@@ -1139,8 +1139,9 @@ goes onto one camera, all, or the cameras selected on the cards, each camera get
 - Tests draw their charts (`tests/it/chart_pictures/mod.rs`, `tests/e2e/chart.spec.js`). Never commit a photo
   of a stage or with a person.
 
-## Panel presence + the panel machine's OBS (shading#68, v0.2.38)
-dcontroller#294 readiness: "is the PP grading notebook's panel open and its OBS live?".
+## Panel presence (shading#68, v0.2.38)
+dcontroller#294 readiness: "is the PP grading notebook's panel open?". The watch of that notebook's OBS
+went out in v1.12.0: the owner works there without OBS (shading#82, 30.12.2026).
 - `?panel=<name>` -> `localStorage shading.panel` (`behave/presence.rs`, `store/presence_io.rs`,
   `<html data-panel-name>`); sent in the `POST /api/preview/viewer` beat body (`PanelBeat`) and in
   lifecycle batches (`name`). The beat goes every 2 s ONLY while visible (shading#19's E2E: a hidden
@@ -1149,28 +1150,8 @@ dcontroller#294 readiness: "is the PP grading notebook's panel open and its OBS 
   log: another LAN host cannot hide or evict a named panel; 10 min forget, memory only),
   `GET /api/panels`, `/api/status`
   `panels.<name>.live` (= beat < 10 s AND visible; named pages only). `RigStatus.panels` is
-  `Option` (relay: absent); `RigStatus` lost its `Eq` (f64 inside).
-- OBS: `[[panel]] name/obs_url/obs_password_file` -> `service/src/obs.rs`, one task per panel,
-  ONE kept obs-websocket v5 connection (tokio-tungstenite, already in the tree via axum) asking
-  `GetStats` + `GetVideoSettings` every 2 s; reconnect after 5 s. Password read at each connect,
-  never logged/answered (a group/world-readable file = one WARN at start). Every send and
-  read is bounded (3 s). `obs.live` = answer < 10 s AND activeFps >= 0.9 x video fps. Auth math
-  unit-tested against the protocol doc's Hello example (expected value computed with Python
-  hashlib); `service/tests/it/presence_68.rs` runs a fake v5 server (auth, 4009 close, slow fps).
-- Enabling obs-websocket on the notebook and provisioning the password file is the main
-  session's rig step (fleet), not code. Done live 18.12.2026 (PP, `win-grading-pp`), the recipe:
-  - NO OBS restart: fleet's desktop tools (`Click`/`ClickElement`) drive OBS's own dialog
-    `Nástroje → Serverové nastavenia WebSocket` → `Vygenerovať heslo`, tick `Zapnúť WebSocket
-    server`, `OK`; obs-websocket starts at once and saves its `config.json`. A file edit needs a
-    restart and OBS forgets its projectors (SaveProjectors=false), so prefer the dialog.
-  - The password never enters a transcript: a one-shot TCP listener on the notebook (PowerShell
-    `TcpListener`, answers ONE connection from the strih's IP, 90 s, reads `server_password` from
-    `C:\Users\drlik\AppData\Roaming\obs-studio\plugin_config\obs-websocket\config.json`), the strih
-    reads it with `exec 3<>/dev/tcp/<nb>/<port>` into `/etc/bkshading/obs-<name>.pass`
-    (`install -m 600 -o newlevel`). Temp firewall rule + script removed after. The fleet Shell's
-    `Start-Process -WindowStyle Hidden` DOES run it (a second foreground run fails "address in use").
-  - Windows firewall: inbound TCP 4455 only from the strih IPs ("bkshading OBS websocket (strih)").
-  - Naming the operator's panel: its Chrome app ("Profile 1") has no address bar; launch
+  `Option` (relay: absent).
+- Naming the operator's panel: its Chrome app ("Profile 1") has no address bar; launch
     `chrome.exe --profile-directory="Profile 1" --app=https://shadingpp.newlevel.media/?panel=<name>`
     once (localStorage is per origin, so the name sticks), close that window, `F5` the operator's
     own app window. Check `GET /api/panels` shows the name on the reloaded page.
@@ -2746,16 +2727,9 @@ certificate of an older release, `TlsState`) and `service/src/https.rs` (listene
   "switched off in dcontroller".
 
 ## The PP grading notebook `win-grading-pp` (shading#44)
-- OBS there runs with `SaveProjectors=false`: the operator opens the projectors by hand. After any
-  OBS restart (driver install, a TDR re-test) reopen BOTH: Program fullscreen on the BenQ PD2500Q
-  (right-click the Program view, "Otvoriť programový projektor", the BenQ entry) and a windowed
-  Program projector top-middle. Close OBS gracefully with WM_CLOSE on its main window (it sits
-  minimised off-frame; `CloseMainWindow` hits a projector). A forced kill restarts cleanly with
-  `--disable-shutdown-check` (no safe-mode prompt).
+- No OBS on it (owner, 30.12.2026, shading#82): Chrome app windows show the panel and `/view`.
 - `MoveWindow` from the fleet Shell takes unscaled pixels: the display scale is 125 %, so
   divide the snapshot's screen coordinates by 1.25.
-- The collection's NDI sources come in PP/SNV pairs (each scene holds both venues' variant), so at
-  one venue the other's receivers search. They are not dead: never delete them.
 
 ## Recording on the cameras' cards (shading#87, v0.2.48)
 - The panel shows NOTHING about recording (owner, 23.12.2026): only the API, for Companion.

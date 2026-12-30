@@ -903,7 +903,7 @@ UseDomains=no
     kind, ageMs, seq?, stalledMs?, wallGapMs?}]}`, the last 200 events in memory, in arrival
     order (gone at restart; a beacon can overtake a send in flight, `atMs` is the event's own
     time).
-- **Named panels and their machine's OBS in `GET /api/status` (since v0.2.38, shading#68, additive;
+- **Named panels in `GET /api/status` (since v0.2.38, shading#68, additive;
   contract stays 2; requested by dcontroller#294).**
   - A panel opened with `?panel=<name>` keeps the name in its browser (`localStorage`
     `shading.panel`; lower case `[a-z0-9-]`, 32 characters; `?panel=` alone forgets it).
@@ -916,21 +916,13 @@ UseDomains=no
     live}]}`: every page heard in the last 10 minutes (memory only, at most 64, at most 8 per
     client), most recent first, kept per (client, page): another host posting a page's id makes
     its own entry. `live` = a beat younger than 10 s from a visible page.
-  - `GET /api/status` gains `panels: {<name>: {live, obs?}}`: NAMED panels only (several pages of
-    one name: live if any is), plus every configured `[[panel]]` that watches an OBS. Always
+  - `GET /api/status` gains `panels: {<name>: {live}}`: NAMED panels only (several pages of
+    one name: live if any is). Always
     present on the service (`{}` when nothing is named); the relay's `/api/status` has no
     `panels`. A reader checks `panels.grading-pp.live`; a missing key = not live.
-  - `obs` = `{running, fps, renderSkippedPct, live, reason?}`: the service reads the panel
-    machine's OBS over obs-websocket v5 every 2 s (`GetStats` + `GetVideoSettings`). `running` =
-    OBS answered less than 10 s ago; `fps` = its active fps, `renderSkippedPct` = render frames
-    skipped % (both `null` when not running); `live` = running AND fps >= 0.9 x OBS's own video
-    fps; `reason` says why not live (a refused connection, a timeout, `authentication failed
-    (password refused)`, the fps below 90 %).
-  - NEW optional service config `[[panel]]` tables: `name` (as `?panel=` keeps it), `obs_url`
-    (`ws://<host>:4455`) and `obs_password_file` (both or neither; the file is mode 600, owned by
-    the service's user, read at every connect, never logged, never in any answer). A bad table is
-    refused at load (`--check-config` catches it). Without `[[panel]]` nothing is watched and no
-    `obs` key appears.
+  - **Gone since v1.12.0 (shading#82):** the watch of the panel machine's OBS, that is the key
+    `panels.<name>.obs` and the config's `[[panel]]` tables. The notebook in Poprad works without OBS.
+    A config that still has such a table loads, the table does nothing.
 - **Each camera's control in `GET /api/status` (since v0.2.39, shading#72, additive; contract
   stays 2; requested by dcontroller#294).**
   - The service's `GET /api/status` gains `cameras: {<camera id>: {control}}`, one entry per camera

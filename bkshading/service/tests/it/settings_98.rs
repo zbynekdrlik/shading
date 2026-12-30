@@ -90,7 +90,6 @@ async fn serve(cfg: ServiceConfig, file: PathBuf) -> Svc {
         grade: Default::default(),
         chart: Default::default(),
         presence: bkshading::presence::PresenceTable::new(),
-        obs: Default::default(),
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

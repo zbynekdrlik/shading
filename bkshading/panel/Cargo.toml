@@ -16,9 +16,9 @@ crate-type = ["cdylib", "rlib"]
 # The wire types the service speaks (serde only, WASM-safe): one set of types, no JS mirror.
 bkshading-proto = { path = "../proto" }
 # The picture on the page /view (shading#82, #126), by the same tag as in the service.
-wstack-view = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.27.0", features = ["page"] }
+wstack-view = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.28.0", features = ["page"] }
 # The sound of the program there (shading#148).
-wstack-listen = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.27.0", features = ["play"] }
+wstack-listen = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.28.0", features = ["play"] }
 
 leptos = { version = "0.7.8", features = ["csr"] }
 
