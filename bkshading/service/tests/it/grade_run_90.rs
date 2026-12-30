@@ -964,6 +964,7 @@ async fn a_suggestion_is_made_once_when_asked_for_and_stays_until_it_is_used() {
     assert_eq!(again.status, GradeStatus::Proposal);
     // One from an hour ago says nothing any more.
     rig.now += 3_600_000;
+    rig.run(1).await;
     rig.watched(2).await;
     assert_eq!(rig.report().await.status, GradeStatus::Ready);
 }

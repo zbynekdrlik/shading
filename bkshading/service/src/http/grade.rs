@@ -1,7 +1,7 @@
 //! The automatic grader's routes (shading#90): `GET /api/grade` (every camera's mode and state, and the
 //! scene), `PUT /api/grade` (what holds for all cameras), `POST /api/grade/reassess` and `…/undo` (a
 //! new look at the locked colours), `GET` / `PUT /api/cameras/:id/grade`,
-//! `POST …/grade/{apply,undo,stop}`, and the looks. A refusal is 200 `{error}` (Chromium logs every 4xx
+//! `POST …/grade/{suggest,apply,undo,stop}`, and the looks. A refusal is 200 `{error}` (Chromium logs every 4xx
 //! as a console error); an unknown camera or press is 404, a failed file write 500 `{error: "write"}`.
 
 use axum::{
@@ -157,6 +157,7 @@ pub(super) async fn press(
     };
     let (confirm, now) = (press.confirm, wall_clock_ms());
     let done = match what.as_str() {
+        "suggest" => run::suggest(&state, &cam.id, now),
         "apply" => run::apply(&state, &cam, &press, now).await,
         "undo" => run::undo(&state, &cam, confirm, now).await,
         "stop" => run::stop(&state, &cam, confirm, &client, now).await,

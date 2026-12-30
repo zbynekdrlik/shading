@@ -35,6 +35,15 @@ async function open(page, id) {
   await expect(role(page, "skin")).toBeVisible();
 }
 
+/** Waits until the service reads this, and no longer the picture or the balance of the test before. */
+const measured = (request, word) =>
+  expect
+    .poll(async () => (await (await request.get(`${SVC}/api/cameras/cam1/skin`)).json()).status, { timeout: 20000 })
+    .toBe(word);
+
+/** One press for one suggestion (shading#152). */
+const suggest = (page) => role(page, "skin-suggest").click();
+
 const status = (page, word, timeout = 20000) =>
   expect(role(page, "skin")).toHaveAttribute("data-status", word, { timeout });
 
@@ -42,13 +51,18 @@ test("a green face is named, one press writes kelvin and tint, it is measured ag
   const gate = consoleGate(page);
   await page.setViewportSize({ width: 1600, height: 1000 });
   await setBalance(request, "cam1", 4500, -45);
-  play(request);
+  const light = play(request);
   await open(page, "cam1");
   await expect(role(page, "skin-camera")).toHaveText("Cam 1");
   // The camera without a picture has no button.
   await expect(block(page, "handheld")).toBeVisible();
   await expect(button(page, "handheld")).toHaveCount(0);
 
+  // Nothing by itself.
+  await page.waitForTimeout(6000);
+  await status(page, "ready");
+  await expect(role(page, "skin-apply")).toBeDisabled();
+  await suggest(page);
   await status(page, "proposal");
   await expect(role(page, "skin-headline")).toHaveText(/^Pleť je (trochu |výrazne )?do zelena\.$/);
   await expect(role(page, "skin-advice")).toContainText("tint -45 → -30");
@@ -58,8 +72,13 @@ test("a green face is named, one press writes kelvin and tint, it is measured ag
   await page.screenshot({ path: process.env.SKIN_SHOT || info.outputPath("skin.png") });
   // Nothing was written by itself.
   const before = (await writes(request, "cam1")).length;
-  await page.waitForTimeout(2500);
+  // The suggestion stays as it is when the face is gone, and can be used then.
+  const text = await role(page, "skin-advice").textContent();
+  light.cam1 = [0, 0, 0];
+  await page.waitForTimeout(6000);
+  await expect(role(page, "skin-advice")).toHaveText(text || "");
   expect((await writes(request, "cam1")).length).toBe(before);
+  light.cam1 = [1, 1, 1];
 
   await role(page, "skin-apply").click();
   await expect.poll(async () => (await relay(request, "cam1")).tint).toBe(-30);
@@ -68,19 +87,20 @@ test("a green face is named, one press writes kelvin and tint, it is measured ag
   expect(sent[0].tint).toBe(-30);
   expect(sent[0].kelvin % 50).toBe(0);
   await expect(role(page, "skin-undo-to")).toHaveText("4500 K, tint -45");
-  // The old picture says nothing about the new balance.
-  await status(page, "measuring");
+  // Used, so there is none until the next press.
+  await status(page, "ready");
   await expect(role(page, "skin-apply")).toBeDisabled();
 
   // Pressed until it is good; the way back is one press per step.
   let presses = 1;
   for (; presses < 6; presses++) {
+    await suggest(page);
     await expect(role(page, "skin")).toHaveAttribute("data-status", /^(proposal|good)$/, { timeout: 20000 });
     if ((await role(page, "skin").getAttribute("data-status")) === "good") break;
     const { tint } = await relay(request, "cam1");
     await role(page, "skin-apply").click();
     await expect.poll(async () => (await relay(request, "cam1")).tint).not.toBe(tint);
-    await status(page, "measuring");
+    await status(page, "ready");
   }
   await status(page, "good");
   await expect(role(page, "skin-headline")).toHaveText("Pleť je v bežnom rozsahu.");
@@ -114,10 +134,13 @@ test("the skin of one camera becomes the reference and another camera is brought
   await open(page, "cam1");
   await expect(role(page, "skin-reference")).toHaveText("Bez vzoru: porovnávam s bežnou farbou pleti.");
   await expect(role(page, "skin-reference-clear")).toBeDisabled();
+  await suggest(page);
   await status(page, "good");
   await role(page, "skin-reference-set").click();
   await expect(role(page, "skin-reference")).toHaveText(/^Vzor: Cam 1, \d+\.\d+\. \d\d:\d\d$/);
-  await expect(role(page, "skin-advice")).toHaveText("Sedí so vzorom.");
+  await status(page, "ready");
+  await suggest(page);
+  await expect(role(page, "skin-advice")).toHaveText("Sedí so vzorom.", { timeout: 20000 });
 
   // The other camera is warmer: without a reference that would pass as a tanned face.
   await role(page, "skin-close").click();
@@ -125,10 +148,12 @@ test("the skin of one camera becomes the reference and another camera is brought
   await expect(button(page, "cam1")).toBeFocused();
   await button(page, "cam2").click();
   await expect(role(page, "skin-camera")).toHaveText("Cam 2");
+  await suggest(page);
   await status(page, "proposal");
   await expect(role(page, "skin-advice")).toContainText("chladnejší");
   await expect(async () => {
     if (await role(page, "skin-apply").isEnabled()) await role(page, "skin-apply").click();
+    else if (await role(page, "skin-suggest").isEnabled()) await suggest(page);
     await expect(role(page, "skin")).toHaveAttribute("data-status", "good", { timeout: 1000 });
   }).toPass({ timeout: 40000 });
   const { kelvin, tint } = await relay(request, "cam2");
@@ -145,6 +170,7 @@ test("without a readable face there is only the reason, and a write the camera r
   await setBalance(request, "cam1", 4500, 0);
   const light = play(request, { cam1: [0.25, 0.35, 1.1] });
   await open(page, "cam1");
+  await suggest(page);
   const only = async (word, text) => {
     await status(page, word);
     await expect(role(page, "skin-headline")).toHaveText(text);
@@ -224,6 +250,9 @@ test("on a phone it fits without sideways scrolling and no text moves the button
   await setBalance(request, "cam1", 4500, -45);
   const light = play(request, { cam1: [0, 0, 0] });
   await open(page, "cam1");
+  await status(page, "ready");
+  await measured(request, "no-face");
+  await suggest(page);
   await status(page, "no-face");
   const place = () =>
     role(page, "skin").evaluate((el) => {
@@ -281,6 +310,10 @@ test("the sheet shows the camera's picture with a square round the measured face
   const root = page.locator("html");
   for (const [name, width, height] of [["1920", 1920, 1080], ["1280", 1280, 800], ["tablet", 1024, 768], ["upright", 768, 1024], ["phone", 390, 844], ["small", 360, 740]]) {
     await page.setViewportSize({ width, height });
+    if (name === "1920") {
+      await measured(request, "good");
+      await suggest(page);
+    }
     await status(page, "good");
     await expect(face).toBeVisible();
     const fits = await role(page, "skin").evaluate((el) => {
@@ -307,7 +340,7 @@ test("the sheet shows the camera's picture with a square round the measured face
   // The face goes, and its square with it; the picture stays and nothing moves.
   const before = await view.boundingBox();
   light.cam1 = [0, 0, 0];
-  await status(page, "no-face");
+  await expect(face).toHaveCount(0, { timeout: 20000 });
   await expect(face).toHaveCount(0);
   await expect(view.locator('[data-role="preview-img"]')).toHaveClass(/ready/);
   light.cam1 = [1, 1, 1];

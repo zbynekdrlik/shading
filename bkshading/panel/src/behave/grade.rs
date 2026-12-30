@@ -10,7 +10,7 @@ use super::steppers::tint_text;
 
 pub const MODES: [(GradeMode, &str, &str); 3] = [
     (GradeMode::Off, "off", "Vypnuté"),
-    (GradeMode::Propose, "propose", "Navrhuje"),
+    (GradeMode::Propose, "propose", "Návrh"),
     (GradeMode::Auto, "auto", "Automaticky"),
 ];
 pub const MODE_LABEL: &str = "Automatické farby";
@@ -19,6 +19,7 @@ pub const RIDE_TEXT: &str = "Jas tváre";
 pub const RIDE_TITLE: &str =
     "Plynulo dolaďuje jas, keď človek prejde zo svetla do tieňa, aj počas \
                               vysielania. Farby pritom nemení.";
+pub const SUGGEST_TEXT: &str = "Navrhni farby";
 pub const APPLY_TEXT: &str = "Použiť";
 pub const UNDO_TEXT: &str = "Vrátiť späť";
 pub const STOP_TEXT: &str = "Zastaviť a vrátiť vzhľad";
@@ -108,7 +109,7 @@ pub fn headline(mode: GradeMode, status: GradeStatus) -> &'static str {
         S::Off => "Vypnuté.",
         S::InLook => "Obraz sedí so vzhľadom.",
         S::Correcting => "Dolaďujem obraz…",
-        S::Ready => "Farby navrhnem, keď stlačíš tlačidlo.",
+        S::Ready => "Návrh urobím, keď si ho vypýtaš.",
         S::Proposal => "Mám návrh.",
         S::AtLimit => "Ďalej už farby nemením.",
         S::NotHelping => "Úpravy nepomáhajú, prestal som.",
@@ -143,7 +144,7 @@ pub fn explanation(report: &GradeReport) -> String {
         }
         S::InLook => "Netreba nič meniť.".into(),
         S::Correcting => "Idem po malých krokoch.".into(),
-        S::Ready => "Odmeriam tvár raz a návrh sa potom už sám nemení.".into(),
+        S::Ready => format!("„{SUGGEST_TEXT}“ odmeria tvár raz. Návrh sa potom sám nemení."),
         S::Proposal => format!("„{APPLY_TEXT}“ zapíše do kamery:"),
         S::AtLimit => "Svetlo je priďaleko od vzhľadu. Skontroluj svetlo na tvári.".into(),
         S::NotHelping => "Kamera reaguje inak, než čakám. Skúsim to znova, keď sa zmení svetlo \

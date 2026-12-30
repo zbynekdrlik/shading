@@ -51,8 +51,9 @@ pub const RETRY_MS: u64 = 60_000;
 /// Somebody who read a value and writes it back does so within this; a person who sees the step and
 /// takes it back needs longer.
 const LATE: Duration = Duration::from_secs(1);
-/// A proposal on the screen stays the same for so long, so its numbers can be read.
-const PROPOSAL_MS: u64 = 30_000;
+/// A suggestion nobody has looked at for so long is of another light. Shorter, and it would be gone
+/// after a look at another window.
+const KEPT_MS: u64 = 600_000;
 
 /// Whether a camera is on air.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,8 +136,11 @@ struct Live {
     reading: Option<SkinReading>,
     target: Option<SkinReading>,
     picture: Option<Picture>,
-    /// The values a proposal was made for, its changes, and when.
-    proposal: Option<(Values, Vec<GradeChange>, u64)>,
+    /// Mode "propose" (shading#152): somebody has asked for a suggestion and there is none yet.
+    looking: bool,
+    /// What came of it: a proposal with its changes, or why there is nothing to change. It stays
+    /// as it is until it is written or the next one is asked for.
+    found: Option<(GradeStatus, Vec<GradeChange>)>,
     retry_ms: Option<u64>,
     /// The last own step and when it was sent, then when it was answered.
     stepped: Option<(Instant, Vec<GradeChange>)>,
@@ -145,8 +149,24 @@ struct Live {
 impl Live {
     fn retarget(&mut self) {
         self.memory.retarget();
-        self.proposal = None;
+        self.found = None;
+        self.target = None;
     }
+
+    /// What mode "propose" says while it looks for nothing.
+    fn rests(&self) -> GradeStatus {
+        let found = self.found.as_ref();
+        found.map_or(GradeStatus::Ready, |(status, _)| *status)
+    }
+}
+
+/// Whether a search for a suggestion ends with this.
+fn is_result(status: GradeStatus) -> bool {
+    use GradeStatus as S;
+    matches!(
+        status,
+        S::Proposal | S::InLook | S::AtLimit | S::NotHelping | S::NoWhiteBalance
+    )
 }
 
 /// The grader's state. Cheap to clone.
@@ -272,7 +292,8 @@ pub(crate) fn worth_sending(state: &AppState, id: &str, req: &SetRequest) -> boo
 fn shown(c: &CameraGrade, seen: Option<GradeStatus>) -> GradeStatus {
     match c.mode {
         GradeMode::Off => GradeStatus::Off,
-        _ => seen.unwrap_or(GradeStatus::Measuring),
+        GradeMode::Propose => seen.unwrap_or(GradeStatus::Ready),
+        GradeMode::Auto => seen.unwrap_or(GradeStatus::Measuring),
     }
 }
 
@@ -334,9 +355,11 @@ pub async fn tick(state: &AppState, cam: &CameraConfig, now: u64) {
     match settings.mode {
         GradeMode::Off => return situation::saw(state, id, &settings, GradeStatus::Off, None, now),
         GradeMode::Propose if !asked => {
-            // The proposal of a closed panel is an old one.
             grader.live(id, |l| {
-                l.proposal = None;
+                l.looking = false;
+                if l.asked_ms.is_none_or(|at| now.abs_diff(at) > KEPT_MS) {
+                    l.found = None;
+                }
                 l.status = None;
             });
             // As the cards say it then.
@@ -348,7 +371,6 @@ pub async fn tick(state: &AppState, cam: &CameraConfig, now: u64) {
     let wait = |status: GradeStatus| {
         let before = grader.live(id, |l| {
             l.memory.unsettle();
-            l.proposal = None;
             l.advice = None;
             l.reading = None;
             l.picture = None;
@@ -422,6 +444,15 @@ pub async fn tick(state: &AppState, cam: &CameraConfig, now: u64) {
     let picture = skin.picture(id, now);
     let auto = settings.mode == GradeMode::Auto;
     let white = auto.then(|| common_white(state, now)).flatten();
+    if !auto && !grader.live(id, |l| l.looking) {
+        let status = grader.live(id, |l| {
+            l.reading = skin.reading(id, now);
+            l.picture = picture;
+            l.target.get_or_insert(target.skin);
+            *l.status.insert(l.rests())
+        });
+        return situation::saw(state, id, &settings, status, None, now);
+    }
     let input = Input {
         now_ms: now,
         view,
@@ -454,16 +485,12 @@ pub async fn tick(state: &AppState, cam: &CameraConfig, now: u64) {
         l.picture = picture;
         l.advice = d.advice;
         if !auto {
-            if d.changes.is_empty() {
-                l.proposal = None;
-            } else {
+            if !d.changes.is_empty() {
                 d.status = GradeStatus::Proposal;
-                let fresh = l.proposal.as_ref().is_some_and(|(from, _, at)| {
-                    from.stands(&values) && *at <= now && now - at < PROPOSAL_MS
-                });
-                if !fresh {
-                    l.proposal = Some((values.clone(), d.changes.clone(), now));
-                }
+            }
+            if is_result(d.status) {
+                l.looking = false;
+                l.found = Some((d.status, d.changes.clone()));
             }
         } else if retry {
             d.status = GradeStatus::WriteFailed;
@@ -670,7 +697,10 @@ pub(crate) async fn write(
         changes = %serde_json::to_string(&logged).unwrap_or_default(), "grader: wrote");
     situation::wrote(state, id, On::Event(done), on_air, &logged, now);
     grader.live(id, |l| {
-        l.proposal = None;
+        if taken {
+            l.found = None;
+            l.looking = false;
+        }
         l.retry_ms = (!taken).then_some(now + RETRY_MS);
         if let (true, Some(last)) = (step, l.stepped.as_mut()) {
             last.0 = Instant::now();
@@ -680,7 +710,7 @@ pub(crate) async fn write(
             // A person's press may lead anywhere: it is measured afresh.
             (true, false) => {
                 l.memory = Memory::default();
-                l.status = Some(GradeStatus::Measuring);
+                l.status = None;
             }
             (false, _) => {
                 l.memory.unsettle();
@@ -714,10 +744,7 @@ pub fn report(state: &AppState, id: &str, now: u64) -> GradeReport {
     state.grade.live(id, |l| {
         l.asked_ms = Some(now);
         let status = shown(&c, l.status);
-        let proposal = l
-            .proposal
-            .as_ref()
-            .filter(|_| status == GradeStatus::Proposal);
+        let proposal = l.found.as_ref().filter(|_| status == GradeStatus::Proposal);
         GradeReport {
             mode: c.mode,
             look: c.look.clone(),
@@ -804,12 +831,11 @@ pub async fn set(
     let changed = changed?;
     tracing::info!(camera = %cam.id, by, ?put, "grader: set");
     grader.live(&cam.id, |l| {
-        l.proposal = None;
-        l.retry_ms = None;
         if changed {
             *l = Live::default();
         } else {
-            l.memory.retarget();
+            l.retry_ms = None;
+            l.retarget();
         }
     });
     Ok(())
@@ -830,7 +856,26 @@ pub(crate) fn present(state: &AppState, id: &str) -> Result<Values, GradeRefusal
     Ok(Values::of(&relay))
 }
 
-/// `POST …/grade/apply`: writes the proposal on the screen.
+/// `POST …/grade/suggest`: looks for one suggestion, in place of the last one.
+pub fn suggest(state: &AppState, id: &str, now: u64) -> Result<(), GradeRefusal> {
+    if state.grade.store.camera(id).mode != GradeMode::Propose {
+        return Err(GradeRefusal::NothingToDo);
+    }
+    state.grade.live(id, |l| {
+        *l = Live {
+            asked_ms: Some(now),
+            looking: true,
+            status: Some(GradeStatus::Measuring),
+            reading: l.reading,
+            target: l.target,
+            picture: l.picture,
+            ..Live::default()
+        }
+    });
+    Ok(())
+}
+
+/// `POST …/grade/apply`: writes the proposal on the screen, whatever the camera has by now.
 pub async fn apply(
     state: &AppState,
     cam: &CameraConfig,
@@ -842,17 +887,17 @@ pub async fn apply(
     let _turn = turn.lock().await;
     allowed(state, &cam.id, press.confirm)?;
     let values = present(state, &cam.id)?;
-    let proposal = grader.live(&cam.id, |l| l.proposal.clone());
-    let changes = match proposal {
-        Some((from, changes, _))
-            if from.stands(&values)
-                && (press.proposal.is_empty() || same_changes(&press.proposal, &changes))
-                && grader.store.camera(&cam.id).mode == GradeMode::Propose =>
-        {
-            changes
-        }
-        _ => return Err(GradeRefusal::NothingToDo),
-    };
+    let found = grader.live(&cam.id, |l| l.found.clone());
+    let shown = found.map(|(_, changes)| changes).filter(|changes| {
+        !changes.is_empty()
+            && (press.proposal.is_empty() || same_changes(&press.proposal, changes))
+            && grader.store.camera(&cam.id).mode == GradeMode::Propose
+    });
+    let changes: Vec<GradeChange> = shown
+        .ok_or(GradeRefusal::NothingToDo)?
+        .iter()
+        .map(|c| values::change(&c.key, values.get(&c.key).unwrap_or(c.from), c.to))
+        .collect();
     let back: Vec<GradeChange> = changes
         .iter()
         .map(|c| values::change(&c.key, c.to, c.from))
@@ -1042,9 +1087,6 @@ pub async fn delete_look(
     let camera = from.clone();
     blocking(move || store.change(|doc| doc.delete_look(&name, &from))).await?;
     // It may have gone over to the default look: a proposal for the old one is void.
-    state.grade.live(&camera, |l| {
-        l.proposal = None;
-        l.memory.retarget();
-    });
+    state.grade.retarget(&camera);
     Ok(())
 }

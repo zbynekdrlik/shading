@@ -775,6 +775,7 @@ dialog.settings .pacts button[aria-pressed="true"] { background: var(--accent); 
 .skin .ssay .sdim { min-height: 20px; color: var(--warn-text); }
 .skin .sdo { display: grid; gap: 10px; }
 .skin .sdo small { display: block; min-height: 16px; font-size: 13px; line-height: 16px; font-weight: 400; }
+.skin .sdo .ssuggest { min-height: 44px; }
 .skin .sdo .sapply { min-height: 56px; min-width: 150px; font-size: 18px; border-color: var(--accent); }
 .skin .sref { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 8px 12px; border-radius: 12px; background: var(--row); }
 .skin .sref span { flex: 1; min-width: 0; font-size: 14px; color: var(--label); }
@@ -847,6 +848,7 @@ dialog.settings .pacts button[aria-pressed="true"] { background: var(--accent); 
     .skin .pic .ssay:not(.gsay) { min-height: 156px; }
     .skin .ssay { min-height: 156px; }
     .skin .sdo { grid-template-columns: 1fr 1fr; }
+    .skin .sdo .ssuggest { grid-column: 1 / -1; }
     .skin .sdo .sapply { min-width: 0; }
     .skin .sref span { flex: 0 0 100%; min-height: 34px; }
     .skin .sref button { flex: 1; padding: 0 8px; font-size: 14px; }
