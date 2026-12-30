@@ -39,9 +39,9 @@ pub enum Target {
     One(String),
 }
 
-/// The recall request for `target`.
-pub fn request(target: &Target) -> RecallRequest {
-    match target {
+/// The recall request for `target`: each camera its own values, or the colours of `look_from`.
+pub fn request(target: &Target, look_from: Option<String>) -> RecallRequest {
+    let whole = match target {
         Target::All => RecallRequest {
             all: true,
             ..RecallRequest::default()
@@ -54,7 +54,31 @@ pub fn request(target: &Target) -> RecallRequest {
             cameras: vec![id.clone()],
             ..RecallRequest::default()
         },
-    }
+    };
+    RecallRequest { look_from, ..whole }
+}
+
+/// The choice's first line: the preset as it was saved.
+pub const LOOK_OWN: &str = "Každej jej vlastné hodnoty";
+
+/// Whether the preset holds a look of camera `id`, not only neutral wheels.
+fn has_look(p: &Preset, id: &str) -> bool {
+    let color = p.cameras.get(id).and_then(|v| v.color);
+    color.is_some_and(|c| c.is_look())
+}
+
+/// The cameras whose colours the preset can give to others.
+pub fn look_sources(p: &Preset) -> Vec<String> {
+    p.cameras
+        .keys()
+        .filter(|id| has_look(p, id))
+        .cloned()
+        .collect()
+}
+
+/// The choice's line for the look of the camera called `label`.
+pub fn look_option(label: &str) -> String {
+    format!("Iba farby z {label}")
 }
 
 /// The confirm button's request: camera `id`'s iris alone (the recall it confirms already wrote
@@ -95,6 +119,7 @@ pub fn refusal_text(word: Option<&str>) -> &'static str {
         Some(PresetRefusal::Full) => "Presetov je už 50: najprv jeden zmaž.",
         Some(PresetRefusal::NoValues) => "Žiadna kamera teraz nehlási hodnoty: nie je čo uložiť.",
         Some(PresetRefusal::NoTargets) => "Nie je vybraná žiadna kamera.",
+        Some(PresetRefusal::NoLook) => "Preset nemá uložené farby tejto kamery.",
         Some(PresetRefusal::Malformed) => {
             "Server žiadosť neprijal (iná verzia panelu?), obnov stránku."
         }
@@ -134,9 +159,17 @@ pub fn cameras_count(n: usize) -> String {
     }
 }
 
-/// A preset's second line in the list: its cameras.
+/// A preset's second line in the list: its cameras, and which of them have colours in it.
 pub fn preset_cameras(p: &Preset) -> String {
-    p.cameras.keys().cloned().collect::<Vec<_>>().join(", ")
+    let line = |id: &String| {
+        let look = if has_look(p, id) {
+            "s farbami"
+        } else {
+            "bez farieb"
+        };
+        format!("{id} {look}")
+    };
+    p.cameras.keys().map(line).collect::<Vec<_>>().join(", ")
 }
 
 /// One camera's line of a recall, `label` = the camera's name on its card.
@@ -261,13 +294,14 @@ mod tests {
 
     #[test]
     fn the_targets_become_the_request() {
-        let r = request(&Target::Selected(ids(&["cam1", "cam4"])));
+        let r = request(&Target::Selected(ids(&["cam1", "cam4"])), None);
         assert_eq!((r.all, r.cameras), (false, ids(&["cam1", "cam4"])));
-        let r = request(&Target::All);
+        let r = request(&Target::All, None);
         assert!(r.all && r.cameras.is_empty() && !r.only_aperture);
-        let r = request(&Target::One("cam6".into()));
+        let r = request(&Target::One("cam6".into()), Some("cam7".into()));
         assert_eq!(r.cameras, ids(&["cam6"]));
         assert!(r.confirm_pgm.is_empty());
+        assert_eq!(r.look_from.as_deref(), Some("cam7"));
         let c = confirm_request("cam6");
         assert_eq!((c.cameras, c.confirm_pgm), (ids(&["cam6"]), ids(&["cam6"])));
         assert!(c.only_aperture && !c.all);
@@ -413,6 +447,36 @@ mod tests {
     }
 
     #[test]
+    fn a_preset_says_which_camera_has_colours() {
+        use bkshading_proto::color::ColorSet;
+        let with = |color| PresetValues {
+            iso: Some(400),
+            color,
+            ..PresetValues::default()
+        };
+        let fine = ColorSet {
+            saturation: Some(1.002),
+            ..ColorSet::neutral()
+        };
+        let p = Preset {
+            name: "ai farby".into(),
+            saved_at_ms: 0,
+            cameras: [
+                ("cam1".to_string(), with(None)),
+                ("cam6".to_string(), with(Some(ColorSet::neutral()))),
+                ("cam7".to_string(), with(Some(fine))),
+            ]
+            .into(),
+        };
+        assert_eq!(
+            preset_cameras(&p),
+            "cam1 bez farieb, cam6 bez farieb, cam7 s farbami"
+        );
+        assert_eq!(look_sources(&p), ids(&["cam7"]));
+        assert_eq!(look_option("Cam 7"), "Iba farby z Cam 7");
+    }
+
+    #[test]
     fn no_text_names_the_web_media_manager() {
         for w in [
             "invalid-name",
@@ -420,6 +484,7 @@ mod tests {
             "full",
             "no-values",
             "no-targets",
+            "no-look",
             "write",
         ] {
             assert!(!refusal_text(Some(w)).contains("Web media"));

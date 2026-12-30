@@ -1,4 +1,5 @@
 use super::*;
+use bkshading_proto::color::SHOWN_EPS;
 use serde_json::json;
 
 fn close(a: f64, b: f64) -> bool {
@@ -463,4 +464,42 @@ fn the_step_back_is_offered_again_only_when_it_did_not_get_through() {
     );
     assert!(!pressed.missed(&state(), false), "still under way");
     assert!(!undo.missed(&state(), true));
+}
+
+#[test]
+fn a_fine_step_stays_shown_while_the_camera_still_reports_the_old_value() {
+    let old = with_lift(0.010);
+    let mut s = Sender::default();
+    s.push(&Part::Red.set(WheelKind::Lift, 0.012), 0.0);
+    assert!(s.next(0.0).is_some());
+    s.answered(Sent::Ok, 50.0);
+    s.reported(&old, false);
+    assert_eq!(s.shown(&old, 60.0).lift.unwrap().red, 0.012);
+    s.reported(&with_lift(0.0122), false);
+    let later = with_lift(0.4);
+    assert_eq!(s.shown(&later, 70.0), later, "the camera has it");
+}
+
+#[test]
+fn a_press_is_one_small_step_and_quick_presses_add_up() {
+    for kind in WheelKind::ALL {
+        let (part, luma) = wheel_steps(kind);
+        assert!(part > SHOWN_EPS && part <= 0.005 && luma > part);
+    }
+    let range = WheelKind::Lift.range();
+    let mut v = 0.0;
+    for _ in 0..7 {
+        v = stepped(v, 1.0, 0.002, range).unwrap();
+    }
+    assert_eq!(v, 0.014);
+    assert_eq!(stepped(0.0, -1.0, 0.002, range), Some(-0.002));
+    assert_eq!(stepped(range.1, 1.0, 0.002, range), None);
+    assert_eq!(stepped(range.0, -1.0, 0.002, range), None);
+}
+
+#[test]
+fn the_line_after_a_transfer_names_the_camera_and_a_failure() {
+    assert_eq!(given_text("Cam 6", false, None), "Farby má aj Cam 6");
+    assert_eq!(given_text("Cam 6", true, None), "Cam 6 má späť svoje farby");
+    assert_eq!(given_text("Cam 6", false, Some("x")), "Cam 6: x");
 }

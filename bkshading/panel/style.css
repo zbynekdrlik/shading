@@ -608,6 +608,7 @@ dialog.presets .preset { padding: 10px 0; border-top: 1px solid var(--line); }
 dialog.presets .pname { display: flex; gap: 10px; align-items: baseline; margin-bottom: 8px; }
 dialog.presets .pcams { color: var(--dim); font-size: 13px; }
 dialog.presets .pacts { display: flex; flex-wrap: wrap; gap: 8px; }
+dialog.presets .look { flex: 1 1 100%; }
 dialog.presets select {
     min-height: 48px; border-radius: 12px; border: 1px solid var(--line); background: var(--row);
     color: var(--text); padding: 0 8px; font-size: 15px;
@@ -677,11 +678,14 @@ dialog.settings .pacts button[aria-pressed="true"] { background: var(--accent); 
     border: 3px solid #fff; background: rgba(0, 0, 0, 0.35); box-shadow: 0 0 0 1.5px #000; pointer-events: none;
 }
 /* The numbers are fields: tap, type, Enter. What a field does not take is named over its row. */
-.colors .wrgb { position: relative; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; width: 100%; }
+.colors .wrgb { position: relative; display: grid; gap: 6px; width: 100%; }
 .colors .part { display: flex; align-items: center; gap: 4px; min-width: 0; }
-.colors .letter { color: var(--label); font-size: 13px; font-weight: 600; }
+.colors .letter { flex: 0 0 12px; color: var(--label); font-size: 13px; font-weight: 600; }
+/* shading#147: a minus and a plus around every number. */
+.colors .stepped { display: flex; flex: 1; align-items: center; gap: 4px; min-width: 0; }
+.colors .pm { flex: 0 0 44px; padding: 0; font-size: 22px; line-height: 1; touch-action: manipulation; }
 .colors .num {
-    box-sizing: border-box; flex: 1; width: 100%; min-width: 0; height: 36px; margin: 0; padding: 0 2px;
+    box-sizing: border-box; flex: 1; width: 100%; min-width: 0; height: 44px; margin: 0; padding: 0 2px;
     border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--val);
     font: inherit; font-size: 14px; font-variant-numeric: tabular-nums; text-align: center;
 }
@@ -700,23 +704,36 @@ dialog.settings .pacts button[aria-pressed="true"] { background: var(--accent); 
 .colors .knob { position: relative; display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; font-size: 14px; }
 .colors .klab { color: var(--label); font-weight: 600; }
 .colors .knob input[type=range] { flex: 1; min-width: 0; touch-action: pan-y; }
-.colors .knob .num { flex: 0 0 60px; }
-.colors .back { min-width: 44px; padding: 0; font-size: 20px; line-height: 1; }
-/* A narrow wheel: the slider gets a line of its own under the number and its reset, and a letter
-   stands over its number, which needs the whole width. */
-@media (max-width: 1100px) {
-    .colors .wheelbox { padding: 8px 5px; }
-    .colors .wrgb { gap: 2px; }
-    .colors .part { flex-direction: column; gap: 0; }
-    .colors .letter { font-size: 12px; line-height: 14px; }
-    .colors .num { padding: 0; letter-spacing: -0.4px; }
-    .colors .part .num { flex: none; }
-    .colors .wheelbox .knob { flex-wrap: wrap; justify-content: space-between; gap: 4px; }
-    .colors .wheelbox .knob input[type=range] { order: 1; flex: 1 0 100%; }
+.colors .knob .stepped { flex: 0 0 156px; }
+/* The luma's slider gets a line of its own under the number and its reset. */
+.colors .wheelbox .knob { flex-wrap: wrap; justify-content: space-between; gap: 4px; }
+.colors .wheelbox .klab { flex: 1 0 calc(100% - 52px); }
+.colors .wheelbox .back { order: 1; }
+.colors .wheelbox .knob .stepped { order: 2; flex: 1 0 100%; }
+.colors .wheelbox .knob input[type=range] { order: 3; flex: 1 0 100%; }
+/* shading#146: these colours to another camera. */
+.colors .give { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; min-height: 44px; margin-top: 10px; font-size: 14px; }
+.colors .give .gone { visibility: hidden; }
+.colors .gsaid { flex: 1 1 160px; min-width: 0; color: var(--label); font-weight: 600; }
+.colors[data-role="colors"] { width: min(1520px, 100vw); }
+/* A wide sheet has the numbers beside the wheel, so it is no taller than without the buttons. */
+@media (min-width: 1400px), (min-width: 761px) and (max-width: 840px) {
+    .colors .wheelbox { grid-template-columns: minmax(0, 1fr) 168px; align-items: center; }
+    .colors .wheelbox .whead, .colors .wheelbox .knob { grid-column: 1 / -1; }
+    .colors .wheelbox .knob { flex-wrap: nowrap; }
+    .colors .wheelbox .klab { flex: none; }
+    .colors .wheelbox .back, .colors .wheelbox .knob .stepped, .colors .wheelbox .knob input[type=range] { order: 0; }
+    .colors .wheelbox .knob .stepped { flex: 0 0 156px; }
+    .colors .wheelbox .knob input[type=range] { flex: 1; }
 }
-@media (max-width: 760px) {
-    .colors .wheels { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (max-width: 1200px) {
+    .colors .wheelbox { padding: 8px 5px; }
     .colors .knobs { grid-template-columns: 1fr; gap: 6px; }
+}
+/* Four wheels beside each other have no room for a finger's buttons any more. */
+@media (max-width: 840px) { .colors .wheels { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.colors .back { min-width: 44px; padding: 0; font-size: 20px; line-height: 1; }
+@media (max-width: 760px) {
     /* The refusal and the codec line keep the height of their longest text: nothing under them
        moves while a finger is on a wheel. */
     .colors .chead { flex-wrap: wrap; }
@@ -729,8 +746,9 @@ dialog.settings .pacts button[aria-pressed="true"] { background: var(--accent); 
     .colors .wheels { gap: 8px; }
     .colors .wheelbox { padding: 8px 4px; }
     /* 16px: an iPhone zooms the page into a smaller field. */
-    .colors .num { flex: none; height: 44px; padding: 0; font-size: 16px; letter-spacing: -0.7px; }
-    .colors .knob .num { flex: 0 0 56px; }
+    .colors .num { padding: 0; font-size: 16px; letter-spacing: -0.7px; }
+    .colors .stepped { gap: 2px; }
+    .colors .part { gap: 2px; }
 }
 
 /* shading#85: the skin helper, the same sheet with a small vectorscope, the sentence and the

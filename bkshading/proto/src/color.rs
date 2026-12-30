@@ -21,6 +21,10 @@ pub const COLOR_KEY: &str = "color";
 /// numbers).
 pub const READ_BACK_EPS: f64 = 0.005;
 
+/// What a panel shows is the written value only this close to it: the camera's own steps are 1/2048,
+/// and a press of the panel moves a value by less than [`READ_BACK_EPS`].
+pub const SHOWN_EPS: f64 = 0.0006;
+
 /// One wheel of the corrector.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Wheel {
@@ -564,6 +568,10 @@ impl ColorSet {
 
     /// Whether `state` holds every value this write gives for `resource`.
     pub fn taken(&self, resource: ColorResource, state: &ColorState) -> bool {
+        self.within(resource, state, READ_BACK_EPS)
+    }
+
+    fn within(&self, resource: ColorResource, state: &ColorState, eps: f64) -> bool {
         let want = self.resolved().body(resource);
         let have = ColorSet::of_state(state).and_then(|s| s.body(resource));
         let Some(Value::Object(want)) = want else {
@@ -572,16 +580,22 @@ impl ColorSet {
         want.iter().all(|(k, v)| {
             let have = have.as_ref().and_then(|h| h.get(k)).and_then(Value::as_f64);
             match (v.as_f64(), have) {
-                (Some(w), Some(h)) => (w - h).abs() <= READ_BACK_EPS,
+                (Some(w), Some(h)) => (w - h).abs() <= eps,
                 _ => false,
             }
         })
     }
 
-    /// Whether `state` holds what this write gives for `resource`, or does not report it.
+    /// Whether `state` shows what this write gives for `resource` ([`SHOWN_EPS`]), or does not
+    /// report it.
     pub fn shown_by(&self, resource: ColorResource, state: &ColorState) -> bool {
         let reported = ColorSet::of_state(state).is_some_and(|s| s.touches(resource));
-        !reported || self.taken(resource, state)
+        !reported || self.within(resource, state, SHOWN_EPS)
+    }
+
+    /// Whether this is a look: a part of it is not neutral.
+    pub fn is_look(&self) -> bool {
+        Self::neutral().then(self) != Self::neutral()
     }
 
     /// Whether this write gives a value of `resource`.

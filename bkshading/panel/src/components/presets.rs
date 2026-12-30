@@ -10,8 +10,8 @@ use leptos::task::spawn_local;
 use bkshading_proto::preset::Preset;
 
 use crate::behave::presets::{
-    confirm_pgm_button, confirm_request, preset_cameras, request, result_line, selected_button,
-    Target,
+    confirm_pgm_button, confirm_request, look_option, look_sources, preset_cameras, request,
+    result_line, selected_button, Target, LOOK_OWN,
 };
 use crate::store::{presets_io, Store};
 
@@ -22,10 +22,6 @@ fn label_of(store: Store, id: &str) -> String {
         .unwrap_or_else(|| id.to_string())
 }
 
-fn send(store: Store, name: String, target: Target) {
-    spawn_local(presets_io::recall(store, name, request(&target), false));
-}
-
 /// One preset's row.
 #[component]
 fn PresetRow(preset: Preset) -> impl IntoView {
@@ -33,6 +29,15 @@ fn PresetRow(preset: Preset) -> impl IntoView {
     let name = StoredValue::new(preset.name.clone());
     let armed = RwSignal::new(false);
     let one = RwSignal::new(String::new());
+    // Whose colours the three buttons give; empty = each camera its own values.
+    let look = RwSignal::new(String::new());
+    let sources = look_sources(&preset);
+    let no_sources = sources.is_empty();
+    let send = move |target: Target| {
+        let from = Some(look.get_untracked()).filter(|id| !id.is_empty());
+        let req = request(&target, from);
+        spawn_local(presets_io::recall(store, name.get_value(), req, false));
+    };
     let n_selected = move || store.selected.with(Vec::len);
     let options = move || {
         store
@@ -51,14 +56,30 @@ fn PresetRow(preset: Preset) -> impl IntoView {
                 <span class="pcams">{preset_cameras(&preset)}</span>
             </div>
             <div class="pacts">
+                <select
+                    class="look"
+                    data-role="preset-look"
+                    aria-label="Čo preset kamerám dá"
+                    hidden=no_sources
+                    on:change=move |ev| look.set(event_target_value(&ev))
+                    prop:value=move || look.get()
+                >
+                    <option value="">{LOOK_OWN}</option>
+                    {sources
+                        .into_iter()
+                        .map(|id| {
+                            let text = look_option(&label_of(store, &id));
+                            view! { <option value=id>{text}</option> }
+                        })
+                        .collect_view()}
+                </select>
                 <button
                     type="button"
                     data-role="preset-recall-selected"
                     disabled=move || n_selected() == 0
-                    title="Každá vybraná kamera dostane svoje uložené hodnoty"
                     on:click=move |_| {
                         let ids = store.selected.get_untracked();
-                        send(store, name.get_value(), Target::Selected(ids));
+                        send(Target::Selected(ids));
                     }
                 >
                     {move || selected_button(n_selected())}
@@ -66,8 +87,7 @@ fn PresetRow(preset: Preset) -> impl IntoView {
                 <button
                     type="button"
                     data-role="preset-recall-all"
-                    title="Každá kamera dostane svoje uložené hodnoty"
-                    on:click=move |_| send(store, name.get_value(), Target::All)
+                    on:click=move |_| send(Target::All)
                 >
                     "Na všetky"
                 </button>
@@ -87,7 +107,7 @@ fn PresetRow(preset: Preset) -> impl IntoView {
                     on:click=move |_| {
                         let id = one.get_untracked();
                         if !id.is_empty() {
-                            send(store, name.get_value(), Target::One(id));
+                            send(Target::One(id));
                         }
                     }
                 >
@@ -194,7 +214,7 @@ pub fn Presets() -> impl IntoView {
         >
             <h2 id="presets-title">"Presety"</h2>
             <p class="hint">
-                "Preset uloží clonu, ISO, uzávierku, biely bod a farby všetkých kamier. Pri vyvolaní dostane každá kamera svoje vlastné uložené hodnoty."
+                "Preset uloží clonu, ISO, uzávierku, biely bod a farby všetkých kamier. Pri vyvolaní dostane každá kamera svoje vlastné uložené hodnoty, alebo iba farby jednej z nich."
             </p>
             <form class="psave" on:submit=on_save>
                 <input

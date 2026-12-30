@@ -23,6 +23,28 @@ pub const RESET_WHEEL_TITLE: &str = "Vynulovať celé koliesko";
 pub const RESET_LUMA_TITLE: &str = "Vynulovať jas";
 pub const RESET_ALL_TEXT: &str = "Vynulovať farby";
 pub const RESET_ALL_TITLE: &str = "Vynuluje všetky farby kamery. Biely bod a tint ostanú.";
+pub const GIVE_TEXT: &str = "Dať tieto farby aj na:";
+pub const GIVE_TITLE: &str = "Prenesie iba farby. Biely bod, clona, ISO a uzávierka ostanú.";
+pub const GIVE_BACK_TITLE: &str = "Vráti kamere jej farby spred prenosu";
+
+/// The button that gives the colours to camera `cam`; one on air is named so.
+pub fn give_button(cam: &CameraView) -> String {
+    if in_program(cam) {
+        format!("{} (v PGM)", cam.label)
+    } else {
+        cam.label.clone()
+    }
+}
+
+/// What the line says after the colours went to the camera called `label`.
+pub fn given_text(label: &str, back: bool, failure: Option<&str>) -> String {
+    match failure {
+        Some(why) => format!("{label}: {why}"),
+        None if back => format!("{label} má späť svoje farby"),
+        None => format!("Farby má aj {label}"),
+    }
+}
+
 pub const UNDO_TEXT: &str = "Vrátiť";
 pub const UNDO_TITLE: &str = "Vráti farby spred vynulovania";
 
@@ -179,6 +201,24 @@ pub fn luma_set(kind: WheelKind, luma: f64) -> ColorSet {
             ..WheelSet::default()
         },
     )
+}
+
+/// What one press of a wheel's minus or plus moves: red, green and blue, then the luma. Lift and
+/// offset act on the whole picture, a finer step is as visible there (shading#147).
+pub fn wheel_steps(kind: WheelKind) -> (f64, f64) {
+    match kind {
+        WheelKind::Lift | WheelKind::Offset => (0.002, 0.005),
+        WheelKind::Gamma | WheelKind::Gain => (0.005, 0.01),
+    }
+}
+
+/// What one press moves the contrast, the saturation and the hue.
+pub const KNOB_STEP: f64 = 0.01;
+
+/// The value one press up (`dir` 1) or down (-1) from `from`; `None` = it stands at the end.
+pub fn stepped(from: f64, dir: f64, step: f64, (lo, hi): (f64, f64)) -> Option<f64> {
+    let to = round3((from + dir * step).clamp(lo, hi));
+    (to != from).then_some(to)
 }
 
 /// The sliders under the wheels.

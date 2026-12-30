@@ -671,11 +671,106 @@ test("on a tablet no number of the wheels is cut in its field, console clean (sh
     page.evaluate(() =>
       [...document.querySelectorAll(".colors .num")].filter((e) => e.scrollWidth > e.clientWidth).map((e) => e.dataset.role),
     );
+  const sideways = () => role(page, "colors").evaluate((el) => el.scrollWidth - el.clientWidth);
   await page.screenshot({ path: info.outputPath("wheels-tablet.png") });
-  for (const width of [768, 900, 1024, 1100]) {
+  for (const width of [768, 841, 900, 1024, 1100, 1201, 1366]) {
     await page.setViewportSize({ width, height: 1024 });
     expect(await cut(), `${width} px`).toEqual([]);
+    expect(await sideways(), `${width} px`).toBe(0);
   }
-  expect(await role(page, "colors").evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+  gate.assertClean();
+});
+
+for (const [where, size] of [["the desk", { width: 1536, height: 730 }], ["a phone", { width: 390, height: 844 }]]) {
+  test(`minus and plus move every number by one small step and quick presses add up, on ${where}, console clean (shading#147)`, async ({ page, request }, info) => {
+    const gate = consoleGate(page);
+    await page.setViewportSize(size);
+    await open(page, "cam4");
+    // Not the look of the test before any more.
+    await expect(role(page, "color-lift-red")).toHaveValue("0,000", { timeout: 10000 });
+    // The camera's old report is within the step; no press may be lost to it.
+    for (let i = 0; i < 7; i++) await role(page, "color-lift-red-inc").click();
+    await expect(role(page, "color-lift-red")).toHaveValue("0,014");
+    await expect.poll(() => last(request, "cam4")).toEqual({ lift: { red: 0.014 } });
+    await role(page, "color-lift-red-dec").click();
+    await expect.poll(() => last(request, "cam4")).toEqual({ lift: { red: 0.012 } });
+    for (const [r, body] of [
+      ["color-gain-luma-inc", { gain: { luma: 1.01 } }],
+      ["color-gamma-blue-dec", { gamma: { blue: -0.005 } }],
+      ["color-contrast-inc", { contrast: { adjust: 1.01 } }],
+      ["color-saturation-dec", { saturation: 0.99 }],
+      ["color-hue-inc", { hue: 0.01 }],
+    ]) {
+      await role(page, r).click();
+      await expect.poll(() => last(request, "cam4")).toEqual(body);
+    }
+    // After the camera's own reports the values stand.
+    await page.waitForTimeout(4500);
+    await expect(role(page, "color-lift-red")).toHaveValue("0,012");
+    // A finger's size, nothing cut off sideways.
+    const box = await role(page, "color-lift-red-inc").boundingBox();
+    expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(43.5);
+    const wide = await role(page, "colors").evaluate((el) => el.scrollWidth - el.clientWidth);
+    expect(wide).toBeLessThanOrEqual(0);
+    const cut = await role(page, "color-gain-red").evaluate((el) => el.scrollWidth - el.clientWidth);
+    expect(cut).toBeLessThanOrEqual(0);
+    await page.screenshot({ path: info.outputPath("steps.png") });
+    gate.assertClean();
+  });
+}
+
+test("the colours go to another camera with one press and back with one, its white stays, console clean (shading#146)", async ({ page, request }) => {
+  const gate = consoleGate(page);
+  await setState(request, "cam4", { color: APPROVED });
+  await setState(request, "cam1", { color: { ...neutral(true), saturation: 0.8 } });
+  await open(page, "cam1");
+  await expect(role(page, "color-saturation-val")).toHaveValue("0,800", { timeout: 10000 });
+  await role(page, "colors-close").click();
+  await farby(page, "cam4").click();
+  await expect(role(page, "color-gain-red")).toHaveValue("1,004", { timeout: 10000 });
+  // cam2 reports no colours, so it is not offered.
+  await expect(role(page, "color-give-cam1")).toHaveText("Cam 1");
+  await expect(role(page, "color-give-cam2")).toHaveCount(0);
+  const from = (await (await request.get(`${STUBS.cam1}/__recorded`)).json()).length;
+  await role(page, "color-give-cam1").click();
+  await expect(role(page, "color-given")).toHaveText("Farby má aj Cam 1");
+  await expect.poll(async () => (await last(request, "cam1"))?.gain?.red).toBe(1.004);
+  const got = (await (await request.get(`${STUBS.cam1}/__recorded`)).json()).slice(from);
+  expect(got).toHaveLength(1);
+  for (const key of ["iso", "kelvin", "tint", "shutter", "apertureNorm"]) expect(got[0][key] ?? null).toBeNull();
+  await role(page, "color-give-back").click();
+  await expect(role(page, "color-given")).toHaveText("Cam 1 má späť svoje farby");
+  await expect.poll(async () => (await last(request, "cam1")).saturation).toBe(0.8);
+  await expect(role(page, "color-give-back")).toBeHidden();
+  gate.assertClean();
+});
+
+test("a preset gives one camera's colours to another and says which camera has some, console clean (shading#146)", async ({ page, request }) => {
+  const gate = consoleGate(page);
+  const url = `${SVC}/api/presets/Vzhlad`;
+  await request.delete(url);
+  await setState(request, "cam4", { color: APPROVED });
+  await page.goto(`${SVC}/`);
+  await waitForApp(page);
+  await expect
+    .poll(async () => {
+      const { cam1, cam4 } = (await (await request.put(url)).json()).saved?.cameras ?? {};
+      return [cam1?.color?.saturation, cam4?.color?.gain?.red];
+    }, { timeout: 10000 })
+    .toEqual([1, 1.004]);
+  await role(page, "presets-open").click();
+  const row = page.locator('[data-role="preset-row"][data-name="Vzhlad"]');
+  await expect(row.locator(".pcams")).toHaveText("cam1 bez farieb, cam2 bez farieb, cam4 s farbami");
+  const from = (await (await request.get(`${STUBS.cam1}/__recorded`)).json()).length;
+  await row.locator('[data-role="preset-look"]').selectOption({ label: "Iba farby z Cam 4" });
+  await row.locator('[data-role="preset-camera"]').selectOption("cam1");
+  await row.locator('[data-role="preset-recall-one"]').click();
+  await expect(page.locator('[data-role="preset-result"][data-id="cam1"]')).toHaveText("Cam 1: nastavené");
+  const got = (await (await request.get(`${STUBS.cam1}/__recorded`)).json()).slice(from);
+  expect(got).toHaveLength(1);
+  expect(got[0].color.gain.red).toBe(1.004);
+  expect(got[0].iso ?? null).toBeNull();
+  expect(got[0].kelvin ?? null).toBeNull();
+  await request.delete(url);
   gate.assertClean();
 });
