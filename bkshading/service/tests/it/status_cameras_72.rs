@@ -126,9 +126,11 @@ async fn status_carries_each_cameras_control_as_api_cameras_says_it_72() {
     assert_eq!(
         status["cameras"],
         json!({
-            "cam1": {"control": "relay-unreachable"},
-            "cam3": {"control": "no-camera-link"},
-            "cam6": {"control": "ok"},
+            "cam1": {"control": "relay-unreachable", "problems":
+                ["cambox beží, ale nebeží v ňom relay (program na ovládanie kamery)"]},
+            "cam3": {"control": "no-camera-link", "problems":
+                ["kamera je vypnutá alebo nemá zapojený USB-C kábel do camboxu"]},
+            "cam6": {"control": "ok", "problems": []},
         }),
         "{status}"
     );
@@ -143,17 +145,11 @@ async fn status_carries_each_cameras_control_as_api_cameras_says_it_72() {
         .as_array()
         .unwrap()
         .iter()
-        .map(|c| {
-            (
-                c["id"].as_str().unwrap().to_string(),
-                json!({"control": c["control"]}),
-            )
-        })
+        .map(|c| (c["id"].as_str().unwrap().to_string(), c["control"].clone()))
         .collect();
-    assert_eq!(
-        status["cameras"],
-        serde_json::to_value(&from_cameras).unwrap()
-    );
+    for (id, control) in from_cameras {
+        assert_eq!(status["cameras"][&id]["control"], control, "{id}");
+    }
 }
 
 /// `/api/status` reads the pump's latest aggregate (it polls no relay): a new publish is what it
@@ -174,7 +170,8 @@ async fn status_follows_the_published_aggregate_and_is_empty_without_cameras_72(
     let status = get(svc.addr, "/api/status").await;
     assert_eq!(
         status["cameras"],
-        json!({"cam7": {"control": "relay-unreachable"}}),
+        json!({"cam7": {"control": "relay-unreachable", "problems":
+            ["cambox pri kamere je vypnutý alebo nie je v sieti"]}}),
         "{status}"
     );
 }

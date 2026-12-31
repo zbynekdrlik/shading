@@ -555,9 +555,11 @@ fn status_now(state: &AppState) -> bkshading_proto::rig::RigStatus {
         &state.presence.list(now).panels,
     ));
     // shading#72: each camera's control, the same word as `/api/cameras`, from the pump's latest
-    // aggregate (published every ~2 s), so this route still polls no relay.
+    // aggregate (published every ~2 s), so this route still polls no relay. shading#155: and why
+    // not, in one sentence.
     status.cameras = Some(bkshading_proto::control::status_cameras(
         &state.live.borrow().cameras,
+        status.state == bkshading_proto::rig::PowerState::On,
     ));
     status
 }

@@ -74,7 +74,8 @@ pub struct RigStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub panels: Option<std::collections::BTreeMap<String, crate::presence::NamedPanelStatus>>,
     /// Whether the panel can control each camera (shading#72, additive, contract stays 2):
-    /// `{<camera id>: {control}}`, the same word as `CameraView.control` in `GET /api/cameras`.
+    /// `{<camera id>: {control, problems}}`, the same word as `CameraView.control` in
+    /// `GET /api/cameras`, and why not in one sentence (shading#155).
     /// Always present on the service (`{}` with no listed camera), never on the relay.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cameras: Option<std::collections::BTreeMap<String, crate::control::CameraControl>>,

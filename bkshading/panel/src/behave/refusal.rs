@@ -1,6 +1,6 @@
 //! Why a write was not applied, in Slovak (shading#17). The relay names the reason per key
 //! (`notAppliedReason`) and on a failed write (`x-bkshading-reason`); the wire carries the enum,
-//! the texts live only here (as shading#14's `control_info`).
+//! the texts live only here (as shading#14's `bkshading_proto::control_info`).
 
 use bkshading_proto::wire::NotAppliedReason;
 

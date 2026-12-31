@@ -1,17 +1,21 @@
 //! Why a camera cannot be controlled, and what the operator should switch on (shading#14): the
-//! block's warning badge and the popup, in plain Slovak. The wire carries only the status
-//! (`CameraView.control`); the texts live here only (ported verbatim from the JS panel).
+//! block's warning badge and the popup, in plain Slovak, and one short sentence of the same for
+//! `cameras.<id>.problems` in `GET /api/status` (shading#155, dcontroller's Map shows it). The texts
+//! live here only; the panel and the service both read them through [`info_of`].
 
-use bkshading_proto::bluetooth::RelayTransport;
-use bkshading_proto::wire::{CameraView, ControlStatus, OfflineReason, Transport};
+use crate::bluetooth::RelayTransport;
+use crate::wire::{CameraView, ControlStatus, OfflineReason, Transport};
 
-/// One status's texts. `cause` may hold `{version}` (the relay's version).
+/// One status's texts. `cause` and `problem` may hold `{version}` (the relay's version).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Info {
     pub badge: &'static str,
     pub title: &'static str,
     pub cause: &'static str,
     pub step: &'static str,
+    /// The same in one short sentence for a reader outside the panel (shading#155): which device,
+    /// and what to switch on or plug in. No badge sign, no full stop.
+    pub problem: &'static str,
 }
 
 /// Every status that shows a warning (all but `Ok`).
@@ -34,12 +38,14 @@ const ORANGE_OFFLINE: Info = Info {
     title: "Orange pri kamere nie je online",
     cause: "Panel sa nespojí s Orange (malý počítač na kamere, cez ktorý panel kameru ovláda). Orange je vypnutý, nie je v sieti, alebo na ňom nebeží relay.",
     step: "Zapni Orange pri kamere a skontroluj, či je v sieti. Ak je zapnutý, reštartuj ho.",
+    problem: "Orange (malý počítač pri kamere) je vypnutý alebo nie je na Wi-Fi",
 };
 const ORANGE_NO_CAMERA: Info = Info {
     badge: "⚠ Orange nemá USB-C do kamery",
     title: "Orange nevidí kameru",
     cause: "Orange beží, ale kameru nevidí: USB-C kábel medzi Orange a kamerou nie je zapojený, alebo je kamera vypnutá.",
     step: "Zapni kameru a zapoj USB-C kábel medzi Orange a kamerou (aj znova).",
+    problem: "kamera je vypnutá alebo nemá zapojený USB-C kábel do Orange",
 };
 /// An Orange on Bluetooth (shading#45) has no USB-C to the camera: its missing link is the radio.
 const ORANGE_NO_BLUETOOTH: Info = Info {
@@ -47,30 +53,35 @@ const ORANGE_NO_BLUETOOTH: Info = Info {
     title: "Orange sa nespojil s kamerou cez Bluetooth",
     cause: "Orange je prepnutý na Bluetooth, ale s kamerou sa nespojil: kamera je vypnutá, má vypnutý Bluetooth, je od Orange ďalej ako asi 30 cm, alebo ešte nie je spárovaná.",
     step: "Zapni kameru a v jej menu Setup zapni Bluetooth. Ak to nepomôže, spáruj ju znova tlačidlom Bluetooth v riadku pod názvom kamery.",
+    problem: "kamera je vypnutá, má vypnutý Bluetooth alebo je od Orange ďaleko",
 };
 const CAMBOX_OFFLINE: Info = Info {
     badge: "⚠ Cambox nie je online",
     title: "Cambox pri kamere nie je online",
     cause: "Panel sa nespojí s camboxom (počítač pri kamere, cez ktorý panel kameru ovláda). Cambox je vypnutý, nie je v sieti, alebo na ňom nebeží relay.",
     step: "Skontroluj, či je cambox zapnutý a pripojený do siete. Ak je zapnutý, reštartuj ho.",
+    problem: "cambox pri kamere je vypnutý alebo nie je v sieti",
 };
 const CAMBOX_NO_RELAY: Info = Info {
     badge: "⚠ V camboxe nebeží relay",
     title: "Cambox odpovedá, ale nebeží v ňom relay",
     cause: "Cambox odpovedá v sieti, ale nebeží v ňom relay (program, cez ktorý panel kameru ovláda). Možno sa ešte zapína; v testovacom režime býva relay vypnutý zámerne.",
     step: "Počkaj minútu. Ak to nepomôže, povedz technikovi, nech zapne relay v tomto camboxe.",
+    problem: "cambox beží, ale nebeží v ňom relay (program na ovládanie kamery)",
 };
 const ORANGE_NO_RELAY: Info = Info {
     badge: "⚠ Na Orange nebeží relay",
     title: "Orange odpovedá, ale nebeží na ňom relay",
     cause: "Orange odpovedá v sieti, ale nebeží na ňom relay (program, cez ktorý panel kameru ovláda). Možno sa ešte zapína.",
     step: "Počkaj minútu. Ak to nepomôže, reštartuj Orange. Ak ani potom, povedz to technikovi.",
+    problem: "Orange beží, ale nebeží na ňom relay (program na ovládanie kamery)",
 };
 const CAMBOX_NO_CAMERA: Info = Info {
     badge: "⚠ Kamera nie je pripojená do camboxu",
     title: "Cambox nevidí kameru",
     cause: "Cambox beží, ale kameru nevidí: USB-C kábel medzi kamerou a camboxom nie je zapojený, alebo je kamera vypnutá.",
     step: "Zapni kameru a zapoj USB-C kábel medzi kamerou a camboxom (aj znova).",
+    problem: "kamera je vypnutá alebo nemá zapojený USB-C kábel do camboxu",
 };
 
 /// The texts of `status` for a camera reached through `transport` (owner 27.11.2026,
@@ -91,18 +102,21 @@ pub fn info_for(status: ControlStatus, transport: Transport) -> Option<Info> {
             title: "Relay pri kamere je príliš starý",
             cause: "Relay pri kamere má verziu {version}. Táto verzia ešte nevie ovládať kameru cez jej rozhranie (REST); treba verziu 0.2.0 alebo novšiu.",
             step: "Na tento box treba nasadiť nový relay. Povedz to technikovi (nasadzuje ho camera-box).",
+            problem: "relay pri kamere má starú verziu {version}, treba naň nasadiť novú",
         },
         ControlStatus::CameraNotAnswering => Info {
             badge: "⚠ Kamera neodpovedá",
             title: "Kamera je pripojená, ale neodpovedá",
             cause: "Kamera je pripojená USB-C káblom, ale neodpovedá na ovládanie. Väčšinou sa ešte zapína.",
             step: NOT_ANSWERING_STEP,
+            problem: "kamera je zapojená, ale neodpovedá: ešte sa zapína, alebo ju treba vypnúť a zapnúť",
         },
         ControlStatus::RestOff => Info {
             badge: "⚠ Kamera nemá povolené riadenie",
             title: "Kamera nemá povolené riadenie",
             cause: "Kamera je pripojená a odpovedá, ale nemá povolené riadenie na diaľku.",
             step: PERMISSION_STEP,
+            problem: "kamera nemá povolené riadenie, zapína sa raz cez notebook pripojený USB-C káblom",
         },
     })
 }
@@ -145,6 +159,7 @@ pub const ORANGE_RELAY_OFF: Info = Info {
     title: "Relay na Orange je vypnutý",
     cause: "Relay na Orange (malý počítač na kamere) je vypnutý v dcontrolleri: kameru nečíta ani neovláda.",
     step: "Zapni ho v dcontrolleri (mapa, tento Orange). Ak nevieš ako, povedz technikovi.",
+    problem: "relay na Orange (program na ovládanie kamery) je vypnutý v dcontrolleri",
 };
 
 /// The texts for a device that answers while its relay does not run.
@@ -165,6 +180,16 @@ pub fn info(status: ControlStatus) -> Option<Info> {
 pub fn cause_text(info: &Info, relay_version: Option<&str>) -> String {
     info.cause
         .replace("{version}", relay_version.unwrap_or("?"))
+}
+
+/// Why `cam` cannot be controlled, as the status says it (shading#155): empty for a camera that can
+/// be controlled, else the one sentence of [`info_of`], so the Map and the panel never disagree.
+pub fn problems_of(cam: &CameraView) -> Vec<String> {
+    let version = cam.state.as_ref().map_or("?", |s| s.version.as_str());
+    info_of(cam)
+        .map(|i| i.problem.replace("{version}", version))
+        .into_iter()
+        .collect()
 }
 
 #[cfg(test)]
@@ -242,7 +267,7 @@ mod tests {
                 .into_iter()
                 .chain([no_relay(t), ORANGE_NO_BLUETOOTH, ORANGE_RELAY_OFF])
             {
-                for text in [i.badge, i.title, i.cause, i.step] {
+                for text in [i.badge, i.title, i.cause, i.step, i.problem] {
                     assert!(!text.contains("Web media manager"), "{t:?}: {text}");
                 }
             }
