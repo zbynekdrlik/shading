@@ -937,6 +937,13 @@ UseDomains=no
   - `health` and `problems` do not change with a camera's control (a camera off between events is
     no fault of the service); the reader decides which cameras an event needs and compares their
     `control` with `ok`.
+  - **`cameras.<id>.problems` (since v1.13.0, shading#155, additive; contract stays 2; requested by
+    dcontroller#454).** `[text]`, always present: `[]` at `ok`, else one short Slovak sentence that
+    names the device at that camera (cambox or Orange) and what to switch on or plug in, for example
+    `kamera je vypnutá alebo nemá zapojený USB-C kábel do camboxu`. For people: show it, never
+    compare it, the wording may change; `control` stays the word to decide by. A camera switched off
+    and a cable not plugged in look the same to the relay, so one sentence names both. With
+    `state: off` every camera says that shading is switched off, and no device is blamed.
   - camera-box: nothing to change (no pinned key or asset changed); pin v0.2.39 when the strihs
     should report it.
 - **Shading presets (since v0.2.38, shading#69, additive).** Service<->panel only; four NEW routes,

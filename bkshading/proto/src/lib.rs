@@ -36,6 +36,7 @@ pub mod ccp;
 pub mod chart;
 pub mod color;
 pub mod control;
+pub mod control_info;
 pub mod grade;
 pub mod layout;
 pub mod lifecycle;

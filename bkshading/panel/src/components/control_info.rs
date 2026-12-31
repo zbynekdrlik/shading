@@ -1,4 +1,4 @@
-//! shading#14's popup: ONE `<dialog>` for every block, filled from `behave::control_info` for the
+//! shading#14's popup: ONE `<dialog>` for every block, filled from `bkshading_proto::control_info` for the
 //! block whose warning was tapped. An open popup follows the push for its camera: refilled with
 //! the new cause, closed once the camera can be controlled again.
 
@@ -6,8 +6,8 @@ use bkshading_proto::wire::CameraView;
 use leptos::html;
 use leptos::prelude::*;
 
-use crate::behave::control_info::{cause_text, info_of};
 use crate::store::Store;
+use bkshading_proto::control_info::{cause_text, info_of};
 
 /// The popup.
 #[component]

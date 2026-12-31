@@ -280,9 +280,10 @@ knowing a part:
   `fallback_address` that is ~35 s after the last announcement, so the offline texts keep "alebo na
   ňom nebeží relay". Never dial the expired address (DHCP may have reused it). Linux only. A new
   view field the write push sets must also be copied in `merge_fresher`.
-- **Panel** (`behave/control_info.rs`, one `<dialog id="control-info">`; the JS panel's
+- **Panel** (texts in `proto/src/control_info.rs` since v1.13.0, one `<dialog id="control-info">`; the JS panel's
   `CONTROL_INFO` until v0.2.10): the warning `data-role="control-warn"` is an overlay OUTSIDE
-  `.panes`, because a disabled card's panes get `pointer-events: none`. The Slovak texts live only in the panel (the wire carries enums). An open
+  `.panes`, because a disabled card's panes get `pointer-events: none`. `GET /api/status` takes its `cameras.<id>.problems` from the same texts (shading#155); a new
+  `ControlStatus` needs its `problem` sentence too. An open
   popup follows the push for its block (`dlg.dataset.cameraId`): refilled, closed when `ok`.
   **Wording (owner 27.11.2026, v0.2.16):** `info_for(status, transport)` names the device at the
   camera, the Orange (`sbc-relay`) or the cambox: "Orange nie je online", "Orange nemá USB-C do
@@ -512,7 +513,7 @@ USB-C, so that ONE handheld's Orange Pi relay talks to the camera over Bluetooth
     `data-role="ble-open"` button at the end of `.reg` (outside `.panes`: an unpaired Orange is
     offline and its panes get `pointer-events: none`). An Orange on Bluetooth with
     `no-camera-link`/`camera-offline` says "Orange nemá Bluetooth spojenie s kamerou", never the
-    USB-C text (`control_info.rs`). While the relay restarts after a switch the service has no
+    USB-C text (`proto/src/control_info.rs`). While the relay restarts after a switch the service has no
     state for it: the dialog keeps the last controls it saw (`dialog_state`), says
     "Orange sa reštartuje alebo neodpovedá, čakám…" and disables every action.
   - **Tests:** `relay/tests/it/ble_admin_45.rs` (fake root, radio, link; relay.env in a temp dir;
@@ -762,7 +763,7 @@ the house app stack airuleset#1333); mockup `docs/mockups/arrange-v1.html` appro
   `steppers.rs` + `holds.rs` (six steppers, ends, optimistic hold: value hold 4 s ends on a push showing
   the target; aperture STEP hold 8 s ends on a push showing a DIFFERENT f-stop than at the press; the
   shading#29 lock below), `arrange_drag.rs` +
-  `arrange_edit.rs`, `control_info.rs` (the #14 Slovak texts live only here), `preview.rs`, `block.rs`;
+  `arrange_edit.rs`, `preview.rs`, `block.rs`;
   `store/` = signals + `conn.rs` rules + `net.rs` browser IO; `components/` render. New logic goes into
   `behave/` with a test, never straight into a component.
 - **Stepper press lifecycle (shading#29, v0.2.12, Marcel: "optimistic + debounce + value update").**

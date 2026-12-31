@@ -8,7 +8,6 @@
 //! - `block`: a block's online, registration and fps-vs-grab lines;
 //! - `alerts`: the shutter alert (shading#47) and the last outside change (shading#46), in Slovak;
 //! - `color`: the colour wheels and their paced writes (shading#83);
-//! - `control_info`: why a camera cannot be controlled (shading#14), in Slovak;
 //! - `refusal`: why a write was not applied (shading#17), in Slovak;
 //! - `preview`: when a block fetches its NDI frame and what it shows meanwhile;
 //! - `arrange_drag` + `arrange_edit`: ARRANGE (shading#16);
@@ -35,7 +34,6 @@ pub mod block;
 pub mod bluetooth;
 pub mod chart;
 pub mod color;
-pub mod control_info;
 pub mod grade;
 pub mod holds;
 pub mod lifecycle;

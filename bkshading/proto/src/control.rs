@@ -1,7 +1,7 @@
 //! Whether the panel can control a camera, and why not (shading#14).
 //!
 //! Pure: the service fills [`crate::wire::CameraView::control`] from it, and the tests pin each
-//! case without a relay. The panel owns the Slovak text for each [`ControlStatus`].
+//! case without a relay. The Slovak text for each [`ControlStatus`] is in [`crate::control_info`].
 
 use std::collections::BTreeMap;
 
@@ -56,18 +56,34 @@ pub fn control_status(state: Option<&RelayState>) -> ControlStatus {
 }
 
 /// One camera in the rig-service `GET /api/status` `cameras` map (shading#72, additive, contract
-/// stays 2): the same word as its [`CameraView::control`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// stays 2): the same word as its [`CameraView::control`], and in words why not (shading#155).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CameraControl {
     pub control: ControlStatus,
+    /// Empty at `ok`, else one short Slovak sentence that names what to switch on or plug in
+    /// (shading#155, additive). `#[serde(default)]`: an older service's status has no key.
+    #[serde(default)]
+    pub problems: Vec<String>,
 }
+
+/// What every camera's `problems` say while the service itself is switched off: it asks no relay
+/// then, so naming a cambox or a camera would send the operator to the wrong device.
+pub const SERVICE_OFF: &str = "shading je vypnutý v dcontrolleri, preto o kamere nič nevie";
 
 /// The `/api/status` `cameras` map (shading#72): every camera of `views` (the service's aggregate,
 /// as `GET /api/cameras` lists it) by id, with the view's own `control` copied, never re-derived,
-/// so the two routes always say the same word. Pure.
-pub fn status_cameras(views: &[CameraView]) -> BTreeMap<String, CameraControl> {
+/// so the two routes always say the same word. `on` = the service polls the relays. Pure.
+pub fn status_cameras(views: &[CameraView], on: bool) -> BTreeMap<String, CameraControl> {
     views
         .iter()
-        .map(|v| (v.id.clone(), CameraControl { control: v.control }))
+        .map(|v| {
+            let problems = if on {
+                crate::control_info::problems_of(v)
+            } else {
+                vec![SERVICE_OFF.to_string()]
+            };
+            let control = v.control;
+            (v.id.clone(), CameraControl { control, problems })
+        })
         .collect()
 }
