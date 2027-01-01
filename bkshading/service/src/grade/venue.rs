@@ -32,6 +32,11 @@ const MOST_BYTES: usize = 64 * 1024;
 /// The key says live and nothing goes out for so long: LIVE OFF was forgotten. It can be pressed well before
 /// the start, and a stream that breaks for a while must not free the colours.
 pub const FORGOTTEN: Duration = Duration::from_secs(30 * 60);
+/// So long after an event the colours stay locked (shading#136): the camera in program is still watched in
+/// the hall, and the light is another one at once.
+pub const AFTER: Duration = Duration::from_secs(10 * 60);
+/// A shorter one was a key pressed by mistake.
+pub const AN_EVENT: Duration = Duration::from_secs(60);
 
 /// The optional `[venue]` table.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -134,6 +139,11 @@ impl LiveNow {
         let forgotten =
             stopped.is_some_and(|at| now.saturating_duration_since(at.max(since)) >= FORGOTTEN);
         live && !forgotten
+    }
+
+    /// Whether the colours are locked at `now`.
+    pub fn locks(&mut self, now: Instant) -> bool {
+        self.counts(now)
     }
 }
 

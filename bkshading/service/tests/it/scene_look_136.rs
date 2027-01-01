@@ -182,8 +182,8 @@ async fn a_collection_a_film_or_no_scene_at_all_begins_none_and_ends_the_waiting
 }
 
 #[tokio::test]
-async fn it_waits_for_the_light_and_a_face_for_at_most_three_minutes() {
-    for (wait, begins) in [(100, true), (185, false)] {
+async fn it_waits_for_the_light_and_a_face_for_at_most_ten_minutes() {
+    for (wait, begins) in [(500, true), (605, false)] {
         for what in ["coloured", "nobody", "one of two"] {
             let mut show = Show::open().await;
             let face = show.face;
@@ -263,6 +263,20 @@ async fn a_press_and_an_undo_by_a_person_use_it_up() {
         show.stays(150, what).await;
         assert_eq!(show.stage.colours(), before, "{what}");
     }
+}
+
+/// On 31.12.2026 the sermon came 53 s after the announcements, and it was no change.
+#[tokio::test]
+async fn the_sermon_gets_its_own_look_also_after_another_speech() {
+    let mut show = Show::open().await;
+    show.scene("oznamy");
+    show.until("done").await;
+    show.stage.rig.relay.turn_kelvin(4300);
+    show.scene("kazen");
+    show.run(3).await;
+    show.until("measuring").await;
+    show.until("done").await;
+    assert_eq!(show.stage.colours(), GOAL);
 }
 
 /// The steps of a look at the scene before are not the look at this one.

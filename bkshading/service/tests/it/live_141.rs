@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use bkshading::grade::venue::{start, LiveNow, Venue, VenueConfig, FORGOTTEN};
+use bkshading::grade::venue::{start, LiveNow, Venue, VenueConfig, AFTER, AN_EVENT, FORGOTTEN};
 use bkshading::power::ServicePower;
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -59,6 +59,31 @@ fn without_an_answer_of_the_sender_the_key_counts_and_one_lost_answer_starts_no_
     assert!(!live.counts(late + FORGOTTEN));
     live.forget();
     assert!(live.counts(late + FORGOTTEN), "as before the first answer");
+}
+
+/// shading#136: on 31.12.2026 the white of the camera in program went 500 K in six seconds right after the end.
+#[test]
+fn the_colours_stay_locked_for_ten_minutes_after_an_event_but_not_after_a_key_pressed_by_mistake() {
+    let begin = Instant::now();
+    let mut live = LiveNow::default();
+    live.key(false, begin);
+    assert!(!live.locks(begin), "before it");
+    live.key(true, begin);
+    assert!(live.locks(begin));
+    live.key(false, begin + SECOND * 5);
+    assert!(!live.locks(begin + SECOND * 5), "a mistake");
+
+    let on = begin + AFTER;
+    live.key(true, on);
+    assert!(live.locks(on));
+    let end = on + AN_EVENT;
+    assert!(live.locks(end));
+    live.key(false, end);
+    assert!(live.locks(end + SECOND));
+    assert!(live.locks(end + AFTER - SECOND));
+    assert!(!live.counts(end + SECOND), "it is over all the same");
+    assert!(!live.locks(end + AFTER));
+    assert!(!live.locks(end + AFTER * 2));
 }
 
 /// Answers what `says` holds.
