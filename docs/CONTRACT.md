@@ -1062,7 +1062,7 @@ UseDomains=no
     `bkshading-grade.json` (`ride: {rest, stopped}`).
   - **New in v1.4.0:** `POST /api/grade/reassess` (no body, so a Companion button can send it; no `confirm`,
     the press is meant for cameras on air) opens the lock for all cameras on `auto` together: 5 s of
-    measuring (up to 15 s until a face is sure), then small steps of `kelvin`, `tint` and `saturation` to the
+    measuring (up to 40 s until a face is sure, 15 s before v1.14.0; what was seen before the press counts no more), then small steps of `kelvin`, `tint` and `saturation` to the
     common goal, locked again there or 60 s after the press. `POST /api/grade/reassess/undo` ends one that
     has sent no step yet; else, also in the middle of the steps, it writes the three values from before to every
     camera that took part, over whatever a hand set since and also to one switched `off` since. The way back
