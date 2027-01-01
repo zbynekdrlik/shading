@@ -35,16 +35,23 @@ pub fn aim(i: &Input) -> SkinColor {
     }
 }
 
-/// The shift from the look's own white that would make `reading` right, inside the limits.
+/// The shift from the look's own white that would make `reading` right.
 pub(super) fn wish(reading: &SkinReading, i: &Input) -> Option<Shift> {
     let (kelvin, tint) = (i.values.get(KELVIN)?, i.values.get(TINT)?);
     let whole = whole_way(&reading.color, &aim(i));
     let own = i.target.balance;
-    let mired = 1e6 / kelvin - 1e6 / own.kelvin as f64 + whole.0;
     Some(Shift {
-        mired: mired.clamp(-MIRED_LIMIT, MIRED_LIMIT),
-        tint: (tint - own.tint as f64 + whole.1).clamp(-TINT_LIMIT, TINT_LIMIT),
+        mired: 1e6 / kelvin - 1e6 / own.kelvin as f64 + whole.0,
+        tint: tint - own.tint as f64 + whole.1,
     })
+}
+
+/// `wish` inside the limits.
+pub(super) fn limited(wish: Shift) -> Shift {
+    Shift {
+        mired: wish.mired.clamp(-MIRED_LIMIT, MIRED_LIMIT),
+        tint: wish.tint.clamp(-TINT_LIMIT, TINT_LIMIT),
+    }
 }
 
 /// The colour the look gives this person. Kelvin moves mostly the strength of a skin's colour, tint

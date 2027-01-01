@@ -11,6 +11,7 @@
 
 mod aim;
 pub mod answer;
+mod colours;
 
 use std::collections::VecDeque;
 
@@ -20,7 +21,8 @@ use bkshading_proto::mapping::TINT_RANGE;
 use bkshading_proto::skin::{SkinColor, SkinReading, SkinStatus};
 
 pub use aim::aim;
-use aim::{aim_for, wish};
+use aim::{aim_for, limited, wish};
+use colours::Colours;
 
 use super::look::Target;
 use super::values::{
@@ -284,6 +286,8 @@ pub struct Memory {
     black: Option<f64>,
     /// The white this camera's skin asks for, at the last look.
     wish: Option<Shift>,
+    /// What it asked for lately, however much the person moves.
+    colours: Colours,
     /// See [`Memory::follow`].
     proposes: bool,
     hand: Option<f64>,
@@ -409,8 +413,16 @@ impl Memory {
         self.stages = Default::default();
     }
 
+    /// The light is another one: what was seen before counts no more.
+    pub fn another_light(&mut self) {
+        self.colours.forget();
+        self.others.clear();
+        self.jumps.clear();
+    }
+
     /// The look, its strength or a hand moved the goal: the light is the same.
     pub fn retarget(&mut self) {
+        self.colours.forget();
         self.stages = Default::default();
     }
 
@@ -524,6 +536,11 @@ impl Memory {
         self.credits.clear();
         self.leads_to = None;
         self.wish = None;
+        // Also while the face is turned away or out of the picture for a moment: the light is the same.
+        // Off air a calm person is waited for: there is time, and then all of the picture is set.
+        if let Some(white) = i.white.filter(|_| i.scope != Scope::All) {
+            self.wish = self.colours.middle(i.now_ms, white.tint).map(limited);
+        }
         // A clock that stepped back starts the times again.
         self.last_step = self.last_step.map(|at| at.min(i.now_ms));
         // The common white needs no face: a camera that sees nobody has it too.
@@ -552,10 +569,13 @@ impl Memory {
         };
         if coloured_light(&reading) {
             self.unsettle();
+            self.colours.forget();
+            self.wish = None;
             return hold(GradeStatus::ColouredLight, None);
         }
         if reading.brightness < DARK_FACE {
             self.unsettle();
+            self.wish = None;
             return hold(GradeStatus::TooDark, Some(GradeAdvice::MoreLight));
         }
         let advice = advice(&reading, i);
@@ -563,8 +583,14 @@ impl Memory {
         if !self.proposes {
             let calm = self.calm(&reading, i.now_ms);
             self.black = i.picture.map(|p| p.black);
+            if let Some(wish) = wish(&reading, i) {
+                self.colours.push(i.now_ms, wish);
+            }
             if let Err(why) = calm {
-                return hold(why, advice);
+                return match self.wish {
+                    Some(_) => self.while_moving(i, advice),
+                    None => hold(why, advice),
+                };
             }
         }
         if i.values.get(KELVIN).is_none() || i.values.get(TINT).is_none() {
@@ -573,7 +599,7 @@ impl Memory {
         let seen = self.seen(&reading, i);
         let mut moves = Vec::new();
         if let Some(white) = i.white {
-            self.wish = wish(&seen.reading, i);
+            self.wish = self.wish.or_else(|| wish(&seen.reading, i).map(limited));
             moves.push(Move {
                 changes: self.to_white(white, i),
                 ..Move::default()
@@ -616,6 +642,33 @@ impl Memory {
         let ((cb, cr), (ab, ar)) = (seen.reading.color.cb_cr(), aim(i).cb_cr());
         let shift = ((ab - cb) * part, (ar - cr) * part);
         self.lead(&reading, &changes, shift);
+        Decision {
+            status: GradeStatus::Correcting,
+            changes,
+            advice,
+        }
+    }
+
+    /// The step for a person who is not calm, but whose colour is known: only the colours, and towards the
+    /// common white.
+    fn while_moving(&mut self, i: &Input, advice: Option<GradeAdvice>) -> Decision {
+        // The white went before, when it may move.
+        let mut changes = i.white.map_or_else(Vec::new, |w| self.to_white(w, i));
+        if i.corrector {
+            let most = self.wanted_saturation(i);
+            let [saturation, ..] = look_values(i, most, self.reach());
+            changes.extend(saturation.changes);
+        }
+        if changes.is_empty() {
+            return hold(GradeStatus::InLook, advice);
+        }
+        if i.scope == Scope::Nothing {
+            return hold(GradeStatus::Locked, advice);
+        }
+        if self.paced(i) {
+            return hold(GradeStatus::Correcting, advice);
+        }
+        self.lead_on(&changes);
         Decision {
             status: GradeStatus::Correcting,
             changes,

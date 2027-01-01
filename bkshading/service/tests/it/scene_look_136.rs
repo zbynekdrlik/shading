@@ -3,12 +3,12 @@
 
 use bkshading::grade::reassess;
 use bkshading::grade::run::Grader;
-use bkshading::grade::scene_look::SceneLook;
+use bkshading::grade::scene_look::{Part, SceneLook};
 use bkshading::grade::situation::{Situation, DEFAULT_SITUATION_FILE};
 use bkshading::grade::store::{GradeDoc, GradeStore};
 use bkshading::grade::venue::Variable;
 use bkshading_proto::grade::GradeStatus;
-use bkshading_proto::scene::SceneKind;
+use bkshading_proto::scene::Scene;
 use bkshading_proto::skin::{SkinColor, SkinReading};
 use serde_json::{json, Value};
 
@@ -98,9 +98,9 @@ async fn after_a_change_of_scene_it_looks_once_by_itself_and_locks_again() {
     let mut show = Show::open().await;
     show.stays(30, "the scene it began with").await;
     show.scene("kazen");
-    show.stays(5, "it has to stand first").await;
-    show.run(2).await;
-    assert_eq!(show.state().await, "measuring");
+    let what = "it has to stand first, and then it only looks";
+    show.stays(32, what).await;
+    assert!(show.until("measuring").await <= 5);
     let seconds = show.until("done").await;
     assert!(seconds < 60, "{seconds}");
     assert_eq!(show.stage.colours(), GOAL);
@@ -182,8 +182,8 @@ async fn a_collection_a_film_or_no_scene_at_all_begins_none_and_ends_the_waiting
 }
 
 #[tokio::test]
-async fn it_waits_for_the_light_and_a_face_for_at_most_three_minutes() {
-    for (wait, begins) in [(100, true), (185, false)] {
+async fn it_waits_for_the_light_and_a_face_for_at_most_ten_minutes() {
+    for (wait, begins) in [(500, true), (605, false)] {
         for what in ["coloured", "nobody", "one of two"] {
             let mut show = Show::open().await;
             let face = show.face;
@@ -265,6 +265,20 @@ async fn a_press_and_an_undo_by_a_person_use_it_up() {
     }
 }
 
+/// On 31.12.2026 the sermon came 53 s after the announcements, and it was no change.
+#[tokio::test]
+async fn the_sermon_gets_its_own_look_also_after_another_speech() {
+    let mut show = Show::open().await;
+    show.scene("oznamy");
+    show.until("done").await;
+    show.stage.rig.relay.turn_kelvin(4300);
+    show.scene("kazen");
+    show.run(3).await;
+    show.until("measuring").await;
+    show.until("done").await;
+    assert_eq!(show.stage.colours(), GOAL);
+}
+
 /// The steps of a look at the scene before are not the look at this one.
 #[tokio::test]
 async fn a_scene_that_changes_in_the_middle_of_a_look_still_gets_its_own() {
@@ -310,7 +324,7 @@ async fn the_switch_is_kept_over_a_restart_and_the_record_says_who_began() {
     show.scene("chvaly");
     show.run(20).await;
     show.scene("kazen");
-    show.run(10).await;
+    show.run(40).await;
     let mut begun = Vec::new();
     for _ in 0..500 {
         let text = std::fs::read_to_string(&path).unwrap_or_default();
@@ -421,17 +435,31 @@ async fn a_change_from_before_it_is_live_is_not_made_up_for() {
 #[test]
 fn a_clock_that_stepped_back_keeps_no_scene_from_its_look() {
     let mut look = SceneLook::default();
-    look.scene(Some(SceneKind::Singing), true, 9_000_000);
+    look.scene(Some(Part::of(&Scene::of("chvaly"))), true, 9_000_000);
     look.used(9_000_000);
     let mut begins = false;
-    for now in (1_000_000..1_060_000).step_by(1_000) {
+    for now in (1_000_000..1_080_000).step_by(1_000) {
         let speech = now >= 1_030_000;
-        let kind = [SceneKind::Singing, SceneKind::Speech][usize::from(speech)];
-        look.scene(Some(kind), true, now);
+        let word = ["chvaly", "oznamy"][usize::from(speech)];
+        look.scene(Some(Part::of(&Scene::of(word))), true, now);
         look.saw("cam1", GradeStatus::Locked, now);
         begins |= look.begins(&["cam1"], false, now);
     }
     assert!(begins);
+}
+
+/// shading#136: that it waits for ten minutes now must not mean a look every half a minute.
+#[tokio::test]
+async fn a_look_that_found_every_camera_right_was_the_one_of_this_scene() {
+    let mut show = Show::open().await;
+    show.scene("kazen");
+    show.until("done").await;
+    show.scene("chvaly");
+    show.until("moving").await;
+    let written = show.stage.written();
+    show.until("done").await;
+    show.stays(150, "nothing was wrong").await;
+    assert_eq!(show.stage.written(), written);
 }
 
 /// A look that finds everything right has nothing to take back, and leaves what there was.

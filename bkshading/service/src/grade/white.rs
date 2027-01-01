@@ -48,10 +48,22 @@ impl White {
         self.wishes.insert(id.to_string(), (shift, now));
     }
 
+    /// The light is another one: what the cameras asked for before counts no more.
+    pub fn another_light(&mut self) {
+        self.wishes.clear();
+    }
+
     /// The shift for all cameras of `group`, those on automatic, with where each is now (`None` =
     /// it does not say). `None` for a camera that is alone: it steers by its own picture. One
-    /// camera of several is no witness for the others, so then nothing moves.
-    pub fn common(&mut self, group: &[(String, Option<Shift>)], now: u64) -> Option<Shift> {
+    /// camera of several is no witness for the others, so then nothing moves. While
+    /// it is `locked` it says where they would go, and keeps where they are: what was asked for in the
+    /// light before is not made up for later.
+    pub fn common(
+        &mut self,
+        group: &[(String, Option<Shift>)],
+        locked: bool,
+        now: u64,
+    ) -> Option<Shift> {
         if group.len() < 2 {
             self.common = None;
             return None;
@@ -73,6 +85,9 @@ impl White {
             if (to.mired - common.mired).abs() >= START.mired
                 || (to.tint - common.tint).abs() >= START.tint
             {
+                if locked {
+                    return Some(to);
+                }
                 tracing::info!(from = ?common, ?to, cameras = wishes.len(), "grader: the common white moves");
                 self.common = Some(to);
             }
@@ -107,7 +122,7 @@ mod tests {
             for (i, w) in wishes.into_iter().enumerate() {
                 white.wish(&format!("cam{i}"), at(w), 1_000);
             }
-            let common = white.common(&group([0.0; 3]), 2_000);
+            let common = white.common(&group([0.0; 3]), false, 2_000);
             assert_eq!(common, Some(at(to)), "{wishes:?}");
         }
     }
@@ -117,18 +132,31 @@ mod tests {
         let mut white = White::default();
         white.wish("cam0", at(-30.0), 10_000);
         white.wish("cam1", at(-30.0), 1_000);
-        assert_eq!(white.common(&group([0.0; 3]), 10_000), Some(at(0.0)));
-        assert_eq!(white.common(&group([0.0; 3])[..1], 10_000), None);
+        assert_eq!(white.common(&group([0.0; 3]), false, 10_000), Some(at(0.0)));
+        assert_eq!(white.common(&group([0.0; 3])[..1], false, 10_000), None);
+    }
+
+    #[test]
+    fn while_locked_it_says_where_they_would_go_and_makes_up_for_nothing() {
+        let mut white = White::default();
+        white.wish("cam0", at(-30.0), 1_000);
+        white.wish("cam1", at(-20.0), 1_000);
+        assert_eq!(white.common(&group([0.0; 3]), true, 1_000), Some(at(-20.0)));
+        white.another_light();
+        assert_eq!(white.common(&group([0.0; 3]), false, 1_000), Some(at(0.0)));
     }
 
     #[test]
     fn after_a_restart_it_begins_where_the_cameras_are() {
         let mut white = White::default();
         assert_eq!(
-            white.common(&group([-22.0, -20.0, -21.0]), 0),
+            white.common(&group([-22.0, -20.0, -21.0]), false, 0),
             Some(at(-20.0))
         );
         let mut apart = White::default();
-        assert_eq!(apart.common(&group([-22.0, 9.0, 0.0]), 0), Some(at(0.0)));
+        assert_eq!(
+            apart.common(&group([-22.0, 9.0, 0.0]), false, 0),
+            Some(at(0.0))
+        );
     }
 }

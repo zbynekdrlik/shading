@@ -26,7 +26,7 @@ const EVERY: usize = 2;
 
 /// One look: the largest face, with its skin or why that cannot be read, and the picture.
 #[derive(Clone, Copy)]
-struct Look {
+pub struct Look {
     face: Option<(f64, Result<SkinReading, SkinStatus>)>,
     picture: Picture,
 }
@@ -45,7 +45,11 @@ fn color(v: &Value) -> Option<SkinColor> {
 /// The looks of `recording`, one line each: `[recording, [width, [hue, saturation, brightness] | why] |
 /// null, [black, middle, white, clipped black, clipped white, saturation, shadows, midtones, highlights]]`.
 fn looks(recording: &str) -> Vec<Look> {
-    let lines = include_str!("../fixtures/readings_2712.jsonl").lines();
+    looks_of(include_str!("../fixtures/readings_2712.jsonl"), recording)
+}
+
+pub fn looks_of(file: &str, recording: &str) -> Vec<Look> {
+    let lines = file.lines();
     let lines = lines.map(|l| serde_json::from_str::<Value>(l).unwrap());
     let look = |v: Value| {
         let (face, p) = (&v[1], &v[2]);
@@ -90,8 +94,17 @@ fn shown(skin: SkinReading, then: &Values, now: &Values) -> SkinReading {
     }
 }
 
+impl Look {
+    /// The skin in an honest light, as the camera would show it with `now` in place of `then`.
+    pub fn honest(&self, then: &Values, now: &Values) -> Option<SkinReading> {
+        let skin = self.face.and_then(|f| f.1.ok())?;
+        let honest = skin.brightness >= 0.20 && !coloured_light(&skin);
+        honest.then(|| shown(skin, then, now))
+    }
+}
+
 /// Camera `id` shows `look`, recorded with the values `then`, now that it has `now`.
-fn see(rig: &Rig, id: &str, look: Look, then: &Values, now: &Values) {
+pub fn see(rig: &Rig, id: &str, look: Look, then: &Values, now: &Values) {
     let face = look.face.map(|(width, skin)| {
         let face = Face {
             x: 100.0,
@@ -133,7 +146,7 @@ struct Played {
     after: Option<(f64, f64)>,
 }
 
-fn middle(mut all: Vec<f64>) -> Option<f64> {
+pub fn middle(mut all: Vec<f64>) -> Option<f64> {
     all.sort_by(f64::total_cmp);
     all.get(all.len() / 2).copied()
 }

@@ -1,9 +1,9 @@
 //! What Companion says about the venue: its custom variables `live` (shading#129), `1` or `0`, and
 //! `scena` (shading#136), the word of the scene key pressed last.
 //!
-//! While it is live the automatic grader writes nothing to any camera by itself ([`super::run`]). Without an
-//! answer the last value counts, and until the first one the venue is live. The scene is
-//! shown and recorded, its change can begin a look at the colours ([`super::scene_look`]), and without an
+//! While it is live, and for some minutes after, the automatic grader writes nothing to any camera by itself
+//! ([`super::run`]). Without an answer the last value counts, and until the first one the venue is live. The
+//! scene is shown and recorded, its change can begin a look at the colours ([`super::scene_look`]), and without an
 //! answer it is not known.
 //!
 //! Companion is only ever read, with `GET`: a `POST` to the same address sets the variable, and the whole
@@ -32,6 +32,11 @@ const MOST_BYTES: usize = 64 * 1024;
 /// The key says live and nothing goes out for so long: LIVE OFF was forgotten. It can be pressed well before
 /// the start, and a stream that breaks for a while must not free the colours.
 pub const FORGOTTEN: Duration = Duration::from_secs(30 * 60);
+/// So long after an event the colours stay locked (shading#136): the camera in program is still watched in
+/// the hall, and the light is another one at once.
+pub const AFTER: Duration = Duration::from_secs(10 * 60);
+/// A shorter one was a key pressed by mistake.
+pub const AN_EVENT: Duration = Duration::from_secs(60);
 
 /// The optional `[venue]` table.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -99,6 +104,9 @@ pub struct LiveNow {
     sends: Option<bool>,
     /// Since when none does. Kept while there is no answer.
     stopped: Option<Instant>,
+    /// Since when it counts as live, and when the last event was over.
+    began: Option<Instant>,
+    ended: Option<Instant>,
 }
 
 impl LiveNow {
@@ -135,6 +143,24 @@ impl LiveNow {
             stopped.is_some_and(|at| now.saturating_duration_since(at.max(since)) >= FORGOTTEN);
         live && !forgotten
     }
+
+    /// Whether the colours are locked at `now`: while it is live and for [`AFTER`] an event. Only when it
+    /// is asked does it see one begin and end, so the automatic asks at every look.
+    pub fn locks(&mut self, now: Instant) -> bool {
+        if self.counts(now) {
+            // Before the first answer nobody knows it.
+            if self.sends == Some(true) || self.key.is_some_and(|k| k.0) {
+                self.began.get_or_insert(now);
+            }
+            return true;
+        }
+        let began = self.began.take();
+        if began.is_some_and(|at| now.saturating_duration_since(at) >= AN_EVENT) {
+            self.ended = Some(now);
+        }
+        self.ended
+            .is_some_and(|at| now.saturating_duration_since(at) < AFTER)
+    }
 }
 
 #[derive(Default)]
@@ -159,11 +185,18 @@ impl Venue {
 
     pub fn is_live(&self) -> bool {
         let mut asked = self.lock();
-        let live = asked.live.counts(Instant::now());
+        let now = Instant::now();
+        asked.live.locks(now);
+        let live = asked.live.counts(now);
         if asked.counted.replace(live) != Some(live) {
             tracing::info!(live, from = ?asked.live, "venue: counts as live");
         }
         live
+    }
+
+    /// Whether the automatic may not touch the colours: see [`LiveNow::locks`].
+    pub fn locks(&self) -> bool {
+        self.lock().live.locks(Instant::now())
     }
 
     /// All of it, as far as `config` has them asked for.
