@@ -45,6 +45,8 @@ struct Run {
 pub struct Course {
     run: Option<Run>,
     ended: Option<ReassessState>,
+    /// The last one ended with every camera where it should be.
+    whole: bool,
     /// Those of the last one that sent a step.
     before: BTreeMap<String, Values>,
 }
@@ -167,6 +169,7 @@ impl Course {
             if coloured {
                 self.end(ReassessState::ColouredLight);
             } else if any(there) && seen.iter().all(settled) {
+                self.whole = seen.iter().all(|s| s.is_some_and(|s| there(s.status)));
                 self.end(ReassessState::Done);
             } else if time >= MOST_MS {
                 self.end(ReassessState::Timeout);
@@ -243,7 +246,14 @@ pub(super) fn ends(state: &AppState) {
 pub(super) fn saw(state: &AppState, id: &str, status: GradeStatus, now: u64) {
     if state.grade.course().run.is_some() {
         let group = group(state);
-        state.grade.course().saw(id, status, now, &group);
+        let whole = {
+            let mut course = state.grade.course();
+            course.saw(id, status, now, &group);
+            std::mem::take(&mut course.whole)
+        };
+        if whole {
+            state.grade.scene_look().moved();
+        }
     }
 }
 

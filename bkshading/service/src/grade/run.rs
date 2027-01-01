@@ -92,11 +92,12 @@ pub(crate) fn air_now(state: &AppState, id: &str) -> Air {
 }
 
 /// Whether the automatic may write nothing to camera `id` now (owner, 27.12.2026: every write is seen
-/// as a flicker), but for a reassessment ([`scope`]). While the venue is live that is so for all cameras. Without `[venue]` in the
-/// configuration nobody says that, and it is so for a camera that is, or may be, in program or preview.
+/// as a flicker), but for a reassessment ([`scope`]). While the venue is live, and for some minutes after,
+/// that is so for all cameras. Without `[venue]` in the configuration nobody says that, and it is so for a
+/// camera that is, or may be, in program or preview.
 pub(super) fn locked(state: &AppState, id: &str) -> bool {
     if state.config.venue.poll_url().is_some() {
-        return state.grade.venue.is_live();
+        return state.grade.venue.locks();
     }
     air_now(state, id) != Air::Off || in_preview(state, id)
 }
@@ -226,6 +227,14 @@ impl Grader {
     /// What camera `id` steers to is another now.
     pub(crate) fn retarget(&self, id: &str) {
         self.live(id, Live::retarget);
+    }
+
+    /// The light is another one from now on: what the cameras said of their colours before counts no more.
+    pub(super) fn another_light(&self) {
+        *self.white() = White::default();
+        self.lock()
+            .values_mut()
+            .for_each(|l| l.memory.another_light());
     }
 
     pub(crate) fn retarget_all(&self) {

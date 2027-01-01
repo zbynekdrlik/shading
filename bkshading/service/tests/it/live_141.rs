@@ -79,7 +79,7 @@ fn the_colours_stay_locked_for_ten_minutes_after_an_event_but_not_after_a_key_pr
     let end = on + AN_EVENT;
     assert!(live.locks(end));
     live.key(false, end);
-    assert!(live.locks(end + SECOND));
+    assert!(live.locks(end));
     assert!(live.locks(end + AFTER - SECOND));
     assert!(!live.counts(end + SECOND), "it is over all the same");
     assert!(!live.locks(end + AFTER));

@@ -656,7 +656,8 @@ UseDomains=no
   written. Anything but `0` = live: the automatic grader writes nothing to any camera by itself (a person's
   `POST /api/grade/reassess`, below, or a change of scene with `sceneLook`, opens that for a moment; the exposure ride, off by default, goes on). `0` = it works on
   all of them, also in program. Without an answer the last value counts, before the first one it is
-  live. Without the table it holds cameras that are, or may be, in program or preview.
+  live. Since v1.14.0 the colours stay locked for 10 minutes after it was live for at least a minute; `live` in
+  `/api/grade` is `false` then. Without the table it holds cameras that are, or may be, in program or preview.
   **For camera-box:** the strih seed must add this table, else the automatic writes to cameras that are
   not shown also during a service. At the start the log says `venue: asking Companion whether it is live`.
   Any other key in `[venue]` is refused, also by `--check-config`. A service before 1.4.0 ignores the table.
@@ -1074,12 +1075,17 @@ UseDomains=no
     per scene, only while the venue is live and the colours are locked (without `live_url` it counts as live, and a
     camera is locked by the tally): when the `kind` becomes another one, `singing` or `speech`, and has stood for 5 s
     (one that goes back sooner was no change), as soon as a camera on `auto` stands on a sure face and none says
-    `coloured-light`, at most 3 minutes after the change. The first scene known after a start is no change, and
+    `coloured-light`, at most 10 minutes after the change (3 before v1.14.0). The first scene known after a start is no change, and
     neither is the same kind after Companion was silent, or a change from before the venue is live. One that wrote
-    nothing is tried again within the 3 minutes, 20 s after its end; one that wrote, a person's `POST
+    nothing is tried again within the 10 minutes, 20 s after its end; one that wrote, a person's `POST
     /api/grade/reassess` (also up to 5 s before the change) and an `undo` use the scene's look up. Another kind, or no
     answer from Companion, ends the waiting. `reassess/undo` takes it back as after a press. `false` also ends one
     that a change of scene began, where it is; it can still be taken back.
+  - **Changed in v1.14.0 (shading#136):** the scene `kazen` begins one also after another word of the kind `speech`;
+    other speech after it does not. It begins 35 s after the change at the earliest and, with several cameras on
+    `auto`, once two of them are sure. One that found every camera right uses the scene's look up too. A person who
+    moves no longer holds it up: while the colours are locked or looked at anew, the middle of the last minute's skin
+    colours counts, and it moves the kelvin and not the tint.
   - **Changed in v1.8.0:** a `reassess` that sent no step is no way back and leaves the one from before it.
   - **Changed in v1.8.0:** a face darker than 0.35 with a saturation over 0.39 and a hue under 127 is `coloured-light` too, in the
     grader and in the skin helper: only the coloured light of the stage is on it.

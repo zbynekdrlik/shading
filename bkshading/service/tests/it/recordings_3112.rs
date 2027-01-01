@@ -10,7 +10,7 @@ use bkshading::grade::values::{Values, CONTRAST, KELVIN, TINT};
 use bkshading::grade::venue::Variable;
 use bkshading_proto::grade::ReassessState;
 use bkshading_proto::skin::{SkinColor, SkinReading};
-use serde_json::{json, Value};
+use serde_json::json;
 
 use crate::grade_reassess_90::LIVE;
 use crate::grade_run_90::{Relay, Rig, TALLY};
@@ -19,6 +19,18 @@ use crate::recordings_136::{looks_of, middle, see, Look};
 const FILE: &str = include_str!("../fixtures/readings_3112.jsonl");
 /// The seconds between two looks.
 const EVERY: usize = 5;
+
+/// What the service aimed at then on each of them.
+const AIMS: [SkinColor; 2] = [
+    SkinColor {
+        hue: 124.1,
+        saturation: 0.169,
+    },
+    SkinColor {
+        hue: 124.1,
+        saturation: 0.208,
+    },
+];
 
 /// What the two cameras had: cam5 and cam3.
 fn had(relay: &Relay, gamma: f64, lift: f64, saturation: f64) {
@@ -38,8 +50,8 @@ struct Played {
     over: Option<usize>,
     /// Kelvin and tint of each at the end.
     white: [(f64, f64); 2],
-    /// The middle distance of each one's honest faces from the look's skin with the values of the end, and
-    /// with those of the beginning.
+    /// The middle distance of each one's honest faces from the look's skin with the white of the end, and
+    /// with the one of the beginning.
     off: [(f64, f64); 2],
 }
 
@@ -92,16 +104,19 @@ async fn play(part: &str, kelvin: i64, start: usize) -> Played {
         }
     }
     let end = relays.each_ref().map(has);
-    let aims = [aim(&rig, "cam1").await, aim(&rig, "cam2").await];
+    let white = end.clone().map(|v| v.only(&[KELVIN, TINT]));
     let off = [0, 1].map(|i| {
         let far = |values: &Values| {
             let skins = pairs[start..]
                 .iter()
                 .filter_map(|p| p[i].honest(&then[i], values));
-            let far = |s: SkinReading| s.color.distance(&aims[i]);
+            let far = |s: SkinReading| s.color.distance(&AIMS[i]);
             middle(skins.map(far).collect()).unwrap()
         };
-        (far(&end[i]), far(&then[i]))
+        // By the white alone: what the saturation does, it does to the goal too.
+        let mut whiter = then[i].clone();
+        white[i].iter().for_each(|(key, v)| whiter.set(key, v));
+        (far(&whiter), far(&then[i]))
     });
     Played {
         steps,
@@ -111,26 +126,15 @@ async fn play(part: &str, kelvin: i64, start: usize) -> Played {
     }
 }
 
-/// The skin the automatic aims at on camera `id`.
-async fn aim(rig: &Rig, id: &str) -> SkinColor {
-    let grade = rig
-        .call("GET", &format!("/api/cameras/{id}/grade"), Value::Null)
-        .await
-        .1;
-    let skin: SkinReading = serde_json::from_value(grade["target"].clone()).unwrap();
-    skin.color
-}
-
-/// Both cameras asked for a warmer white all the time, cam3 for the smaller part: about 4350 K in place of
-/// 4700 K.
+/// Both cameras asked for a warmer white all the time, cam3 for the smaller part.
 #[tokio::test]
 async fn a_preacher_who_walks_gets_the_look_at_the_colours() {
-    for start in [0, 10, 20, 30] {
+    for start in (0..50).step_by(10) {
         let p = play("first", 4700, start).await;
         let what = format!("from {start}: {p:?}");
         assert!(!p.steps.is_empty(), "{what}");
         assert_eq!(p.white[0], p.white[1], "{what}");
-        assert!((4150.0..=4550.0).contains(&p.white[0].0), "{what}");
+        assert!((4050.0..=4300.0).contains(&p.white[0].0), "{what}");
         for (after, before) in p.off {
             assert!(after < before, "{what}");
         }
@@ -142,10 +146,11 @@ async fn a_preacher_who_walks_gets_the_look_at_the_colours() {
 
 /// Another part of it, in which the colour went to and fro more, and cam5 had been given 4550 K by hand.
 #[tokio::test]
-async fn wherever_in_the_sermon_it_begins_no_camera_gets_worse() {
+async fn wherever_in_the_sermon_it_begins_no_camera_gets_visibly_worse() {
     /// By so much single readings of one person in one light differed on cam5.
     const NOISE: f64 = 0.0124;
-    for start in (0..80).step_by(10) {
+    let mut better = 0;
+    for start in (5..100).step_by(10) {
         let p = play("later", 4550, start).await;
         let what = format!("from {start}: {p:?}");
         assert!(!p.steps.is_empty(), "{what}");
@@ -153,5 +158,7 @@ async fn wherever_in_the_sermon_it_begins_no_camera_gets_worse() {
         for (after, before) in p.off {
             assert!(after < before + NOISE, "{what}");
         }
+        better += usize::from(p.off.iter().all(|(after, before)| after < before));
     }
+    assert!(better >= 8, "{better}");
 }

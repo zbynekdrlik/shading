@@ -3,12 +3,12 @@
 
 use bkshading::grade::reassess;
 use bkshading::grade::run::Grader;
-use bkshading::grade::scene_look::SceneLook;
+use bkshading::grade::scene_look::{Part, SceneLook};
 use bkshading::grade::situation::{Situation, DEFAULT_SITUATION_FILE};
 use bkshading::grade::store::{GradeDoc, GradeStore};
 use bkshading::grade::venue::Variable;
 use bkshading_proto::grade::GradeStatus;
-use bkshading_proto::scene::SceneKind;
+use bkshading_proto::scene::Scene;
 use bkshading_proto::skin::{SkinColor, SkinReading};
 use serde_json::{json, Value};
 
@@ -98,9 +98,9 @@ async fn after_a_change_of_scene_it_looks_once_by_itself_and_locks_again() {
     let mut show = Show::open().await;
     show.stays(30, "the scene it began with").await;
     show.scene("kazen");
-    show.stays(5, "it has to stand first").await;
-    show.run(2).await;
-    assert_eq!(show.state().await, "measuring");
+    let what = "it has to stand first, and then it only looks";
+    show.stays(32, what).await;
+    assert!(show.until("measuring").await <= 5);
     let seconds = show.until("done").await;
     assert!(seconds < 60, "{seconds}");
     assert_eq!(show.stage.colours(), GOAL);
@@ -324,7 +324,7 @@ async fn the_switch_is_kept_over_a_restart_and_the_record_says_who_began() {
     show.scene("chvaly");
     show.run(20).await;
     show.scene("kazen");
-    show.run(10).await;
+    show.run(40).await;
     let mut begun = Vec::new();
     for _ in 0..500 {
         let text = std::fs::read_to_string(&path).unwrap_or_default();
@@ -435,17 +435,31 @@ async fn a_change_from_before_it_is_live_is_not_made_up_for() {
 #[test]
 fn a_clock_that_stepped_back_keeps_no_scene_from_its_look() {
     let mut look = SceneLook::default();
-    look.scene(Some(SceneKind::Singing), true, 9_000_000);
+    look.scene(Some(Part::of(&Scene::of("chvaly"))), true, 9_000_000);
     look.used(9_000_000);
     let mut begins = false;
-    for now in (1_000_000..1_060_000).step_by(1_000) {
+    for now in (1_000_000..1_080_000).step_by(1_000) {
         let speech = now >= 1_030_000;
-        let kind = [SceneKind::Singing, SceneKind::Speech][usize::from(speech)];
-        look.scene(Some(kind), true, now);
+        let word = ["chvaly", "oznamy"][usize::from(speech)];
+        look.scene(Some(Part::of(&Scene::of(word))), true, now);
         look.saw("cam1", GradeStatus::Locked, now);
         begins |= look.begins(&["cam1"], false, now);
     }
     assert!(begins);
+}
+
+/// shading#136: that it waits for ten minutes now must not mean a look every half a minute.
+#[tokio::test]
+async fn a_look_that_found_every_camera_right_was_the_one_of_this_scene() {
+    let mut show = Show::open().await;
+    show.scene("kazen");
+    show.until("done").await;
+    show.scene("chvaly");
+    show.until("moving").await;
+    let written = show.stage.written();
+    show.until("done").await;
+    show.stays(150, "nothing was wrong").await;
+    assert_eq!(show.stage.written(), written);
 }
 
 /// A look that finds everything right has nothing to take back, and leaves what there was.
