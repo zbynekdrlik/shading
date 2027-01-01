@@ -82,8 +82,23 @@ fn the_colours_stay_locked_for_ten_minutes_after_an_event_but_not_after_a_key_pr
     assert!(live.locks(end));
     assert!(live.locks(end + AFTER - SECOND));
     assert!(!live.counts(end + SECOND), "it is over all the same");
+    // Neither does a mistake in these minutes end it.
+    live.key(true, end + SECOND * 90);
+    assert!(live.locks(end + SECOND * 90));
+    live.key(false, end + SECOND * 95);
+    assert!(live.locks(end + SECOND * 95));
+    assert!(live.locks(end + AFTER - SECOND));
     assert!(!live.locks(end + AFTER));
     assert!(!live.locks(end + AFTER * 2));
+}
+
+#[test]
+fn a_first_answer_that_comes_late_is_no_end_of_an_event() {
+    let begin = Instant::now();
+    let mut live = LiveNow::default();
+    assert!(live.locks(begin));
+    live.key(false, begin + AN_EVENT * 2);
+    assert!(!live.locks(begin + AN_EVENT * 2));
 }
 
 /// Answers what `says` holds.

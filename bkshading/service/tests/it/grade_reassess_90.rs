@@ -462,7 +462,28 @@ async fn a_step_from_before_is_no_sure_face() {
     stage.rig.nobody = true;
     let count = stage.written();
     reassess::press(&stage.rig.state, "test", stage.rig.now).unwrap();
-    stage.run(30).await;
+    stage.run(45).await;
     assert_eq!(stage.reassess().await["state"], "no-face");
     assert_eq!(stage.written(), count);
+}
+
+/// shading#136: somebody presses because the light is another one, so what was seen in the one before must
+/// not outweigh it.
+#[tokio::test]
+async fn a_press_shortly_after_the_light_changed_goes_by_the_new_light() {
+    let mut stage = Stage::open(LIVE, (4700, 4700), 1.14).await;
+    stage.run(70).await;
+    let before = live().skin;
+    let warmer = SkinReading {
+        color: bkshading::skin::propose::moved(&before.color, -25.0, 0.0),
+        ..before
+    };
+    (stage.rig.skin, stage.other) = (warmer, warmer);
+    stage.run(10).await;
+    assert_eq!(stage.written(), 0);
+    reassess::press(&stage.rig.state, "test", stage.rig.now).unwrap();
+    stage.run(60).await;
+    let [a, b] = stage.colours();
+    assert_eq!(a, b);
+    assert!(a.0 < 4500 && a.1 == 0, "{a:?}");
 }

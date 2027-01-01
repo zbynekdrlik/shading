@@ -231,7 +231,7 @@ impl Grader {
 
     /// The light is another one from now on: what the cameras said of their colours before counts no more.
     pub(super) fn another_light(&self) {
-        *self.white() = White::default();
+        self.white().another_light();
         self.lock()
             .values_mut()
             .for_each(|l| l.memory.another_light());
@@ -558,7 +558,10 @@ fn common_white(state: &AppState, now: u64) -> Option<Shift> {
     let on_auto = on_auto.filter(|(id, _)| state.config.cameras.iter().any(|c| c.id == **id));
     let group: Vec<(String, Option<Shift>)> =
         on_auto.map(|(id, c)| (id.clone(), place(id, c))).collect();
-    state.grade.white().common(&group, now)
+    let locked = group
+        .iter()
+        .all(|(id, _)| scope(state, id, now) == Scope::Nothing);
+    state.grade.white().common(&group, locked, now)
 }
 
 /// The automatic mode's own step, the only write without a person's press beside the exposure ride's.

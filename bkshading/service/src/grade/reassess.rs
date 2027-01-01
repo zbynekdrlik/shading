@@ -11,14 +11,15 @@ use std::collections::{BTreeMap, HashMap};
 use bkshading_proto::grade::{GradeEvent, GradeRefusal, GradeStatus, ReassessState, ReassessView};
 
 use super::run::{air_now, its_own, locked, relay_state, write};
+use super::scene_look::WITNESSES;
 use super::values::{Values, KELVIN, SATURATION, TINT};
 use crate::config::CameraConfig;
 use crate::http::AppState;
 
 /// So long it only measures.
 const MEASURE_MS: u64 = 5_000;
-/// So long it waits for a sure face.
-const FACE_MS: u64 = 15_000;
+/// So long it waits for a sure face: one that moves is known after half a minute.
+const FACE_MS: u64 = 40_000;
 /// Counted from the press.
 const MOST_MS: u64 = 60_000;
 /// Every camera must have had nothing to do for so long: one may move the common white again.
@@ -45,7 +46,7 @@ struct Run {
 pub struct Course {
     run: Option<Run>,
     ended: Option<ReassessState>,
-    /// The last one ended with every camera where it should be.
+    /// The last one ended with as many cameras where they should be as a look needs.
     whole: bool,
     /// Those of the last one that sent a step.
     before: BTreeMap<String, Values>,
@@ -169,7 +170,8 @@ impl Course {
             if coloured {
                 self.end(ReassessState::ColouredLight);
             } else if any(there) && seen.iter().all(settled) {
-                self.whole = seen.iter().all(|s| s.is_some_and(|s| there(s.status)));
+                let right = seen.iter().flatten().filter(|s| there(s.status)).count();
+                self.whole = right >= WITNESSES.min(group.len());
                 self.end(ReassessState::Done);
             } else if time >= MOST_MS {
                 self.end(ReassessState::Timeout);
@@ -273,6 +275,8 @@ pub fn press(state: &AppState, by: &str, now: u64) -> Result<(), GradeRefusal> {
         return Err(GradeRefusal::NothingToDo);
     }
     tracing::info!(by, "grader: the colours are looked at anew");
+    // Somebody presses because the light is another one.
+    state.grade.another_light();
     let mut course = state.grade.course();
     state.grade.scene_look().used(now);
     course.begin(now, false);

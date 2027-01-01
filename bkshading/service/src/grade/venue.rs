@@ -148,13 +148,15 @@ impl LiveNow {
     /// is asked does it see one begin and end, so the automatic asks at every look.
     pub fn locks(&mut self, now: Instant) -> bool {
         if self.counts(now) {
-            self.began.get_or_insert(now);
-            self.ended = None;
+            // Before the first answer nobody knows it.
+            if self.sends == Some(true) || self.key.is_some_and(|k| k.0) {
+                self.began.get_or_insert(now);
+            }
             return true;
         }
-        if let Some(began) = self.began.take() {
-            let event = now.saturating_duration_since(began) >= AN_EVENT;
-            self.ended = event.then_some(now);
+        let began = self.began.take();
+        if began.is_some_and(|at| now.saturating_duration_since(at) >= AN_EVENT) {
+            self.ended = Some(now);
         }
         self.ended
             .is_some_and(|at| now.saturating_duration_since(at) < AFTER)

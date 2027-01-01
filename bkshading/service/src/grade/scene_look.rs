@@ -22,7 +22,7 @@ const STANDS_MS: u64 = 5_000;
 /// minute.
 const LOOKS_MS: u64 = 30_000;
 /// So many cameras must be sure of a face: one of several moves no white ([`super::white`]).
-const WITNESSES: usize = 2;
+pub(super) const WITNESSES: usize = 2;
 /// So long after the change it waits for a face in an honest light.
 const WAITS_MS: u64 = 600_000;
 /// The rest after a look that moved nothing.

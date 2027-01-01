@@ -413,9 +413,11 @@ impl Memory {
         self.stages = Default::default();
     }
 
-    /// What the skin asked for before counts no more.
+    /// The light is another one: what was seen before counts no more.
     pub fn another_light(&mut self) {
         self.colours.forget();
+        self.others.clear();
+        self.jumps.clear();
     }
 
     /// The look, its strength or a hand moved the goal: the light is the same.
@@ -534,6 +536,7 @@ impl Memory {
         self.credits.clear();
         self.leads_to = None;
         self.wish = None;
+        // Also while the face is turned away or out of the picture for a moment: the light is the same.
         // Off air a calm person is waited for: there is time, and then all of the picture is set.
         if let Some(white) = i.white.filter(|_| i.scope != Scope::All) {
             self.wish = self.colours.middle(i.now_ms, white.tint).map(limited);
@@ -567,10 +570,12 @@ impl Memory {
         if coloured_light(&reading) {
             self.unsettle();
             self.colours.forget();
+            self.wish = None;
             return hold(GradeStatus::ColouredLight, None);
         }
         if reading.brightness < DARK_FACE {
             self.unsettle();
+            self.wish = None;
             return hold(GradeStatus::TooDark, Some(GradeAdvice::MoreLight));
         }
         let advice = advice(&reading, i);
